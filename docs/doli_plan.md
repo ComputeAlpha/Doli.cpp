@@ -239,7 +239,7 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 
 | Id | Phase | Item | Source |
 |---|---|---|---|
-| P1-a | 1 (M1.0) | CUDA toolkit version: spec section 2 says **12.8**, section 10 and the risk table say **12.9**. Pick one and fix the spec | Spec inconsistency |
+| P1-a | 1 (M1.0) | ~~CUDA toolkit version~~ **Resolved 2026-11-27: 12.8** (installed 12.8.61); spec sections 10 and 12 corrected | Spec inconsistency |
 | P1-b | 1 (M1.0) | All **[verify]** items in spec section 3 | Spec 3 |
 | P1-c | 1 (M1.3) | Hop payload size core → suffix | Spec 5.3 |
 | P1-d | 1 (M1.3) | Embedding table in host RAM by default | Spec 13.4 |

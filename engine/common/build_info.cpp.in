@@ -1,0 +1,18 @@
+#include "common/build_info.h"
+
+namespace doli {
+
+const BuildInfo& build_info() noexcept {
+  static constexpr BuildInfo info{
+      .version = "@PROJECT_VERSION@",
+      .git_revision = "@DOLI_GIT_SHA@",
+      .build_type = "@CMAKE_BUILD_TYPE@",
+      .cxx_compiler = "@CMAKE_CXX_COMPILER_ID@ @CMAKE_CXX_COMPILER_VERSION@",
+      .cpu_arch = "@DOLI_CPU_ARCH@",
+      .cuda_version = "@DOLI_BUILD_CUDA_VERSION@",
+      .cuda_archs = "@DOLI_BUILD_CUDA_ARCHS@",
+  };
+  return info;
+}
+
+}  // namespace doli

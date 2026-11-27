@@ -42,7 +42,7 @@ Conventions used in this document:
 | GPU 0 | RTX 3080 Ti (Ampere, GA102, sm_86), 12 GB, PCIe Gen 4 x8 |
 | GPU 1 | Titan V (Volta, sm_70), 12 GB, PCIe Gen 3 x4 |
 | NVIDIA driver | Branch 580 (last branch supporting Volta) |
-| CUDA Toolkit | 12.8  |
+| CUDA Toolkit | 12.8 (12.8.61 installed; pinned in `deploy/toolchain.md`) |
 | Compiler | GCC 13+, C++20, CMake 3.28+ |
 | Database | PostgreSQL 16+ with pgvector |
 
@@ -531,7 +531,7 @@ Live views consume the decimated SSE feed; historical views fetch binary frame r
 
 | Phase | Scope | Exit criteria |
 |---|---|---|
-| **0. Foundation** | Repo, CMake, toolchain pin (driver 580, CUDA 12.9), bge-m3 relocation, GGUF tensor inventory. Done: two-card slowdown root cause and hand-off cost (section 5.10). Optional: one llama.cpp run with the core on the 3080 Ti (`-dev CUDA1,CUDA0`) for a pre-build speed reading | All **[verify]** items in section 3 resolved; reference llama.cpp build (stock, section 5.10 command) kept as the correctness oracle |
+| **0. Foundation** | Repo, CMake, toolchain pin (driver 580, CUDA 12.8), bge-m3 relocation, GGUF tensor inventory. Done: two-card slowdown root cause and hand-off cost (section 5.10). Optional: one llama.cpp run with the core on the 3080 Ti (`-dev CUDA1,CUDA0`) for a pre-build speed reading | All **[verify]** items in section 3 resolved; reference llama.cpp build (stock, section 5.10 command) kept as the correctness oracle |
 | **1. CPU reference** | GGUF loader, tokenizer, chat template, full `inkling2_loop` graph on AVX-512, sampler | Logits match llama.cpp within tolerance; greedy outputs identical on the prompt set |
 | **2. CUDA single device** | All kernels on sm_86, then sm_70; KV manager; prefill batching | Each kernel matches CPU; a reduced configuration runs end to end on each card alone |
 | **3. Dual GPU** | Placement planner, hand-off, 8-bit KV, context modes, spill tiers | 64K runs with no spill; decode TPS ≥ llama.cpp baseline; 128K mode functional; spill verified under reduced budgets |
@@ -572,7 +572,7 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 | Volta kernels much slower than Ampere for the suffix layers | Cost table drives placement; option to shift layer 18+ onto the 3080 Ti at the price of an extra hop |
 | 8-bit KV hurts quality at long context | A/B on the evaluation set; FP16 fallback for 32K/64K where memory allows |
 | MTP gains are small on this hardware | Auto-disable; no dependency from other features |
-| Toolchain frozen at CUDA 12.9 | Accepted; isolated in a container image or pinned apt sources |
+| Toolchain frozen at CUDA 12.8 | Accepted; isolated in a container image or pinned apt sources |
 | Web search API changes | Thin provider interface; feature is optional |
 
 ---
