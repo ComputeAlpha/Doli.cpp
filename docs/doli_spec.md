@@ -75,18 +75,51 @@ The placement planner (section 5.5) takes a per-device `reserved_mb` value and m
 | Hidden size | 2304 |
 | Attention | 24 query heads, 8 KV heads, head dim 128 (GQA 3:1) |
 | Local attention | 20 of 24 layers, sliding window 1,024 tokens |
-| Global attention | 4 layers: 5, 11, 17, 23 **[verify]** |
+| Global attention | 4 layers: 5, 11, 17, 23 (verified: `attention.sliding_window_pattern`) |
 | Per-pass state | Each loop pass keeps its own KV cache and convolution cache |
-| Other components | Short convolution (kernel 4), relative attention bias (`d_rel` 16, extent 1,024), loop controller, final logit soft-capping **[verify]** |
-| Drafter | 3-layer multi-token-prediction (MTP) head |
-| Vision | 23-layer ViT, width 1024, 20×20 px patches, 2×2 merge, MLP projector to 2304 |
-| Vocabulary | 201,024 |
+| Other components | Short convolution (kernel 4), relative attention bias (`d_rel` 16, extent 1,024), loop controller (gate rank 64), final logit soft-capping 30.0 (all verified, see 3.1) |
+| Drafter | 3-layer multi-token-prediction (MTP) head. **Not present in the Q4_K_M GGUF** (see 3.1) |
+| Vision | 23-layer ViT, width 1024, 20×20 px patches, 2×2 merge, MLP projector to 2304. **Not present in the Q4_K_M GGUF** (see 3.1) |
+| Vocabulary | 201,024 embedding rows; 200,058 tokenizer entries |
 | Reasoning control | `reasoning_effort`: none, minimal, low, medium, high, xhigh, max, or 0.0–0.99 |
 | Licence | Apache 2.0 |
 
 Reference implementations for correctness: llama.cpp (GGUF, `inkling2_loop`) and Hugging Face Transformers (`Inkling2Loop*`).
 
-### 3.1 KV cache arithmetic [estimate]
+### 3.1 Facts from the GGUF file (M1.0, 2026-11-27)
+
+Source: `doli-inventory` on `Inkling-2-Mini-UD-Q4_K_M.gguf` (GGUF v3, 59 metadata keys, 744 tensors, 16,598,564,864 bytes of tensor data). Full inventory: `docs/inventory/Inkling-2-Mini-UD-Q4_K_M.json`; cross-checked tensor by tensor against llama.cpp's `gguf-py` reader.
+
+| Item | Value |
+|---|---|
+| Loop | `loop.start` 6, `loop.end` 18 (exclusive), `loop.count` 3, `loop.varying` false |
+| Positional encoding | None (`rope.dimension_count` 0); relative attention bias only |
+| Attention extras | Q/K/V short convolutions, output gate (`attn_gate`), attention sinks (`attn_sink_proj`), per-head Q clip (`qk_clip` 22.63) and relative-bias clip (8.0), log-length scaling (`log_scale_floor` 8192, `log_scale_alpha` 0.1) |
+| Global-layer extras | Layers 5/11/17/23 add Q/K/V input norms, K/V convolution projections and a 3-way `attn_res_query` |
+| Attention residual | `attn_res.block_size` 6; per-layer `attn_res_query` / `ffn_res_query` vectors read earlier block outputs (the hop-payload question in 5.3) |
+| Activation | SiTU (`situ_beta` 4.0, `situ_linear_beta` 25.0); expert weights scale 8.0; router bias `exp_probs_b` |
+| Expert FFN | Fused `ffn_gate_up_exps` [2304 → 2×1152] and `ffn_down_exps` [1152 → 2304], 128 experts, plus a per-expert F32 scale for each |
+| Loop controller | Core layers 6–17 carry `loop_{q,k,v,ffn}_ctrl_{down,gain,forget}` and `loop_msg_query` (108 MiB in total, F32) |
+| Embedding / LM head | Separate tensors, both Q8_0, 469.3 MiB each (not tied) |
+| Tokenizer | GPT-2 style BPE, pre-tokenizer `inkling2`, 424,413 merges; EOS/EOT 200006, padding 199999, no BOS |
+| Chat template | Reasoning effort becomes a system line (`Thinking effort level: <n>`, default 0.9). No generation prompt: the model emits its own `<|message_model|>` header. Tool calls are `<|message_model|>{name}<|content_invoke_tool_json|>{"name":…,"args":…}` |
+| Sampling defaults in file | temperature 1.0, top-k 0, top-p 1.0, min-p 0.0 |
+
+Storage types (this decides the kernel set in 5.2):
+
+| Type | Tensors | MiB | Used for |
+|---|---|---|---|
+| NVFP4 | 40 | 10,935.0 | Expert gate/up and down, layers 0–19 |
+| Q5_K | 4 | 1,782.0 | Expert gate/up, layers 20–23 |
+| Q8_0 | 150 | 2,968.3 | Attention projections, expert down for layers 20–23, embedding, LM head |
+| F32 | 518 | 140.7 | Norms, router, convolutions, loop controller, scales |
+| BF16 | 32 | 3.7 | Attention sink and K/V convolution projections |
+
+The file name says Q4_K_M, but it contains no Q4_K tensors. The experts are NVFP4: 64-value blocks with four E4M3 scales and packed E2M1 values (36 bytes per block), plus a per-expert F32 scale. Neither the 3080 Ti nor the Titan V has FP4 hardware, so NVFP4 is decoded in software on both cards.
+
+Not in this file: the MTP drafter and the vision tower. Both need separate weight files before M1.4 (MTP) and M1.5 (vision).
+
+### 3.2 KV cache arithmetic
 
 - One global-layer evaluation stores K and V for 8 heads × 128 dims = 2,048 values per token.
 - Global evaluations per token: layer 5 (×1), 11 (×3), 17 (×3), 23 (×1) = 8.
@@ -98,6 +131,8 @@ Reference implementations for correctness: llama.cpp (GGUF, `inkling2_loop`) and
 | 128K | 4.29 GB | 2.15 GB | 0.17 GB |
 
 Six of the eight global caches belong to the loop core.
+
+The global-layer set is confirmed by the GGUF metadata (3.1), so these figures stand. `doli-inventory` derives the same numbers from the file: 1,088 MiB of global KV at 64K in q8_0 (32 values in 34 bytes), matching the llama.cpp measurement below.
 
 **Measured with llama.cpp build 12779 at 64K, 8-bit KV:** global KV 1,088 MiB (1,024 MiB plus 6.25% format overhead, confirming eight global caches); local KV 382 MiB (llama.cpp allocates 4,608 slots per local cache); convolution state 15 MiB.
 
@@ -155,7 +190,7 @@ Shared between LLM and aux roles: `gguf`, `tensor`, `backend/cpu`, quantized mat
 
 | Kernel | Notes |
 |---|---|
-| Quantized mat-vec / mat-mul (Q4_K, Q5_K, Q6_K, Q8_0) | In-kernel dequantization; batch-1 decode path and batched prefill path are separate kernels |
+| Quantized mat-vec / mat-mul (NVFP4, Q5_K, Q8_0; BF16 and F32 for small tensors) | In-kernel dequantization; batch-1 decode path and batched prefill path are separate kernels. The type set comes from the GGUF inventory (3.1): NVFP4 covers 77% of the weight bytes, and neither card has FP4 hardware, so NVFP4 decodes through a lookup table into FP16 (both cards) or INT8 (sm_86 dot-product path) |
 | MoE gather-and-apply | Router top-8, then 8 expert FFNs per token; batched prefill groups tokens by expert |
 | Attention, local | Ring-buffer KV, window 1,024, relative bias |
 | Attention, global | Long-context KV, 8-bit or FP16 storage, dequantize on read |
@@ -197,25 +232,30 @@ Measured weight sizes for `Inkling-2-Mini-UD-Q4_K_M.gguf` (llama.cpp build 12779
 | Component | Size |
 |---|---|
 | All weights | 15,829 MiB |
-| Expert tensors | 14,016 MiB (about 584 MiB per layer; the two 12-layer halves measured equal) |
-| Attention, norms and other per-layer weights | about 1,344 MiB (about 56 MiB per layer) |
-| Token embedding table | 469 MiB |
+| Expert tensors | 14,094 MiB: 546.8 MiB per layer for layers 0–19 (NVFP4), 789.8 MiB for layers 20–23 (Q5_K gate/up, Q8_0 down) |
+| Attention, router, loop controller, norms | 797 MiB: 28.6 MiB per prefix/suffix layer, 37.7 MiB per core layer (loop controller adds 9 MiB) |
+| Token embedding table | 469.3 MiB (Q8_0) |
+| LM head | 469.3 MiB (Q8_0, separate from the embedding table) |
 
-Planned placement at 64K with 8-bit global KV. Weight and KV rows are measured or derived from measured values; scratch and local-KV rows are targets for this engine **[estimate]**.
+By placement group (from `doli-inventory`, M1.0): prefix layers 0–5 3,452.6 MiB, core 6–17 7,013.7 MiB, suffix 18–23 4,424.6 MiB. An earlier reading had the two 12-layer halves equal; the inventory shows the suffix is heavier because of the Q5_K/Q8_0 experts in layers 20–23.
+
+Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the GGUF inventory or derived from measured values; scratch and local-KV rows are targets for this engine **[estimate]**. The vision row stays as an estimate until the vision weights are obtained (3.1).
 
 | Item (MiB) | 3080 Ti | Titan V |
 |---|---|---|
 | Free before Doli (displays on 3080 Ti, bge-m3 on Titan V) | about 11,100 | about 10,200 |
-| Layer weights | 7,680 (layers 6–17) | 7,680 (layers 0–5, 18–23) |
-| LM head | — | 469 if not shared with the embedding table |
+| Layer weights | 7,014 (layers 6–17) | 7,877 (layers 0–5, 18–23) |
+| LM head | — | 469 (not tied to the embedding table) |
 | Embedding table | — | host RAM |
 | Vision encoder (Q8) | 350 | — |
 | Global KV, 64K (128K) | 816 (1,632) | 272 (544) |
 | Local KV + convolution state | 80 | 30 |
 | Scratch target | 500 | 500 |
-| **Total, 64K** | **about 9,430** | **about 8,950** |
-| **Margin, 64K** | **about 1,650** | **about 1,250** |
-| **Margin, 128K** | **about 850** | **about 980** |
+| **Total, 64K** | **about 8,760** | **about 9,150** |
+| **Margin, 64K** | **about 2,340** | **about 1,050** |
+| **Margin, 128K** | **about 1,520** | **about 780** |
+
+The measured sizes move about 860 MiB of weight from the 3080 Ti side to the Titan V side compared with the earlier equal-halves estimate. The Titan V is now the tighter card. If its margin is too small at 128K, the first lever is moving the LM head (469 MiB) to the 3080 Ti or host RAM.
 
 Observations from the llama.cpp runs that constrain this design:
 
@@ -568,7 +608,10 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 | Core on the 3080 Ti does not fit beside the display (llama.cpp needed about 10.3 GB for an equivalent layout) | bge-m3 moves to the Titan V; scratch target of 500 MiB; LM head and vision encoder can move to the Titan V |
 | Externally used memory on the 3080 Ti drifts by a few hundred MiB | Planner keeps a fixed reserve on that card and re-reads free memory before each context-mode switch |
 | Scratch memory exceeds the 500 MiB target | Chunked prefill; in-place expert application; margins in 5.4 absorb up to about 1 GB per card at 64K |
-| Global-layer set differs from the assumed 5/11/17/23 | Resolved in Phase 0; KV arithmetic re-run |
+| Global-layer set differs from the assumed 5/11/17/23 | Closed in M1.0: the GGUF metadata confirms 5/11/17/23 and the KV arithmetic stands |
+| NVFP4 experts (77% of weight bytes) have no hardware support on either card | Lookup-table decode fused into the mat-vec. Measure Titan V NVFP4 throughput early in M1.2; if the suffix becomes the bottleneck, shift suffix layers to the 3080 Ti (cost table, 5.5) |
+| Titan V margin at 128K is about 780 MiB after the measured layer sizes | Move the LM head to the 3080 Ti or host RAM; planner reserve per card |
+| MTP drafter and vision weights are not in the GGUF | Obtain separate files before M1.4/M1.5; both features are already optional |
 | Volta kernels much slower than Ampere for the suffix layers | Cost table drives placement; option to shift layer 18+ onto the 3080 Ti at the price of an extra hop |
 | 8-bit KV hurts quality at long context | A/B on the evaluation set; FP16 fallback for 32K/64K where memory allows |
 | MTP gains are small on this hardware | Auto-disable; no dependency from other features |

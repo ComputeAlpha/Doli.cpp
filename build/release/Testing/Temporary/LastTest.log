@@ -1,0 +1,712 @@
+Start testing: Nov 27 21:29 IST
+----------------------------------------------------------
+1/26 Testing: BuildInfo.IsPopulated
+1/26 Test: BuildInfo.IsPopulated
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_common" "--gtest_filter=BuildInfo.IsPopulated" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"BuildInfo.IsPopulated" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = BuildInfo.IsPopulated
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from BuildInfo
+[ RUN      ] BuildInfo.IsPopulated
+[       OK ] BuildInfo.IsPopulated (0 ms)
+[----------] 1 test from BuildInfo (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"BuildInfo.IsPopulated" end time: Nov 27 21:29 IST
+"BuildInfo.IsPopulated" time elapsed: 00:00:00
+----------------------------------------------------------
+
+2/26 Testing: Log.SetLevel
+2/26 Test: Log.SetLevel
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_common" "--gtest_filter=Log.SetLevel" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Log.SetLevel" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Log.SetLevel
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Log
+[ RUN      ] Log.SetLevel
+[       OK ] Log.SetLevel (0 ms)
+[----------] 1 test from Log (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Log.SetLevel" end time: Nov 27 21:29 IST
+"Log.SetLevel" time elapsed: 00:00:00
+----------------------------------------------------------
+
+3/26 Testing: JsonWriter.Escaping
+3/26 Test: JsonWriter.Escaping
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_common" "--gtest_filter=JsonWriter.Escaping" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"JsonWriter.Escaping" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = JsonWriter.Escaping
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from JsonWriter
+[ RUN      ] JsonWriter.Escaping
+[       OK ] JsonWriter.Escaping (0 ms)
+[----------] 1 test from JsonWriter (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"JsonWriter.Escaping" end time: Nov 27 21:29 IST
+"JsonWriter.Escaping" time elapsed: 00:00:00
+----------------------------------------------------------
+
+4/26 Testing: JsonWriter.CompactStructure
+4/26 Test: JsonWriter.CompactStructure
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_common" "--gtest_filter=JsonWriter.CompactStructure" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"JsonWriter.CompactStructure" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = JsonWriter.CompactStructure
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from JsonWriter
+[ RUN      ] JsonWriter.CompactStructure
+[       OK ] JsonWriter.CompactStructure (0 ms)
+[----------] 1 test from JsonWriter (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"JsonWriter.CompactStructure" end time: Nov 27 21:29 IST
+"JsonWriter.CompactStructure" time elapsed: 00:00:00
+----------------------------------------------------------
+
+5/26 Testing: JsonWriter.Indented
+5/26 Test: JsonWriter.Indented
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_common" "--gtest_filter=JsonWriter.Indented" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"JsonWriter.Indented" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = JsonWriter.Indented
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from JsonWriter
+[ RUN      ] JsonWriter.Indented
+[       OK ] JsonWriter.Indented (0 ms)
+[----------] 1 test from JsonWriter (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"JsonWriter.Indented" end time: Nov 27 21:29 IST
+"JsonWriter.Indented" time elapsed: 00:00:00
+----------------------------------------------------------
+
+6/26 Testing: CpuFeatures.DetectionIsStable
+6/26 Test: CpuFeatures.DetectionIsStable
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_cpu_features" "--gtest_filter=CpuFeatures.DetectionIsStable" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"CpuFeatures.DetectionIsStable" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = CpuFeatures.DetectionIsStable
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CpuFeatures
+[ RUN      ] CpuFeatures.DetectionIsStable
+[       OK ] CpuFeatures.DetectionIsStable (0 ms)
+[----------] 1 test from CpuFeatures (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"CpuFeatures.DetectionIsStable" end time: Nov 27 21:29 IST
+"CpuFeatures.DetectionIsStable" time elapsed: 00:00:00
+----------------------------------------------------------
+
+7/26 Testing: CpuFeatures.MeetsEngineBaseline
+7/26 Test: CpuFeatures.MeetsEngineBaseline
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_cpu_features" "--gtest_filter=CpuFeatures.MeetsEngineBaseline" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"CpuFeatures.MeetsEngineBaseline" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = CpuFeatures.MeetsEngineBaseline
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CpuFeatures
+[ RUN      ] CpuFeatures.MeetsEngineBaseline
+[       OK ] CpuFeatures.MeetsEngineBaseline (0 ms)
+[----------] 1 test from CpuFeatures (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"CpuFeatures.MeetsEngineBaseline" end time: Nov 27 21:29 IST
+"CpuFeatures.MeetsEngineBaseline" time elapsed: 00:00:00
+----------------------------------------------------------
+
+8/26 Testing: CudaDevices.EnumerationReportsSaneValues
+8/26 Test: CudaDevices.EnumerationReportsSaneValues
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_cuda_devices" "--gtest_filter=CudaDevices.EnumerationReportsSaneValues" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"CudaDevices.EnumerationReportsSaneValues" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = CudaDevices.EnumerationReportsSaneValues
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CudaDevices
+[ RUN      ] CudaDevices.EnumerationReportsSaneValues
+[       OK ] CudaDevices.EnumerationReportsSaneValues (152 ms)
+[----------] 1 test from CudaDevices (152 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (152 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.22 sec
+----------------------------------------------------------
+Test Passed.
+"CudaDevices.EnumerationReportsSaneValues" end time: Nov 27 21:29 IST
+"CudaDevices.EnumerationReportsSaneValues" time elapsed: 00:00:00
+----------------------------------------------------------
+
+9/26 Testing: CudaDevices.SmokeKernelRunsMatchingArchitecture
+9/26 Test: CudaDevices.SmokeKernelRunsMatchingArchitecture
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_cuda_devices" "--gtest_filter=CudaDevices.SmokeKernelRunsMatchingArchitecture" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"CudaDevices.SmokeKernelRunsMatchingArchitecture" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = CudaDevices.SmokeKernelRunsMatchingArchitecture
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CudaDevices
+[ RUN      ] CudaDevices.SmokeKernelRunsMatchingArchitecture
+[       OK ] CudaDevices.SmokeKernelRunsMatchingArchitecture (120 ms)
+[----------] 1 test from CudaDevices (120 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (120 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.18 sec
+----------------------------------------------------------
+Test Passed.
+"CudaDevices.SmokeKernelRunsMatchingArchitecture" end time: Nov 27 21:29 IST
+"CudaDevices.SmokeKernelRunsMatchingArchitecture" time elapsed: 00:00:00
+----------------------------------------------------------
+
+10/26 Testing: CudaDevices.TargetMachineHasBothArchitectures
+10/26 Test: CudaDevices.TargetMachineHasBothArchitectures
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_cuda_devices" "--gtest_filter=CudaDevices.TargetMachineHasBothArchitectures" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"CudaDevices.TargetMachineHasBothArchitectures" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = CudaDevices.TargetMachineHasBothArchitectures
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from CudaDevices
+[ RUN      ] CudaDevices.TargetMachineHasBothArchitectures
+[       OK ] CudaDevices.TargetMachineHasBothArchitectures (117 ms)
+[----------] 1 test from CudaDevices (117 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (117 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.14 sec
+----------------------------------------------------------
+Test Passed.
+"CudaDevices.TargetMachineHasBothArchitectures" end time: Nov 27 21:29 IST
+"CudaDevices.TargetMachineHasBothArchitectures" time elapsed: 00:00:00
+----------------------------------------------------------
+
+11/26 Testing: GgmlTypes.BlockSizesMatchLlamaCpp
+11/26 Test: GgmlTypes.BlockSizesMatchLlamaCpp
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=GgmlTypes.BlockSizesMatchLlamaCpp" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"GgmlTypes.BlockSizesMatchLlamaCpp" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = GgmlTypes.BlockSizesMatchLlamaCpp
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from GgmlTypes
+[ RUN      ] GgmlTypes.BlockSizesMatchLlamaCpp
+[       OK ] GgmlTypes.BlockSizesMatchLlamaCpp (0 ms)
+[----------] 1 test from GgmlTypes (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"GgmlTypes.BlockSizesMatchLlamaCpp" end time: Nov 27 21:29 IST
+"GgmlTypes.BlockSizesMatchLlamaCpp" time elapsed: 00:00:00
+----------------------------------------------------------
+
+12/26 Testing: GgmlTypes.EveryKnownIdRoundTrips
+12/26 Test: GgmlTypes.EveryKnownIdRoundTrips
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=GgmlTypes.EveryKnownIdRoundTrips" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"GgmlTypes.EveryKnownIdRoundTrips" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = GgmlTypes.EveryKnownIdRoundTrips
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from GgmlTypes
+[ RUN      ] GgmlTypes.EveryKnownIdRoundTrips
+[       OK ] GgmlTypes.EveryKnownIdRoundTrips (0 ms)
+[----------] 1 test from GgmlTypes (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"GgmlTypes.EveryKnownIdRoundTrips" end time: Nov 27 21:29 IST
+"GgmlTypes.EveryKnownIdRoundTrips" time elapsed: 00:00:00
+----------------------------------------------------------
+
+13/26 Testing: Gguf.ParsesValidImage
+13/26 Test: Gguf.ParsesValidImage
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.ParsesValidImage" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.ParsesValidImage" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.ParsesValidImage
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.ParsesValidImage
+[       OK ] Gguf.ParsesValidImage (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.ParsesValidImage" end time: Nov 27 21:29 IST
+"Gguf.ParsesValidImage" time elapsed: 00:00:00
+----------------------------------------------------------
+
+14/26 Testing: Gguf.TypedLookupsRejectWrongTypes
+14/26 Test: Gguf.TypedLookupsRejectWrongTypes
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.TypedLookupsRejectWrongTypes" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.TypedLookupsRejectWrongTypes" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.TypedLookupsRejectWrongTypes
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.TypedLookupsRejectWrongTypes
+[       OK ] Gguf.TypedLookupsRejectWrongTypes (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.TypedLookupsRejectWrongTypes" end time: Nov 27 21:29 IST
+"Gguf.TypedLookupsRejectWrongTypes" time elapsed: 00:00:00
+----------------------------------------------------------
+
+15/26 Testing: Gguf.HonoursCustomAlignment
+15/26 Test: Gguf.HonoursCustomAlignment
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.HonoursCustomAlignment" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.HonoursCustomAlignment" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.HonoursCustomAlignment
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.HonoursCustomAlignment
+[       OK ] Gguf.HonoursCustomAlignment (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.HonoursCustomAlignment" end time: Nov 27 21:29 IST
+"Gguf.HonoursCustomAlignment" time elapsed: 00:00:00
+----------------------------------------------------------
+
+16/26 Testing: Gguf.NoTensorsIsValid
+16/26 Test: Gguf.NoTensorsIsValid
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.NoTensorsIsValid" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.NoTensorsIsValid" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.NoTensorsIsValid
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.NoTensorsIsValid
+[       OK ] Gguf.NoTensorsIsValid (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.NoTensorsIsValid" end time: Nov 27 21:29 IST
+"Gguf.NoTensorsIsValid" time elapsed: 00:00:00
+----------------------------------------------------------
+
+17/26 Testing: Gguf.EveryTruncationIsRejected
+17/26 Test: Gguf.EveryTruncationIsRejected
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.EveryTruncationIsRejected" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.EveryTruncationIsRejected" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.EveryTruncationIsRejected
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.EveryTruncationIsRejected
+[       OK ] Gguf.EveryTruncationIsRejected (1 ms)
+[----------] 1 test from Gguf (1 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (1 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.EveryTruncationIsRejected" end time: Nov 27 21:29 IST
+"Gguf.EveryTruncationIsRejected" time elapsed: 00:00:00
+----------------------------------------------------------
+
+18/26 Testing: Gguf.RejectsBadMagicAndVersion
+18/26 Test: Gguf.RejectsBadMagicAndVersion
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.RejectsBadMagicAndVersion" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.RejectsBadMagicAndVersion" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.RejectsBadMagicAndVersion
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.RejectsBadMagicAndVersion
+[       OK ] Gguf.RejectsBadMagicAndVersion (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.RejectsBadMagicAndVersion" end time: Nov 27 21:29 IST
+"Gguf.RejectsBadMagicAndVersion" time elapsed: 00:00:00
+----------------------------------------------------------
+
+19/26 Testing: Gguf.RejectsMalformedMetadata
+19/26 Test: Gguf.RejectsMalformedMetadata
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.RejectsMalformedMetadata" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.RejectsMalformedMetadata" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.RejectsMalformedMetadata
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.RejectsMalformedMetadata
+[       OK ] Gguf.RejectsMalformedMetadata (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.RejectsMalformedMetadata" end time: Nov 27 21:29 IST
+"Gguf.RejectsMalformedMetadata" time elapsed: 00:00:00
+----------------------------------------------------------
+
+20/26 Testing: Gguf.RejectsMalformedTensors
+20/26 Test: Gguf.RejectsMalformedTensors
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf" "--gtest_filter=Gguf.RejectsMalformedTensors" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"Gguf.RejectsMalformedTensors" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = Gguf.RejectsMalformedTensors
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from Gguf
+[ RUN      ] Gguf.RejectsMalformedTensors
+[       OK ] Gguf.RejectsMalformedTensors (0 ms)
+[----------] 1 test from Gguf (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (0 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"Gguf.RejectsMalformedTensors" end time: Nov 27 21:29 IST
+"Gguf.RejectsMalformedTensors" time elapsed: 00:00:00
+----------------------------------------------------------
+
+21/26 Testing: InklingQ4.Directory
+21/26 Test: InklingQ4.Directory
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.Directory" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.Directory" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.Directory
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.Directory
+[       OK ] InklingQ4.Directory (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.Directory" end time: Nov 27 21:29 IST
+"InklingQ4.Directory" time elapsed: 00:00:00
+----------------------------------------------------------
+
+22/26 Testing: InklingQ4.Architecture
+22/26 Test: InklingQ4.Architecture
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.Architecture" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.Architecture" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.Architecture
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.Architecture
+[       OK ] InklingQ4.Architecture (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.Architecture" end time: Nov 27 21:29 IST
+"InklingQ4.Architecture" time elapsed: 00:00:00
+----------------------------------------------------------
+
+23/26 Testing: InklingQ4.GlobalLayersAre5_11_17_23
+23/26 Test: InklingQ4.GlobalLayersAre5_11_17_23
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.GlobalLayersAre5_11_17_23" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.GlobalLayersAre5_11_17_23" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.GlobalLayersAre5_11_17_23
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.GlobalLayersAre5_11_17_23
+[       OK ] InklingQ4.GlobalLayersAre5_11_17_23 (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.GlobalLayersAre5_11_17_23" end time: Nov 27 21:29 IST
+"InklingQ4.GlobalLayersAre5_11_17_23" time elapsed: 00:00:00
+----------------------------------------------------------
+
+24/26 Testing: InklingQ4.Tokenizer
+24/26 Test: InklingQ4.Tokenizer
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.Tokenizer" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.Tokenizer" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.Tokenizer
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.Tokenizer
+[       OK ] InklingQ4.Tokenizer (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.Tokenizer" end time: Nov 27 21:29 IST
+"InklingQ4.Tokenizer" time elapsed: 00:00:00
+----------------------------------------------------------
+
+25/26 Testing: InklingQ4.StorageTypes
+25/26 Test: InklingQ4.StorageTypes
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.StorageTypes" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.StorageTypes" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.StorageTypes
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.StorageTypes
+[       OK ] InklingQ4.StorageTypes (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.StorageTypes" end time: Nov 27 21:29 IST
+"InklingQ4.StorageTypes" time elapsed: 00:00:00
+----------------------------------------------------------
+
+26/26 Testing: InklingQ4.NormWeightsAreFinite
+26/26 Test: InklingQ4.NormWeightsAreFinite
+Command: "/home/sunil/Doli.cpp/build/release/tests/test_gguf_model" "--gtest_filter=InklingQ4.NormWeightsAreFinite" "--gtest_also_run_disabled_tests"
+Directory: /home/sunil/Doli.cpp/build/release/engine/tests
+"InklingQ4.NormWeightsAreFinite" start time: Nov 27 21:29 IST
+Output:
+----------------------------------------------------------
+Running main() from ./googletest/src/gtest_main.cc
+Note: Google Test filter = InklingQ4.NormWeightsAreFinite
+[==========] Running 1 test from 1 test suite.
+[----------] Global test environment set-up.
+[----------] 1 test from InklingQ4
+[ RUN      ] InklingQ4.NormWeightsAreFinite
+[       OK ] InklingQ4.NormWeightsAreFinite (0 ms)
+[----------] 1 test from InklingQ4 (0 ms total)
+
+[----------] Global test environment tear-down
+[==========] 1 test from 1 test suite ran. (2 ms total)
+[  PASSED  ] 1 test.
+<end of output>
+Test time =   0.00 sec
+----------------------------------------------------------
+Test Passed.
+"InklingQ4.NormWeightsAreFinite" end time: Nov 27 21:29 IST
+"InklingQ4.NormWeightsAreFinite" time elapsed: 00:00:00
+----------------------------------------------------------
+
+End testing: Nov 27 21:29 IST
+
+cpu-model =   0.02 sec*proc
+
+gpu =   0.55 sec*proc
+
+unit =   0.02 sec*proc
+

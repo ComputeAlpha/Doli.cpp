@@ -8,3 +8,7 @@ endif()
 doli_add_tool(doli-info
   SOURCES doli_info.cpp
   DEPS ${_doli_info_deps})
+
+doli_add_tool(doli-inventory
+  SOURCES doli_inventory.cpp
+  DEPS doli::common doli::gguf)

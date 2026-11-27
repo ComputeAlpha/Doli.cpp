@@ -1,0 +1,5 @@
+add_test([=[BuildInfo.IsPopulated]=]  /home/sunil/Doli.cpp/build/cpu-only/tests/test_common [==[--gtest_filter=BuildInfo.IsPopulated]==] --gtest_also_run_disabled_tests)
+set_tests_properties([=[BuildInfo.IsPopulated]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/cpu-only/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS unit)
+add_test([=[Log.SetLevel]=]  /home/sunil/Doli.cpp/build/cpu-only/tests/test_common [==[--gtest_filter=Log.SetLevel]==] --gtest_also_run_disabled_tests)
+set_tests_properties([=[Log.SetLevel]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/cpu-only/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS unit)
+set(  test_common_TESTS BuildInfo.IsPopulated Log.SetLevel)

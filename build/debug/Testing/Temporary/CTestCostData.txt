@@ -1,0 +1,8 @@
+BuildInfo.IsPopulated 1 0.000852888
+Log.SetLevel 1 0.000836219
+CpuFeatures.DetectionIsStable 1 0.000738447
+CpuFeatures.MeetsEngineBaseline 1 0.000745787
+CudaDevices.EnumerationReportsSaneValues 1 0.191594
+CudaDevices.SmokeKernelRunsMatchingArchitecture 1 0.171178
+CudaDevices.TargetMachineHasBothArchitectures 1 0.175713
+---

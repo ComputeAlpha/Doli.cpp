@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-11-27T21:21:05+0530",
+  "server": "http://127.0.0.1:8099",
+  "build_info": "b12779-28148b5f0",
+  "model_path": "/home/sunil/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf",
+  "n_ctx": 65536,
+  "top_k_logprobs": 10,
+  "seed": 1234,
+  "sampling": "greedy (top_k=1, temperature 0), pre-sampling logprobs"
+}

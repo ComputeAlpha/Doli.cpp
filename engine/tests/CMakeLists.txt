@@ -17,3 +17,13 @@ if(DOLI_ENABLE_CUDA)
     DEPS doli::backend_cuda
     LABELS gpu)
 endif()
+
+doli_add_test(test_gguf
+  SOURCES test_gguf.cpp
+  DEPS doli::gguf
+  LABELS unit)
+
+doli_add_test(test_gguf_model
+  SOURCES test_gguf_model.cpp
+  DEPS doli::gguf
+  LABELS cpu-model)

@@ -1,0 +1,29 @@
+// Tokenizer reference strings (M1.0). Captured with and without special-token parsing.
+{"id": "ascii", "text": "Hello, world!"}
+{"id": "leading_spaces", "text": "   three leading spaces"}
+{"id": "whitespace_runs", "text": "a  b\t\tc\n\n\nd \n e"}
+{"id": "only_newlines", "text": "\n\n\n\n"}
+{"id": "numbers", "text": "0 1 12 123 1234 12345 1234567890 3.14159 -42 1e-6"}
+{"id": "contractions", "text": "I'm sure you'll see they've done it, don't you think? It's John's."}
+{"id": "case_mix", "text": "HELLO hello Hello hElLo"}
+{"id": "punctuation", "text": "...!!!???---___***///\\\\"}
+{"id": "url_email", "text": "See https://example.com/path?q=1&x=y#frag or mail test@example.org."}
+{"id": "code_cpp", "text": "template <typename T>\nT add(T a, T b) {\n\treturn a + b;  // sum\n}\n"}
+{"id": "code_python", "text": "def f(x):\n    return {k: v for k, v in x.items() if v}\n"}
+{"id": "json", "text": "{\"name\":\"doc_read\",\"args\":{\"start_line\":3}}"}
+{"id": "markdown", "text": "# Title\n\n- item one\n- item **two**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"}
+{"id": "accents", "text": "café naïve résumé Ångström façade"}
+{"id": "german", "text": "Größenwahnsinnige Straßenbahnschaffner"}
+{"id": "devanagari", "text": "मौसम आज बहुत अच्छा है"}
+{"id": "japanese", "text": "今日はとても良い天気ですね。"}
+{"id": "chinese", "text": "我们今天去图书馆学习。"}
+{"id": "korean", "text": "안녕하세요, 반갑습니다."}
+{"id": "arabic", "text": "الطقس جميل اليوم"}
+{"id": "emoji", "text": "Great job 👍🏽🎉 — see you 🙂"}
+{"id": "zwj_emoji", "text": "👩‍👩‍👧‍👦 family"}
+{"id": "long_word", "text": "Pneumonoultramicroscopicsilicovolcanoconiosis supercalifragilisticexpialidocious"}
+{"id": "repeated_chars", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"id": "special_tokens_text", "text": "<|message_user|><|content_text|>hi<|end_message|>"}
+{"id": "thinking_marker", "text": "<|message_model|><|content_thinking|>Let me think.<|end_message|>"}
+{"id": "mixed_scripts", "text": "Doli says नमस्ते, こんにちは and 你好 in one line."}
+{"id": "control_chars", "text": "tab\there\rcarriage\u000bvtab"}

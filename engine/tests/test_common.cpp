@@ -25,3 +25,38 @@ TEST(Log, SetLevel) {
   EXPECT_EQ(doli::log::get()->level(), spdlog::level::off);
   EXPECT_TRUE(doli::log::set_level("info"));
 }
+
+#include <cmath>
+#include <limits>
+
+#include "common/json_writer.h"
+
+TEST(JsonWriter, Escaping) {
+  EXPECT_EQ(doli::JsonWriter::escape("a\"b\\c\n\t\x01"), "\"a\\\"b\\\\c\\n\\t\\u0001\"");
+  EXPECT_EQ(doli::JsonWriter::escape("héllo"), "\"héllo\"");
+}
+
+TEST(JsonWriter, CompactStructure) {
+  doli::JsonWriter j(0);
+  j.begin_object();
+  j.field("s", "x").field("n", -3).field("u", std::uint64_t{18446744073709551615ULL});
+  j.field("f", 0.1).field("nan", std::numeric_limits<double>::quiet_NaN()).field("b", true);
+  j.key("arr")
+      .begin_array()
+      .value(1)
+      .begin_object()
+      .end_object()
+      .begin_array()
+      .end_array()
+      .end_array();
+  j.key("empty").begin_object().end_object();
+  j.end_object();
+  EXPECT_EQ(j.str(), R"({"s":"x","n":-3,"u":18446744073709551615,"f":0.1,"nan":null,"b":true,)"
+                     R"("arr":[1,{},[]],"empty":{}})");
+}
+
+TEST(JsonWriter, Indented) {
+  doli::JsonWriter j(2);
+  j.begin_object().field("a", 1).key("b").begin_array().value(2).end_array().end_object();
+  EXPECT_EQ(j.str(), "{\n  \"a\": 1,\n  \"b\": [\n    2\n  ]\n}");
+}

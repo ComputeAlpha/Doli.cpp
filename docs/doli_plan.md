@@ -68,6 +68,8 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 **Exit:** all [verify] items closed in the spec; inventory JSON committed; oracle outputs captured.
 
+**Status (2026-11-27):** done except the bge-m3 move, which belongs to the other project, and the optional core-on-3080 Ti llama.cpp reading. Report: `docs/reports/m1.0-foundation.md`.
+
 ### M1.1 CPU reference (spec phase 1)
 
 - `gguf` mmap loader; quant decode for Q4_K, Q5_K, Q6_K, Q8_0 (and whatever the inventory shows).
@@ -240,9 +242,12 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | Id | Phase | Item | Source |
 |---|---|---|---|
 | P1-a | 1 (M1.0) | ~~CUDA toolkit version~~ **Resolved 2026-11-27: 12.8** (installed 12.8.61); spec sections 10 and 12 corrected | Spec inconsistency |
-| P1-b | 1 (M1.0) | All **[verify]** items in spec section 3 | Spec 3 |
+| P1-b | 1 (M1.0) | ~~All [verify] items in spec section 3~~ **Resolved 2026-11-27** from the GGUF metadata; see spec 3.1 | Spec 3 |
 | P1-c | 1 (M1.3) | Hop payload size core → suffix | Spec 5.3 |
 | P1-d | 1 (M1.3) | Embedding table in host RAM by default | Spec 13.4 |
+| P1-e | 1 (before M1.4) | Source of the MTP drafter weights; they are not in the Q4_K_M GGUF | M1.0 inventory |
+| P1-f | 1 (before M1.5) | Source of the vision tower weights (mmproj); not in the Q4_K_M GGUF | M1.0 inventory |
+| P1-g | 1 (M1.2) | NVFP4 decode speed on sm_70; decides whether suffix layers stay on the Titan V | M1.0 inventory |
 | P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
 | P2-b | 2 (M2.3) | Qwen3-Embedding instruction prefix | Spec 7.4 |
 | P2-c | 2 (M2.2) | Web search endpoint and limits | Spec 7.5 |

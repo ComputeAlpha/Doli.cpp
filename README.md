@@ -16,17 +16,24 @@ Requires Ubuntu 24.04, GCC 13, CMake 3.28+, Ninja, CUDA 12.8 (driver branch 580)
 cmake --preset release            # or: debug, relwithdebinfo, cpu-only
 cmake --build --preset release
 ./build/release/bin/doli-info     # build info, CPU features, GPUs, per-card smoke kernel
+./build/release/bin/doli-inventory ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf
 ```
 
 ## Tests
 
-Every test has a label: `unit` (no hardware), `cpu-model` (needs GGUF files), `gpu`, `bench`.
+Every test has a label: `unit` (no hardware), `cpu-model` (needs GGUF files under `~/models`, or `DOLI_MODEL_DIR`), `gpu`, `bench`.
 
 ```bash
 ctest --preset unit               # no hardware needed
 ctest --preset gpu                # needs the GPUs
+ctest --preset cpu-model          # reads the model files
 ctest --preset all                # everything except benchmarks
+ctest --preset asan               # after: cmake --preset asan && cmake --build --preset asan
 ```
+
+## Reference oracle
+
+llama.cpp build 12779 serves as the correctness and speed reference. See `bench/oracle/` and `docs/reports/m1.0-foundation.md`.
 
 ## Layout
 
@@ -34,12 +41,15 @@ ctest --preset all                # everything except benchmarks
 engine/        inference engine (Phase 1)
   common/      build info, logging
   backend/     cpu (AVX-512), cuda (sm_70 + sm_86)
-  gguf/ tokenizer/ tensor/ kv/ sampler/ graph/ mtp/ vision/ placement/ telemetry/ ipc/
-  tools/       doli-info; later bench, validate, inventory, replay
+  tokenizer/ tensor/ kv/ sampler/ graph/ mtp/ vision/ placement/ telemetry/ ipc/
+  gguf/        GGUF loader
+  tools/       doli-info, doli-inventory; later bench, validate, replay
   tests/
 cmake/         build helpers (doli_add_module, doli_add_tool, doli_add_test)
+bench/oracle/  llama.cpp reference server, capture and compare scripts
+eval/          engine prompt set, tokenizer strings, captured oracle outputs
 deploy/        toolchain pin; later systemd units
-docs/          spec and plan
+docs/          spec, plan, inventory, milestone reports
 ```
 
 `server/` (Phase 2) and `web/` (Phase 3) are added on their own branches.

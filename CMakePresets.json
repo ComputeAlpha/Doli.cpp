@@ -55,6 +55,17 @@
         "CMAKE_BUILD_TYPE": "Release",
         "DOLI_ENABLE_CUDA": "OFF"
       }
+    },
+    {
+      "name": "asan",
+      "displayName": "Debug, CPU only, AddressSanitizer + UBSan",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "DOLI_ENABLE_CUDA": "OFF",
+        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined"
+      }
     }
   ],
   "buildPresets": [
@@ -73,6 +84,10 @@
     {
       "name": "cpu-only",
       "configurePreset": "cpu-only"
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan"
     }
   ],
   "testPresets": [
@@ -103,6 +118,19 @@
       }
     },
     {
+      "name": "cpu-model",
+      "displayName": "Tests that read model files",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^cpu-model$"
+        }
+      }
+    },
+    {
       "name": "all",
       "displayName": "Every test except benchmarks",
       "configurePreset": "release",
@@ -124,6 +152,21 @@
       "filter": {
         "include": {
           "label": "^unit$"
+        }
+      }
+    },
+    {
+      "name": "asan",
+      "configurePreset": "asan",
+      "output": {
+        "outputOnFailure": true
+      },
+      "environment": {
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+      },
+      "filter": {
+        "exclude": {
+          "label": "^bench$"
         }
       }
     }

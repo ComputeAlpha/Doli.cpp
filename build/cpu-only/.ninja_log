@@ -1,0 +1,12 @@
+# ninja log v5
+1	857	1795787156428285099	engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o	7d8d1904a516ec6a
+142	172	1795787155746282339	tests/test_cpu_features	7953cba5ee7afe16
+146	170	1795787155744519528	bin/doli-info	df1366f5f646012b
+1	69	1795787155641281914	engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o	b722725ae21a2994
+1	79	1795787155653281963	engine/common/CMakeFiles/doli_common.dir/log.cpp.o	f689cf392c4ccef3
+80	111	1795787155684282088	engine/common/libdoli_common.a	791ba16841b423f7
+857	887	1795787156461355352	tests/test_common	b2f9963ce5d2dddb
+112	142	1795787155714282210	engine/backend/cpu/libdoli_backend_cpu.a	3cc9b60b707adadc
+1	146	1795787155719282230	engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o	35553a78829e4b70
+1	32	1795787155605281769	engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o	172a871b18a9743b
+1	75	1795787155648281943	engine/common/CMakeFiles/doli_common.dir/build_info.cpp.o	fc38d04ba657abc9

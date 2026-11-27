@@ -1,0 +1,27 @@
+BuildInfo.IsPopulated 6 0.000136806
+Log.SetLevel 6 0.000141833
+CpuFeatures.DetectionIsStable 6 0.000119365
+CpuFeatures.MeetsEngineBaseline 6 0.000126246
+CudaDevices.EnumerationReportsSaneValues 6 0.0369937
+CudaDevices.SmokeKernelRunsMatchingArchitecture 6 0.0304552
+CudaDevices.TargetMachineHasBothArchitectures 6 0.0240937
+JsonWriter.Escaping 4 0.000199975
+JsonWriter.CompactStructure 4 0.000204487
+JsonWriter.Indented 4 0.000195539
+GgmlTypes.BlockSizesMatchLlamaCpp 4 0.000303616
+GgmlTypes.EveryKnownIdRoundTrips 4 0.000209407
+Gguf.ParsesValidImage 4 0.000203352
+Gguf.TypedLookupsRejectWrongTypes 4 0.000190952
+Gguf.HonoursCustomAlignment 4 0.000174292
+Gguf.NoTensorsIsValid 4 0.000178842
+Gguf.EveryTruncationIsRejected 4 0.000581729
+Gguf.RejectsBadMagicAndVersion 4 0.000186297
+Gguf.RejectsMalformedMetadata 3 0.000250176
+Gguf.RejectsMalformedTensors 4 0.000197297
+InklingQ4.Directory 3 0.00107459
+InklingQ4.Architecture 4 0.000778818
+InklingQ4.GlobalLayersAre5_11_17_23 4 0.000788126
+InklingQ4.Tokenizer 4 0.000771238
+InklingQ4.StorageTypes 3 0.00100718
+InklingQ4.NormWeightsAreFinite 4 0.000768548
+---

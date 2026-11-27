@@ -1,0 +1,5 @@
+add_test([=[CpuFeatures.DetectionIsStable]=]  /home/sunil/Doli.cpp/build/cpu-only/tests/test_cpu_features [==[--gtest_filter=CpuFeatures.DetectionIsStable]==] --gtest_also_run_disabled_tests)
+set_tests_properties([=[CpuFeatures.DetectionIsStable]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/cpu-only/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS unit)
+add_test([=[CpuFeatures.MeetsEngineBaseline]=]  /home/sunil/Doli.cpp/build/cpu-only/tests/test_cpu_features [==[--gtest_filter=CpuFeatures.MeetsEngineBaseline]==] --gtest_also_run_disabled_tests)
+set_tests_properties([=[CpuFeatures.MeetsEngineBaseline]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/cpu-only/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS unit)
+set(  test_cpu_features_TESTS CpuFeatures.DetectionIsStable CpuFeatures.MeetsEngineBaseline)
