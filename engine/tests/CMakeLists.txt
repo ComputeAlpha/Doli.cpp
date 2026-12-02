@@ -24,6 +24,10 @@ if(DOLI_ENABLE_CUDA)
     SOURCES test_inkling_cuda.cpp
     DEPS doli::graph_inkling2_loop
     LABELS gpu)
+  doli_add_test(test_mtp_cuda
+    SOURCES test_mtp_cuda.cpp
+    DEPS doli::mtp doli::runtime
+    LABELS gpu)
 endif()
 
 doli_add_test(test_gguf
@@ -75,3 +79,13 @@ doli_add_test(test_inkling_cpu
   SOURCES test_inkling_cpu.cpp
   DEPS doli::graph_inkling2_loop
   LABELS cpu-model)
+
+doli_add_test(test_mtp
+  SOURCES test_mtp.cpp
+  DEPS doli::mtp
+  LABELS cpu-model)
+
+doli_add_test(test_telemetry
+  SOURCES test_telemetry.cpp
+  DEPS doli::telemetry
+  LABELS unit)

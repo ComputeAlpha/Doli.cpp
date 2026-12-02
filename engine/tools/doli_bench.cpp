@@ -37,6 +37,7 @@
 #include "gguf/gguf.h"
 #include "graph/inkling2_loop/engine.h"
 #include "graph/inkling2_loop/model.h"
+#include "telemetry/recorder.h"
 #include "tokenizer/chat_template.h"
 #include "tokenizer/tokenizer.h"
 
@@ -56,14 +57,18 @@ struct Args {
   fs::path json;
   bool history = true;
   bool profile = false;
-  int passkey = 0;  // repeats of the spec document around a passkey; 0: off
+  int passkey = 0;          // repeats of the spec document around a passkey; 0: off
+  std::vector<int> chunks;  // verify-style chunk sizes to time at each fill
+  bool graphs = true;
+  int telemetry_ab = 0;  // A/B pairs of telemetry on/off blocks; 0: off
 };
 
 [[noreturn]] void usage() {
   std::cerr << "usage: doli-bench <model.gguf> [--mode 32k|64k|128k] [--kv f16|q8_0]\n"
                "                  [--fill 0,32768,65000] [--tokens N] [--prefill N]\n"
                "                  [--core-budget-mib N] [--edge-budget-mib N] [--json FILE]\n"
-               "                  [--no-history] [--profile] [--passkey REPEAT]\n";
+               "                  [--no-history] [--profile] [--passkey REPEAT]\n"
+               "                  [--chunks 1,2,4,8] [--telemetry-ab PAIRS]\n";
   std::exit(2);
 }
 
@@ -96,6 +101,14 @@ Args parse(int argc, char** argv) {
       a.json = next();
     } else if (s == "--passkey") {
       a.passkey = std::stoi(next());
+    } else if (s == "--chunks") {
+      std::stringstream ss(next());
+      std::string item;
+      while (std::getline(ss, item, ',')) a.chunks.push_back(std::stoi(item));
+    } else if (s == "--telemetry-ab") {
+      a.telemetry_ab = std::stoi(next());
+    } else if (s == "--no-graphs") {
+      a.graphs = false;
     } else if (s == "--profile") {
       a.profile = true;
     } else if (s == "--no-history") {
@@ -128,12 +141,27 @@ int main(int argc, char** argv) {
     eo.global_kv = args.kv == "f16" ? doli::kv::Storage::F16 : doli::kv::Storage::Q8_0;
   eo.core_budget = static_cast<std::size_t>(args.core_budget_mib) << 20;
   eo.edge_budget = static_cast<std::size_t>(args.edge_budget_mib) << 20;
+  eo.telemetry = args.telemetry_ab > 0;
   ink::Engine engine(model, eo);
   const std::string kv_name = doli::kv::name(engine.mode().global_kv);
   std::cerr << "plan: " << engine.plan().to_json() << "\nloaded in " << engine.last_load_seconds()
             << " s\n";
   auto& session = engine.session();
+  session.set_cuda_graphs(args.graphs);
 
+  std::vector<std::int32_t> text_tokens;
+  auto chunk_text = [&]() -> const std::vector<std::int32_t>& {
+    if (text_tokens.empty()) {
+      std::ifstream in(fs::path(DOLI_SOURCE_DIR) /
+                       "eval/oracle/llamacpp-b12779/generations/long_spec_8k.json");
+      std::stringstream ss;
+      ss << in.rdbuf();
+      const auto g = doli::json::parse(ss.str());
+      for (const auto& v : g.at("prompt_tokens").as_array())
+        text_tokens.push_back(static_cast<std::int32_t>(v.as_int()));
+    }
+    return text_tokens;
+  };
   std::mt19937 rng(7);
   std::uniform_int_distribution<int> tok(0, model.hp.n_vocab - 1);
   auto one = [&] {
@@ -162,6 +190,26 @@ int main(int argc, char** argv) {
     rows.push_back({fill, ms});
     std::printf("decode  fill %-7lld %7.2f ms/token  %6.1f tok/s\n", static_cast<long long>(fill),
                 ms, 1000.0 / ms);
+    // Chunks of T consecutive tokens of real text (speculative verification
+    // cost); expert routing of text is correlated, unlike random ids.
+    for (int T : args.chunks) {
+      const auto& text = chunk_text();
+      const int reps = 16;
+      double total = 0;
+      for (int r = 0; r < reps + 2; ++r) {
+        session.set_position_for_timing(fill);
+        const auto off = static_cast<std::size_t>((r * 37) % static_cast<int>(text.size() - 16));
+        const auto c0 = std::chrono::steady_clock::now();
+        session.decode(
+            std::span<const std::int32_t>(text.data() + off, static_cast<std::size_t>(T)));
+        const double c =
+            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0)
+                .count();
+        if (r >= 2) total += c;
+      }
+      std::printf("        chunk %2d tokens %7.2f ms (%.2f x one step)\n", T, total / reps,
+                  total / reps / ms);
+    }
     if (args.profile) {
       const auto& hp = model.hp;
       session.set_profile_layers(true);
@@ -184,6 +232,59 @@ int main(int argc, char** argv) {
                   range(c0 + 2 * L, c0 + 3 * L), range(c0 + 3 * L, hp.n_slots()),
                   range(hp.n_slots(), hp.n_slots() + 1));
     }
+  }
+
+  // Telemetry overhead (spec 6, exit criterion of M1.4): blocks of steps with
+  // capture and export on and off, interleaved so drift affects both alike.
+  double tel_overhead = 0;
+  if (args.telemetry_ab > 0) {
+    const auto trace = fs::temp_directory_path() / "doli-bench-ab.trace";
+    doli::telemetry::Recorder::Options ro;
+    ro.trace = trace;
+    ro.shm_name = "doli-bench-ab";
+    doli::telemetry::Recorder rec(ro);
+    const std::int64_t fill = args.fill.empty() ? 0 : args.fill.back();
+    session.reset();
+    session.set_position_for_timing(fill);
+    std::int32_t t = 0;
+    auto block = [&](bool on) {
+      session.set_telemetry(on);
+      for (int i = 0; i < 4; ++i) t = session.step(t, 8).ids[0];  // graphs, warm-up
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int i = 0; i < args.tokens; ++i) {
+        t = session.step(t, 8).ids[0];
+        if (on) rec.push(session.frames());
+      }
+      return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0)
+                 .count() /
+             args.tokens;
+    };
+    std::vector<double> ratios;
+    double on_sum = 0, off_sum = 0;
+    for (int r = 0; r < args.telemetry_ab; ++r) {
+      // Alternate which mode goes first.
+      const bool first_on = r % 2 == 0;
+      const double a = block(first_on), b = block(!first_on);
+      const double on = first_on ? a : b, off = first_on ? b : a;
+      on_sum += on;
+      off_sum += off;
+      ratios.push_back(on / off);
+      if (session.n_past() + 2 * (args.tokens + 4) + 16 >= engine.mode().max_ctx) {
+        session.reset();
+        session.set_position_for_timing(fill);
+      }
+    }
+    std::sort(ratios.begin(), ratios.end());
+    const double median = ratios[ratios.size() / 2];
+    tel_overhead = on_sum / off_sum - 1.0;
+    std::printf(
+        "telemetry A/B at fill %lld: on %.3f ms/token, off %.3f ms/token, overhead %+.2f%% "
+        "(median pair %+.2f%%, %zu pairs, %llu frames recorded)\n",
+        static_cast<long long>(fill), on_sum / args.telemetry_ab, off_sum / args.telemetry_ab,
+        100.0 * tel_overhead, 100.0 * (median - 1.0), ratios.size(),
+        static_cast<unsigned long long>(rec.frames()));
+    session.set_telemetry(false);
+    fs::remove(trace);
   }
 
   double prefill_tps = 0;

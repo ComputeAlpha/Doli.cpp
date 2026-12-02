@@ -224,7 +224,8 @@ TEST(CudaKernels, MoeBlockMatchesCpu) {
     const auto d_gu = upload(d.index, gu_w), d_dn = upload(d.index, dn_w);
     const auto d_bias = upload(d.index, bias), d_gus = upload(d.index, gu_scale),
                d_dns = upload(d.index, dn_scale);
-    for (i64 T : {i64{1}, i64{2}, i64{40}}) {
+    // 4-8 rows: per-pair mat-vec; 16-160 rows: grouped mat-vec; 320: tiled.
+    for (i64 T : {i64{1}, i64{2}, i64{4}, i64{40}, i64{80}}) {
       const auto logits = randn(rng, static_cast<std::size_t>(T * NE));
       const auto h = randn(rng, static_cast<std::size_t>(T * E));
       const auto d_logits = upload(d.index, logits), d_h = upload(d.index, h);
@@ -691,6 +692,60 @@ TEST(CudaKernels, TopKLogprobsMatchCpu) {
       EXPECT_NEAR(gl[static_cast<std::size_t>(i)],
                   x[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])] - lse, 1e-4)
           << d.name;
+    }
+  }
+}
+
+// conv_rollback after a history-keeping chunk equals running only the kept
+// tokens.
+TEST(CudaKernels, ConvRollbackMatchesShorterChunk) {
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    std::mt19937 rng(11);
+    const int K = 4, H = K - 1;
+    const i64 C = 512, T = 6;
+    const int hist_len = H + 8;
+    const auto state0 = randn(rng, static_cast<std::size_t>(C * H));
+    const auto w = randn(rng, static_cast<std::size_t>(C * K), 0.5f);
+    const auto x = randn(rng, static_cast<std::size_t>(T * C));
+    const auto dw = upload(d.index, w);
+    for (int keep : {1, 2, 5, 6}) {
+      auto ds = upload(d.index, state0);
+      auto dx = upload(d.index, x);
+      cu::DeviceBuffer hist(d.index, static_cast<std::size_t>(C * hist_len) * 4);
+      cu::short_conv(dx.as<float>(), C, T, dw.as<float>(), K, nullptr, 0, ds.as<float>(), nullptr,
+                     hist.as<float>(), hist_len);
+      cu::conv_rollback(ds.as<float>(), hist.as<float>(), C, K, hist_len, keep, nullptr);
+      auto rs = upload(d.index, state0);
+      auto rx = upload(d.index, x);
+      cu::short_conv(rx.as<float>(), C, keep, dw.as<float>(), K, nullptr, 0, rs.as<float>(),
+                     nullptr);
+      EXPECT_EQ(download<float>(ds, state0.size()), download<float>(rs, state0.size()))
+          << d.name << " keep " << keep;
+    }
+  }
+}
+
+// Batched rows give each row's single-row result.
+TEST(CudaKernels, TopKRowsMatchSingleRows) {
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    std::mt19937 rng(12);
+    const i64 n = 5000, rows = 3;
+    const int k = 4, stride = 32;
+    const auto x = randn(rng, static_cast<std::size_t>(n * rows), 2.0f);
+    const auto dx = upload(d.index, x);
+    cu::DeviceBuffer ids(d.index, rows * stride * 4), lp(d.index, rows * stride * 4);
+    cu::top_k_logprobs_rows(dx.as<float>(), rows, n, n, k, ids.as<int>(), lp.as<float>(), stride,
+                            nullptr);
+    const auto gi = download<int>(ids, static_cast<std::size_t>(rows * stride));
+    for (i64 r = 0; r < rows; ++r) {
+      cu::DeviceBuffer i1(d.index, k * 4), l1(d.index, k * 4);
+      cu::top_k_logprobs(dx.as<float>() + r * n, n, k, i1.as<int>(), l1.as<float>(), nullptr);
+      const auto si = download<int>(i1, k);
+      for (int j = 0; j < k; ++j)
+        EXPECT_EQ(gi[static_cast<std::size_t>(r * stride + j)], si[static_cast<std::size_t>(j)])
+            << d.name << " row " << r;
     }
   }
 }

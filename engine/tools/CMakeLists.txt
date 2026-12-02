@@ -30,6 +30,20 @@ if(DOLI_ENABLE_CUDA)
 
   doli_add_tool(doli-bench
     SOURCES doli_bench.cpp
-    DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop)
+    DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop doli::telemetry)
   target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+  doli_add_tool(doli-spec
+    SOURCES doli_spec.cpp
+    DEPS doli::common doli::gguf doli::mtp)
+  target_compile_definitions(doli-spec PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+  doli_add_tool(doli-run
+    SOURCES doli_run.cpp
+    DEPS doli::common doli::gguf doli::tokenizer doli::runtime)
+  target_compile_definitions(doli-run PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+  doli_add_tool(doli-replay
+    SOURCES doli_replay.cpp
+    DEPS doli::common doli::gguf doli::runtime)
 endif()

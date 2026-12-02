@@ -25,7 +25,20 @@ Token Sampler::argmax(std::span<const float> logits) {
 
 Token Sampler::sample(std::span<const float> logits, std::span<const Token> history) {
   if (logits.empty()) throw std::invalid_argument("empty logits");
+  return sample_impl(nullptr, logits, history);
+}
+
+Token Sampler::sample(std::span<const Token> ids, std::span<const float> logits,
+                      std::span<const Token> history) {
+  if (ids.empty() || ids.size() != logits.size())
+    throw std::invalid_argument("sample: candidate ids and logits differ in size");
+  return sample_impl(ids.data(), logits, history);
+}
+
+Token Sampler::sample_impl(const Token* ids, std::span<const float> logits,
+                           std::span<const Token> history) {
   const auto n = logits.size();
+  auto id_at = [&](std::size_t i) { return ids ? ids[i] : static_cast<Token>(i); };
 
   // Penalties act on a copy of the affected logits only.
   std::unordered_map<Token, int> counts;
@@ -37,33 +50,33 @@ Token Sampler::sample(std::span<const float> logits, std::span<const Token> hist
             ? history.size()
             : std::min<std::size_t>(history.size(), static_cast<std::size_t>(p_.penalty_last_n));
     for (std::size_t i = history.size() - window; i < history.size(); ++i) {
-      if (history[i] >= 0 && static_cast<std::size_t>(history[i]) < n) counts[history[i]]++;
+      if (history[i] >= 0) counts[history[i]]++;
     }
   }
-  auto adjusted = [&](Token id) {
-    float l = logits[static_cast<std::size_t>(id)];
-    const auto it = counts.find(id);
+  // Logit of candidate i after penalties.
+  auto adjusted = [&](std::size_t i) {
+    float l = logits[i];
+    const auto it = counts.find(id_at(i));
     if (it == counts.end()) return l;
     l = l > 0.0f ? l / p_.repeat_penalty : l * p_.repeat_penalty;
     return l - static_cast<float>(it->second) * p_.frequency_penalty - p_.presence_penalty;
   };
 
   if (p_.temperature <= 0.0f) {
-    Token best = 0;
+    std::size_t best = 0;
     float best_l = adjusted(0);
     for (std::size_t i = 1; i < n; ++i) {
-      const float l = adjusted(static_cast<Token>(i));
-      if (l > best_l) {
+      const float l = adjusted(i);
+      if (l > best_l || (l == best_l && id_at(i) < id_at(best))) {
         best_l = l;
-        best = static_cast<Token>(i);
+        best = i;
       }
     }
-    return best;
+    return id_at(best);
   }
 
   cands_.resize(n);
-  for (std::size_t i = 0; i < n; ++i)
-    cands_[i] = {static_cast<Token>(i), adjusted(static_cast<Token>(i))};
+  for (std::size_t i = 0; i < n; ++i) cands_[i] = {id_at(i), adjusted(i)};
   auto by_logit = [](const Cand& a, const Cand& b) {
     return a.logit > b.logit || (a.logit == b.logit && a.id < b.id);
   };

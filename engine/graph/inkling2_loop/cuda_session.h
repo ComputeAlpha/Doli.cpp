@@ -18,6 +18,7 @@
 //   can live in pinned host memory (KV spill, tier T2).
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <vector>
@@ -25,6 +26,7 @@
 #include "graph/inkling2_loop/cuda_model.h"
 #include "graph/inkling2_loop/session.h"
 #include "kv/kv.h"
+#include "telemetry/frame.h"
 
 namespace doli::inkling {
 
@@ -46,6 +48,17 @@ class CudaSession final : public Session {
     // blocks kept in pinned host memory. Empty: no spill.
     int kv_block_rows = 4096;
     std::vector<int> kv_host_blocks;
+    // Speculative decoding (spec 5.7). feature_visits: layer visits whose
+    // input is captured for the drafter (n_slots: the final-norm output),
+    // collected on the head device as [T][n_features][n_embd] per chunk.
+    // verify_max > 0 keeps convolution history so verify() chunks of up to
+    // verify_max tokens can be partly rolled back by commit().
+    std::vector<int> feature_visits;
+    int verify_max = 0;
+    // Telemetry (spec 6.1): Tier A for every row of single steps and verify
+    // chunks, Tier B on every tier_b_every-th token. Prompt chunks have none.
+    bool telemetry = false;
+    int tier_b_every = 16;
   };
 
   // One device runs everything.
@@ -67,8 +80,53 @@ class CudaSession final : public Session {
     std::vector<float> logprobs;
   };
   TopK step(std::int32_t token, int k);
+
+  // Speculative verification: appends tokens (at most verify_max) and
+  // returns the top-k of the next-token distribution after each of them.
+  // commit(n_keep) then keeps the first n_keep tokens (1..size) and rewinds
+  // the rest, convolution state included.
+  std::vector<TopK> verify(std::span<const std::int32_t> tokens, int k);
+  void commit(int n_keep);
+
+  // Called after every chunk whose features should reach the drafter (all
+  // chunks except verify()), on the head device's stream, with the chunk's
+  // features in device memory. After verify(), features() holds the rows of
+  // the verified tokens until the next forward pass.
+  using FeatureSink =
+      std::function<void(std::int64_t p0, std::int64_t T, const float* features, cudaStream_t s)>;
+  void set_feature_sink(FeatureSink sink) { sink_ = std::move(sink); }
+  const float* features() const noexcept;
+
+  // Telemetry frames of the rows of the last single step or verify chunk
+  // (after commit(), of the kept rows). `next`, the speculative counters and
+  // the sampling time are left for the caller.
+  const std::vector<telemetry::TokenFrame>& frames() const noexcept { return frames_; }
+  // Pauses or resumes capture (Options::telemetry allocates it; A/B benchmarks).
+  void set_telemetry(bool on);
+
+  // Replay capture (Tier C): called on the host after each layer visit is
+  // enqueued, with device pointers that stay valid in stream order until the
+  // next visit on that stream. The hook enqueues its own work on `stream`.
+  // While a hook is set, chunks run without graph replay (same kernels).
+  struct VisitTap {
+    int visit = 0, layer = 0, device = 0;
+    cudaStream_t stream = nullptr;
+    std::int64_t p0 = 0, T = 0;
+    const float* x = nullptr;           // [T][n_embd] after the visit
+    const float* expert_out = nullptr;  // [T * k][n_embd] expert outputs, sorted order
+    const int* pos_of_pair = nullptr;   // [T * k] sorted row of (token, slot)
+    const int* sel = nullptr;           // [T * k] expert ids
+    const float* gate = nullptr;        // [T * k] routing weights
+    cuda::AttnParams attn;              // the visit's attention call
+  };
+  using VisitHook = std::function<void(const VisitTap&)>;
+  void set_visit_hook(VisitHook hook) { visit_hook_ = std::move(hook); }
+  cudaStream_t head_stream() const noexcept;
+  int head_device() const noexcept;
+
   void reset() override;
   std::int64_t n_past() const noexcept override { return n_past_; }
+  std::int64_t max_ctx() const noexcept { return opt_.max_ctx; }
 
   // Memory held by the session, summed over devices.
   std::size_t kv_bytes() const noexcept;       // device
@@ -114,8 +172,17 @@ class CudaSession final : public Session {
   const Model& host_;
   Options opt_;
   std::int64_t n_past_ = 0;
-  int top_k_ = 0;  // > 0 while step() runs
+  int top_k_ = 0;  // > 0 while step() or verify() runs
+  bool verifying_ = false;
+  std::int64_t verify_p0_ = -1;
+  int verify_T_ = 0;
   TopK last_top_;
+  std::vector<TopK> last_rows_;
+  FeatureSink sink_;
+  std::vector<telemetry::TokenFrame> frames_;
+  int since_tier_b_ = 0;
+  bool tel_active_ = false;
+  VisitHook visit_hook_;
   std::unique_ptr<Impl> impl_;
 };
 

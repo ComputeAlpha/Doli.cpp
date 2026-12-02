@@ -199,6 +199,14 @@ struct Unit {
 #pragma unroll
     for (int t = 0; t < NT; ++t) acc[t] += dot8x(v, x + t * x_stride + u * 8);
   }
+  // Same, with one pointer per token row.
+  static __device__ __forceinline__ void dotp(const void* row, int u, const float* const (&xp)[NT],
+                                              float (&acc)[NT]) {
+    float v[8];
+    dq8<T>(row, u * 8, v);
+#pragma unroll
+    for (int t = 0; t < NT; ++t) acc[t] += dot8x(v, xp[t] + u * 8);
+  }
 };
 
 template <int NT>
@@ -214,8 +222,26 @@ struct Unit<WType::NVFP4, NT> {
 #pragma unroll
     for (int j = 0; j < 8; ++j) f[j] = fp4_pair(((j < 4 ? w0 : w1) >> (8 * (j & 3))) & 0xFFu);
 #pragma unroll
-    for (int t = 0; t < NT; ++t) {
-      const float4* xv = reinterpret_cast<const float4*>(x + t * x_stride + u * 16);
+    for (int t = 0; t < NT; ++t) acc[t] = fmaf(dot16(f, x + t * x_stride + u * 16), d, acc[t]);
+  }
+  static __device__ __forceinline__ void dotp(const void* row, int u, const float* const (&xp)[NT],
+                                              float (&acc)[NT]) {
+    const BlockNvfp4* b = static_cast<const BlockNvfp4*>(row) + (u >> 2);
+    const int s = u & 3;
+    const float d = ue4m3_half(b->d[s]) * 32768.0f;
+    const std::uint32_t* q = reinterpret_cast<const std::uint32_t*>(b->qs + s * 8);
+    const std::uint32_t w0 = q[0], w1 = q[1];
+    float2 f[8];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) f[j] = fp4_pair(((j < 4 ? w0 : w1) >> (8 * (j & 3))) & 0xFFu);
+#pragma unroll
+    for (int t = 0; t < NT; ++t) acc[t] = fmaf(dot16(f, xp[t] + u * 16), d, acc[t]);
+  }
+  // The 16 values of one unit against x[0..16): low halves pair with x[0..8),
+  // high halves with x[8..16).
+  static __device__ __forceinline__ float dot16(const float2 (&f)[8], const float* x) {
+    {
+      const float4* xv = reinterpret_cast<const float4*>(x);
       const float4 x0 = xv[0], x1 = xv[1], x2 = xv[2], x3 = xv[3];
       const float xs[16] = {x0.x, x0.y, x0.z, x0.w, x1.x, x1.y, x1.z, x1.w,
                             x2.x, x2.y, x2.z, x2.w, x3.x, x3.y, x3.z, x3.w};
@@ -225,7 +251,7 @@ struct Unit<WType::NVFP4, NT> {
         sum = fmaf(f[j].x, xs[j], sum);
         sum = fmaf(f[j].y, xs[j + 8], sum);
       }
-      acc[t] = fmaf(sum, d, acc[t]);
+      return sum;
     }
   }
 };

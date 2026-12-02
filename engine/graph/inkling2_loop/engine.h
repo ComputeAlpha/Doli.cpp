@@ -6,7 +6,8 @@
 //
 // Context modes (spec 5.6):
 //   32k   FP16 global KV
-//   64k   8-bit global KV (default)
+//   64k   FP16 global KV (default); 8-bit when the drafter is enabled, to
+//         leave room for it on the edge device
 //   128k  8-bit global KV
 // A mode switch re-reads free memory and re-plans; weights are reloaded only
 // when the plan moves them. Device and memory queries happen here, never on
@@ -29,7 +30,9 @@ namespace doli::inkling {
 struct ModeSpec {
   std::string name;
   std::int64_t max_ctx = 0;
-  kv::Storage global_kv = kv::Storage::Q8_0;
+  kv::Storage global_kv = kv::Storage::F16;
+  // Global KV precision when the drafter is loaded.
+  kv::Storage global_kv_drafter = kv::Storage::F16;
 };
 
 class Engine {
@@ -37,6 +40,15 @@ class Engine {
   struct Options {
     std::string mode = "64k";
     std::optional<kv::Storage> global_kv;  // overrides the mode's KV precision
+    // Speculative decoding: 8-bit global KV in 64k mode, drafter features
+    // captured by the session, and verify chunks. The drafter's own device
+    // bytes are passed in edge_reserved by its owner (mtp).
+    bool drafter = false;
+    std::vector<int> feature_visits;
+    int verify_max = 0;
+    // Telemetry capture (spec 6.1).
+    bool telemetry = false;
+    int tier_b_every = 16;
     int ubatch = 256;
     int kv_block_rows = 4096;
     bool cuda_graphs = true;
@@ -53,6 +65,8 @@ class Engine {
   ~Engine();
 
   CudaSession& session() { return *session_; }
+  // The model holding the LM head (the drafter's device).
+  const CudaModel& head_model() const { return plan_.head_on_core ? *core_ : *edge_; }
   const placement::Plan& plan() const noexcept { return plan_; }
   const ModeSpec& mode() const noexcept { return mode_; }
   // Rebuilds the session for another context mode (the sequence is lost).

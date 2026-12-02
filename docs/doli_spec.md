@@ -305,7 +305,7 @@ Rules:
 | Mode | Use | KV precision | Expected spill |
 |---|---|---|---|
 | 32K | Quick chats | FP16 | None |
-| 64K (default) | Reasoning, RAG | 8-bit global, FP16 local | None |
+| 64K (default) | Reasoning, RAG | FP16 global, FP16 local; 8-bit global while the drafter is loaded | None |
 | 128K (on demand) | Large document sessions | 8-bit global | None if budgets hold; otherwise oldest global KV blocks to T2 |
 
 Measured in M1.3 on this machine:
@@ -313,7 +313,7 @@ Measured in M1.3 on this machine:
 - **Spill:** none in any mode. Margins after a 400 MiB reserve per card: 64K 2,268 / 971 MiB; 128K 1,457 / 699 MiB (3080 Ti / Titan V).
 - **64K with FP16 global KV:** also fits (1,529 / 731 MiB) and decodes at the same speed.
 - **Quality of 8-bit global KV:** it stays further from the reference at long context. On the 32K passkey case the plausible-band deviation is 1.02 nats with 8-bit and 0.46 with FP16.
-- **Pending decision:** the 64K precision (see `docs/reports/m1.3-dual-gpu.md`).
+- **[decision 2026-12-02]** 64K uses FP16 global KV by default. When the drafter (5.7) is enabled it drops to 8-bit, to keep room for the drafter on the Titan V. 128K stays 8-bit.
 
 KV spill design: global KV is stored in fixed-size blocks. When a device budget is exceeded the oldest blocks move to pinned host memory and are streamed back per attention call. Spill is placed on the 3080 Ti side wherever possible because of its wider PCIe link. Expert-weight spill (T2/T3) exists as a mechanism but is not expected to trigger with this model at these budgets; it is exercised by tests with artificially reduced budgets.
 
@@ -321,9 +321,16 @@ KV spill design: global KV is stored in fixed-size blocks. When a device budget 
 
 - The drafter proposes a short block of tokens; the main model verifies them in one batched forward pass; accepted tokens are emitted together.
 - Drafter placement: Titan V, next to the LM head, whose weights it shares.
-- Reference: llama.cpp PR #32218 (open, head e4b1cb531) runs this drafter. Unsloth measured about 1.1–1.2× over no drafter with greedy decoding there, so the auto-disable rule below matters.
+- Reference: llama.cpp PR #32218, merged into the b12779 oracle. Unsloth measured about 1.1–1.2× over no drafter with greedy decoding there, so the auto-disable rule below matters.
 - Acceptance rate and net speed-up are reported in telemetry. The feature is switchable per request and disabled automatically when measured speed-up falls below 1.0.
-- Delivered in Phase 4 after single-token decode is fully optimised.
+
+Measured in M1.4 (`docs/reports/m1.4-telemetry-mtp.md`):
+
+- **Cost of verifying.** Each verified token reads close to a full extra set of expert weights (8 of 128 experts per evaluation, little overlap between neighbouring tokens). A chunk of 2 / 4 / 8 tokens costs 1.47 / 2.14 / 3.47 single steps.
+- **Adaptive draft length.** The loop drafts the length with the most expected tokens per millisecond, from measured round times and per-position acceptance; it usually settles on 2–4. Length 0, a plain step, is the auto-disable.
+- **Partial acceptance** rolls back the short-convolution state from a per-chunk input history. There is no checkpoint and no second forward pass.
+- **Gain:** 1.07× at 64K and 1.05× at 32K, over 13 prompts. The output is identical to plain decoding.
+- **Memory:** 777 MiB on the Titan V at 64K (641 MiB at 32K). The drafter does not fit beside the 128K caches.
 
 ### 5.8 Session and prefix reuse
 
@@ -386,9 +393,15 @@ Requirement: capture must not reduce decode throughput by more than 1%, verified
 | B: sampled | Every Nth token (default 16) | Residual norm per evaluation, loop-pass delta (norm of change between passes 1→2 and 2→3 per core layer), attention entropy for global layers, KV occupancy | Small extra reductions on already-materialised tensors |
 | C: replay | On demand, after the fact | Logit lens per evaluation, full attention maps for chosen layers, per-expert output norms | Deterministic re-run of a stored request with capture enabled; live path untouched |
 
+Implemented in M1.4:
+
+- **Frames** are a fixed 2,000 bytes, with Tier A and B fields. They cover generated tokens; prompt tokens have none. Wire format: `docs/contracts/telemetry.md`.
+- **Stage times** come from GPU global-timer stamps, which keep working inside replayed CUDA graphs.
+- **Tier C** is `doli-replay --tierc`. The logit lens applies the output norm and LM head to each visit's residual, not to the depth-mixed output state.
+
 ### 6.2 Record model
 
-- **Run:** id, chat id, prompt hash, token ids, seed, sampler settings, plan id, engine build, timings summary.
+- **Run:** id, chat id, prompt hash, token ids, seed, sampler settings, plan id, engine build, timings summary. The engine-side record (`run.json`, M1.4) adds what replay needs: the draft tokens of every speculative round, the number of sampling candidates, the mode, KV precision and ubatch.
 - **Token frame (Tier A):** fixed-size binary record, about 1 KB. Stored in append-only trace files per run; indexed in PostgreSQL.
 - **Aggregates:** per-run and per-project expert usage histograms, co-activation matrices per layer, loop-delta summaries. Computed by the server after a run ends.
 
@@ -603,9 +616,9 @@ A minimal chat page is brought up at the end of Phase 5 so the system is usable 
 
 | Metric | Target |
 |---|---|
-| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this. Improved further by MTP (Phase 4). Phase 2 single-device timings (M1.2): <ul><li>Projected dual-GPU decode is 43 tok/s at 64K with the M1.2 kernels.</li><li>The weight-and-KV bandwidth bound is about 130 tok/s.</li><li>**Stretch figure: pending decision** (proposed 60 tok/s at 64K). See `docs/reports/m1.2-cuda-single-device.md`.</li></ul> |
-| Decode slowdown with filled context | No worse than llama.cpp's best placement (about 12% from empty to 32K) |
-| Telemetry overhead | ≤ 1% decode TPS with Tier A + B on |
+| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this. Improved further by MTP (Phase 4). Phase 2 single-device timings (M1.2): <ul><li>Projected dual-GPU decode is 43 tok/s at 64K with the M1.2 kernels.</li><li>The weight-and-KV bandwidth bound is about 130 tok/s.</li><li>**Stretch target [decision 2026-12-02]: 60 tok/s at 64K.** M1.3 measured 50.2 tok/s.</li></ul> |
+| Decode slowdown with filled context | No worse than llama.cpp's best placement (about 12% from empty to 32K). **Open:** 13.6% in M1.4 (14.5% in M1.3); 2.1 ms, less than llama.cpp's 3.6 ms in absolute terms. Kept open for further attention work |
+| Telemetry overhead | ≤ 1% decode TPS with Tier A + B on. M1.4: +0.49% (empty context), +0.19% (65K) |
 | Time to first token, warm prefix | Dominated by new tokens only |
 | Rerank latency | Reported; candidate count tuned to keep retrieval under an agreed bound |
 | Engine recovery | Automatic restart and model reload after a fault |

@@ -35,6 +35,11 @@ class Sampler {
   // `history` is the sequence so far (prompt and generated tokens); only the
   // last penalty_last_n entries are used.
   Token sample(std::span<const float> logits, std::span<const Token> history = {});
+  // The same chain over a candidate set (for instance the top-k the GPU
+  // returns): ids[i] has logit (or log-probability) logits[i]. Tokens outside
+  // the set are treated as having zero probability.
+  Token sample(std::span<const Token> ids, std::span<const float> logits,
+               std::span<const Token> history = {});
 
   const Params& params() const noexcept { return p_; }
 
@@ -45,6 +50,9 @@ class Sampler {
     Token id;
     float logit;
   };
+
+  Token sample_impl(const Token* ids, std::span<const float> logits,
+                    std::span<const Token> history);
 
   Params p_;
   std::mt19937_64 rng_;

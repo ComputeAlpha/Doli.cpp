@@ -131,7 +131,7 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 - **Not met:** the empty-to-32K slowdown is 14.5% (2.3 ms, less than llama.cpp's in absolute terms).
 - **Measured hand-off:** 18 KB per token to the core, 27 KB back.
 - **Carried to M1.4:** tensor-core prefill and tiled prefill attention, prefill overlap of the two cards, decode fusion.
-- **Pending decisions:** 64K KV precision, stretch target, slowdown target.
+- **Decisions (2026-12-02):** 64K uses FP16 global KV, 8-bit while the drafter is loaded; stretch target 60 tok/s at 64K; the empty-to-32K slowdown target stays open.
 - Report: `docs/reports/m1.3-dual-gpu.md`.
 
 ### M1.4 Telemetry + MTP (spec phase 4)
@@ -139,10 +139,20 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 - Tier A (every token) and Tier B (sampled) capture per spec 6.1; GPU rings, shared-memory SPSC export, append-only trace files.
 - Deterministic mode and replay (Tier C) from a stored request.
 - Automated A/B benchmark for telemetry overhead.
-- **Before starting:** fetch the mainline DSpark drafter and build the llama.cpp PR #32218 oracle (`deploy/models.md`).
+- **Before starting:** fetch the mainline DSpark drafter (`deploy/models.md`). PR #32218 turned out to be merged into the b12779 oracle already.
 - DSpark block drafter (the spec's "MTP") on the Titan V; batched verification; acceptance rate in telemetry; auto-disable below 1.0× speed-up.
 
 **Exit:** telemetry overhead ≤ 1% measured by the A/B bench; replay reproduces a run token for token; MTP shows net speed-up or auto-disables.
+
+**Status (2026-12-02):** done; all three exit criteria met.
+
+- **Telemetry overhead:** +0.49% at an empty context, +0.19% at 65K (Tier A on every token, Tier B every 16th, trace and shared-memory export).
+- **Replay:** greedy and sampled runs with speculative rounds reproduce every token and the routing of every frame.
+- **Drafter:** 1.07× at 64K and 1.05× at 32K over 13 prompts. The draft length adapts per round, falling to plain steps where drafting does not pay. The output always equals plain decoding. Acceptance matches llama.cpp's on the same prompts.
+- **Decode:** 64.0 / 56.3 / 50.8 tok/s at 0 / 32K / 65K. The empty-to-32K slowdown is 13.6% (M1.3: 14.5%).
+- **Not done (carried from M1.3):** tensor-core prefill, tiled prefill attention, prefill overlap of the two cards, decode fusion.
+- **Pending decisions:** drafter default per mode, sampling candidates, prompt-token telemetry, where the carried performance work goes.
+- Report: `docs/reports/m1.4-telemetry-mtp.md`. Draft wire format: `docs/contracts/telemetry.md`.
 
 ### M1.5 Vision, IPC and hand-off
 

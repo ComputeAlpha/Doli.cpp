@@ -9,8 +9,8 @@ Repo heads checked on 2026-12-02.
 | Needed by | File | Size | Source repo | Status |
 |---|---|---|---|---|
 | M1.0 onward | `inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf` | 16.6 GB | `unsloth/Inkling-2-Mini-GGUF` (`Mainline_Support/`) | **Present** |
-| M1.4 (MTP / speculative decoding) | `inkling-2-mini/dspark-Inkling-2-Mini-Q8_0.gguf` | 0.50 GB | `unsloth/Inkling-2-Mini-GGUF` (`Mainline_Support/`) | To fetch before M1.4 |
-| M1.4 (optional, exact reference) | `inkling-2-mini/dspark-Inkling-2-Mini-BF16-mainline.gguf` | 0.75 GB | `unsloth/Inkling-2-Mini-GGUF` (`dspark/`) | Optional |
+| M1.4 (MTP / speculative decoding) | `inkling-2-mini/dspark-Inkling-2-Mini-Q8_0.gguf` | 0.50 GB | `unsloth/Inkling-2-Mini-GGUF` (`Mainline_Support/`) | **Present** (fetched 2026-12-02) |
+| M1.4 (optional, exact reference) | `inkling-2-mini/dspark-Inkling-2-Mini-BF16-mainline.gguf` | 0.75 GB | `unsloth/Inkling-2-Mini-GGUF` (`dspark/`) | Present (not used yet) |
 | M1.5 (vision) | `inkling-2-mini/mmproj-F16.gguf` | 0.64 GB | `unsloth/Inkling-2-Mini-GGUF` (root) | To fetch before M1.5 |
 | M2.3 (RAG embeddings) | `qwen3/Qwen3-Embedding-0.6B-Q8_0.gguf` | 0.64 GB | `Qwen/Qwen3-Embedding-0.6B-GGUF` | To fetch before M2.3 |
 | M2.3 (RAG rerank) | `qwen3/qwen3-reranker-0.6b-q8_0.gguf` | 0.64 GB | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` | To fetch before M2.3 |
@@ -32,7 +32,7 @@ The spec calls this the "MTP drafter". What ships is Inkling's own 3-layer block
 
 - It has no embedding table or LM head of its own; it uses the main model's. This fits spec 5.7, which places it on the Titan V next to the LM head.
 - It reads hidden states from inside the looped layers, so the loop schedule (M1.1) must expose them.
-- Mainline llama.cpp supports it only through open PR [#32218](https://github.com/ggml-org/llama.cpp/pull/32218) at e4b1cb531. That is our oracle for the drafter.
+- Mainline llama.cpp supports it through PR [#32218](https://github.com/ggml-org/llama.cpp/pull/32218). The PR is merged before build 12779, so the existing oracle build runs the drafter (`--spec-type draft-dspark -md <drafter>`). The separate checkout below is not needed.
 - Unsloth measured about 1.1–1.2× over no drafter on that PR, with greedy decoding. This is a low bar for our auto-disable rule (spec 5.7).
 
 ```bash
@@ -49,7 +49,7 @@ mv dspark/dspark-Inkling-2-Mini-BF16-mainline.gguf_file dspark-Inkling-2-Mini-BF
 
 Do **not** use the root `dspark-Inkling-2-Mini-Q8_0.gguf` or `dspark/dspark-Inkling-2-Mini-BF16.gguf`. Those are the older Unsloth format, which has a padded `markov_w1` of [256, 201024], no `markov_w2`, and a different `ctx_mix`.
 
-To build the drafter oracle (llama.cpp PR #32218), in a separate checkout so the b12779 oracle stays untouched:
+Not needed any more (kept for reference; PR #32218 is part of b12779). To build the drafter oracle from the PR in a separate checkout:
 
 ```bash
 git clone https://github.com/ggml-org/llama.cpp ~/llama.cpp-dspark

@@ -19,6 +19,7 @@
 #include "graph/inkling2_loop/engine.h"
 #include "graph/inkling2_loop/model.h"
 #include "model_paths.h"
+#include "telemetry/frame.h"
 
 namespace json = doli::json;
 namespace ink = doli::inkling;
@@ -279,7 +280,9 @@ TEST_F(InklingEngine, ModeSwitchReplansAndKeepsWorking) {
   EXPECT_EQ(argmax(e.session().decode(p)), oracle);
   e.set_mode("64k");
   EXPECT_EQ(e.mode().max_ctx, 65536);
-  EXPECT_EQ(e.mode().global_kv, doli::kv::Storage::Q8_0);
+  EXPECT_EQ(e.mode().global_kv, doli::kv::Storage::F16);
+  EXPECT_EQ(ink::Engine::mode_spec("64k").global_kv_drafter, doli::kv::Storage::Q8_0);
+  EXPECT_EQ(ink::Engine::mode_spec("128k").global_kv, doli::kv::Storage::Q8_0);
   EXPECT_EQ(e.last_load_seconds(), 0.0) << "weights should stay where they are";
   EXPECT_EQ(argmax(e.session().decode(p)), oracle);
   EXPECT_NE(e.plan().to_json().find("\"64k\""), std::string::npos);
@@ -339,4 +342,84 @@ TEST_F(InklingDual, StepTopKMatchesFullLogits) {
     }
     tok = t.ids[0];
   }
+}
+
+// Telemetry: frames carry plausible routing, timings and Tier B values, and
+// capture does not change the result.
+TEST_F(InklingEngine, TelemetryFramesAreFilledAndHarmless) {
+  namespace tel = doli::telemetry;
+  const auto p = prompt();
+  const int oracle = static_cast<int>(oracle_->at("steps").at(0).at("id").as_int());
+  ink::Engine::Options o;
+  o.mode = "32k";
+  o.telemetry = true;
+  o.tier_b_every = 4;
+  ink::Engine e(*model_, o);
+  auto& s = e.session();
+
+  auto run = [&](bool on) {
+    s.reset();
+    s.set_telemetry(on);
+    s.decode(p);
+    std::vector<std::vector<float>> out;
+    std::int32_t t = oracle;
+    std::vector<tel::TokenFrame> frames;
+    for (int i = 0; i < 8; ++i) {
+      out.push_back(s.decode(std::span<const std::int32_t>(&t, 1)));
+      if (on) {
+        EXPECT_EQ(s.frames().size(), 1u);
+        frames.push_back(s.frames().at(0));
+      }
+      t = argmax(out.back());
+    }
+    return std::pair(out, frames);
+  };
+  run(true);  // captures the graphs of every shape (timings of captures are not steady)
+  const auto [with, frames] = run(true);
+  const auto [without, none] = run(false);
+  EXPECT_EQ(with, without) << "capture must not change the logits";
+
+  int tier_b = 0;
+  for (std::size_t i = 0; i < frames.size(); ++i) {
+    const auto& f = frames[i];
+    EXPECT_EQ(f.magic, tel::kFrameMagic);
+    EXPECT_EQ(f.pos, static_cast<std::int64_t>(p.size() + i));
+    for (int v = 0; v < tel::kVisits; ++v) {
+      float sum = 0;
+      for (int k = 0; k < tel::kExpertsUsed; ++k) {
+        EXPECT_LT(f.expert[v][k], model_->hp.n_expert);
+        sum += tel::half_to_float(f.gate[v][k]);
+      }
+      EXPECT_NEAR(sum, model_->hp.expert_weights_scale, 0.05f) << "visit " << v;
+      const float h = tel::half_to_float(f.router_entropy[v]);
+      EXPECT_GT(h, 0.0f);
+      EXPECT_LE(h, std::log(128.0f) + 0.01f);
+    }
+    for (int st = tel::kPrefix; st <= tel::kHead; ++st) EXPECT_GT(f.stage_ms[st], 0.0f) << st;
+    // Hand-off: end of the sending stage to the start of the receiving one.
+    EXPECT_GT(f.hop_ms[0], 0.0f);
+    EXPECT_GT(f.hop_ms[1], 0.0f);
+    EXPECT_LT(f.hop_ms[0], 1.0f);
+    EXPECT_LT(f.hop_ms[1], 1.0f);
+    if (f.flags & tel::kTierB) {
+      ++tier_b;
+      for (int v = 0; v < tel::kVisits; ++v) EXPECT_GT(f.resid_norm[v], 0.0f);
+      for (int d = 0; d < tel::kLoopDeltas; ++d)
+        for (int l = 0; l < tel::kCoreLayers; ++l) EXPECT_GT(f.loop_delta[d][l], 0.0f);
+      const float max_h = std::log(static_cast<float>(f.kv_rows + 1)) + 0.01f;
+      for (int g = 0; g < tel::kGlobalVisits; ++g) {
+        for (int h = 0; h < tel::kHeads; ++h) {
+          const float a = tel::half_to_float(f.attn_entropy[g][h]);
+          EXPECT_GE(a, -0.01f);
+          EXPECT_LE(a, max_h);
+        }
+      }
+    }
+  }
+  EXPECT_EQ(tier_b, 2) << "every 4th of 8 tokens";
+  std::printf("stage ms: prefix %.2f pass %.2f/%.2f/%.2f suffix %.2f head %.2f hop %.3f/%.3f\n",
+              frames.back().stage_ms[tel::kPrefix], frames.back().stage_ms[tel::kPass1],
+              frames.back().stage_ms[tel::kPass2], frames.back().stage_ms[tel::kPass3],
+              frames.back().stage_ms[tel::kSuffix], frames.back().stage_ms[tel::kHead],
+              frames.back().hop_ms[0], frames.back().hop_ms[1]);
 }

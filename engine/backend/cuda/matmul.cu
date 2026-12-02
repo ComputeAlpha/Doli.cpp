@@ -5,6 +5,7 @@
 // the tiled kernel decodes a 64x32 weight tile into shared memory per step
 // and computes a 64x64 output tile with 4x4 register blocking.
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -22,6 +23,9 @@ namespace {
 constexpr int kWarp = 32;
 constexpr int kMvWarps = 4;  // rows per mat-vec block
 constexpr int kMaxMvTokens = 8;
+// Expert calls with at most this many (token, expert) rows use the grouped
+// mat-vec; larger ones the tiled GEMM (measured crossover, test_cuda_kernels).
+constexpr int kGroupedMaxRows = 256;
 
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
@@ -73,6 +77,85 @@ __global__ void __launch_bounds__(kMvWarps* kWarp)
   for (int u = lane; u < n_units; u += kWarp) q::Unit<WT, 1>::dot(row, u, xr, 0, acc);
   const float s = warp_sum(acc[0]);
   if (lane == 0) y[i * y_stride + r] = s;
+}
+
+// Grouped expert mat-vec for small batches: block (column of kMvWarps output
+// rows, one tile of moe_sort's list). The rows of one expert share each
+// decoded weight, kGroupTokens at a time, so each active expert's weights are
+// read once per call (for up to kGroupTokens rows). Per (row, token) the
+// arithmetic is that of matvec_experts_kernel, so results are identical.
+constexpr int kGroupTokens = 8;
+
+// n rows of one expert against one weight row (n known at compile time).
+template <WType WT, int N>
+__device__ __forceinline__ void group_rows(const void* row, int n_units, int lane, const float* x,
+                                           i64 x_stride, const int* x_rows, int first, float* y,
+                                           i64 y_stride, int r) {
+  const float* xp[N];
+#pragma unroll
+  for (int t = 0; t < N; ++t) {
+    const int sorted = first + t;
+    xp[t] = x + static_cast<i64>(x_rows ? x_rows[sorted] : sorted) * x_stride;
+  }
+  float acc[N];
+#pragma unroll
+  for (int t = 0; t < N; ++t) acc[t] = 0.0f;
+#pragma unroll 2
+  for (int u = lane; u < n_units; u += kWarp) q::Unit<WT, N>::dotp(row, u, xp, acc);
+#pragma unroll
+  for (int t = 0; t < N; ++t) {
+    const float sum = warp_sum(acc[t]);
+    if (lane == 0) y[static_cast<i64>(first + t) * y_stride + r] = sum;
+  }
+}
+
+template <WType WT>
+__global__ void __launch_bounds__(kMvWarps* kWarp)
+    matvec_grouped_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride,
+                          int n_in, int n_out, const float* x, i64 x_stride, const int* x_rows,
+                          const int* offsets, const int* counts, const int* tile_expert,
+                          const int* tile_row, const int* n_tiles, float* y, i64 y_stride) {
+  const int tile = static_cast<int>(blockIdx.y);
+  if (tile >= *n_tiles) return;
+  const int lane = static_cast<int>(threadIdx.x) % kWarp;
+  const int r = static_cast<int>(blockIdx.x) * kMvWarps + static_cast<int>(threadIdx.x) / kWarp;
+  if (r >= n_out) return;
+  const int e = tile_expert[tile];
+  const int m0 = tile_row[tile];
+  const int cnt = min(kMoeTileRows, counts[e] - m0);
+  const int base = offsets[e] + m0;
+  const void* row =
+      w + static_cast<std::size_t>(e) * expert_stride + static_cast<std::size_t>(r) * row_stride;
+  const int nu = n_in / q::kUnit<WT>;
+  for (int g = 0; g < cnt; g += kGroupTokens) {
+    const int first = base + g;
+    switch (min(kGroupTokens, cnt - g)) {
+      case 1:
+        group_rows<WT, 1>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 2:
+        group_rows<WT, 2>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 3:
+        group_rows<WT, 3>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 4:
+        group_rows<WT, 4>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 5:
+        group_rows<WT, 5>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 6:
+        group_rows<WT, 6>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      case 7:
+        group_rows<WT, 7>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+      default:
+        group_rows<WT, 8>(row, nu, lane, x, x_stride, x_rows, first, y, y_stride, r);
+        break;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -290,12 +373,21 @@ void mat_mul_experts(const Weight& w, const float* x, i64 x_stride, const MoeRow
   if (rows.n_rows <= 0) return;
   check_shapes(w, x, x_stride);
   with_wtype(w.type, [&]<WType WT>() {
-    if (rows.n_rows <= 4 * kMaxMvTokens) {
+    if (rows.n_rows <= kMaxMvTokens) {  // one token: each expert has one row
       const dim3 grid(static_cast<unsigned>((w.n_out + kMvWarps - 1) / kMvWarps),
                       static_cast<unsigned>(rows.n_rows));
       matvec_experts_kernel<WT><<<grid, kMvWarps * kWarp, 0, s>>>(
           static_cast<const char*>(w.data), w.row_stride, w.expert_stride, static_cast<int>(w.n_in),
           static_cast<int>(w.n_out), x, x_stride, rows.sorted_expert, rows.x_rows, y, y_stride);
+    } else if (rows.n_rows <= kGroupedMaxRows) {
+      // Every tile holds at least one row, so n_tiles <= n_rows.
+      const int max_tiles = std::min(rows.n_rows, moe_max_tiles(rows.n_rows, rows.n_expert));
+      const dim3 grid(static_cast<unsigned>((w.n_out + kMvWarps - 1) / kMvWarps),
+                      static_cast<unsigned>(max_tiles));
+      matvec_grouped_kernel<WT><<<grid, kMvWarps * kWarp, 0, s>>>(
+          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, static_cast<int>(w.n_in),
+          static_cast<int>(w.n_out), x, x_stride, rows.x_rows, rows.offsets, rows.counts,
+          rows.tile_expert, rows.tile_row, rows.n_tiles, y, y_stride);
     } else {
       static_assert(kExpertBM == kMoeTileRows);
       const dim3 grid(static_cast<unsigned>((w.n_out + kBN - 1) / kBN),

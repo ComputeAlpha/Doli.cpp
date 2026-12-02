@@ -75,3 +75,23 @@ TEST(Sampler, RejectsBadParams) {
   q.min_p = 1.0f;
   EXPECT_THROW(sp::Sampler{q}, std::invalid_argument);
 }
+
+// Sampling from a candidate set equals sampling from the full logits when
+// every other token has negligible probability, draw for draw.
+TEST(Sampler, CandidateSetMatchesFullLogits) {
+  doli::sampler::Params p;
+  p.temperature = 0.8f;
+  p.top_p = 0.9f;
+  p.seed = 77;
+  std::vector<float> full(1000, -1e4f);
+  const std::vector<doli::sampler::Token> ids = {5, 900, 42, 7};
+  const std::vector<float> l = {2.0f, 1.5f, 1.2f, 0.1f};
+  for (std::size_t i = 0; i < ids.size(); ++i) full[static_cast<std::size_t>(ids[i])] = l[i];
+  doli::sampler::Sampler a(p), b(p);
+  for (int i = 0; i < 200; ++i) EXPECT_EQ(a.sample(ids, l), b.sample(full));
+  // Greedy: the largest logit, lowest id on ties.
+  doli::sampler::Params g;
+  g.temperature = 0.0f;
+  doli::sampler::Sampler gs(g);
+  EXPECT_EQ(gs.sample(std::vector<doli::sampler::Token>{9, 3}, std::vector<float>{1.0f, 1.0f}), 3);
+}

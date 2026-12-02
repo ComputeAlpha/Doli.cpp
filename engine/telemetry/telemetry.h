@@ -1,7 +1,8 @@
 #pragma once
 
-// Telemetry capture: GPU rings, shared-memory export, trace files, replay capture.
-//
-// Planned; see docs/doli_spec.md 5.1 and docs/doli_plan.md.
+// Telemetry (spec 6): see frame.h (the per-token record) and recorder.h
+// (trace files and the shared-memory ring). Capture on the GPU is part of the
+// CUDA session; replay (Tier C) is doli-replay.
 
-namespace doli::telemetry {}
+#include "telemetry/frame.h"
+#include "telemetry/recorder.h"

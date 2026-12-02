@@ -22,9 +22,10 @@ cuda::DeviceInfo pick(const std::vector<cuda::DeviceInfo>& devs, int index, int 
 }  // namespace
 
 ModeSpec Engine::mode_spec(const std::string& name) {
-  if (name == "32k") return {name, 32768, kv::Storage::F16};
-  if (name == "64k") return {name, 65536, kv::Storage::Q8_0};
-  if (name == "128k") return {name, 131072, kv::Storage::Q8_0};
+  using kv::Storage;
+  if (name == "32k") return {name, 32768, Storage::F16, Storage::F16};
+  if (name == "64k") return {name, 65536, Storage::F16, Storage::Q8_0};
+  if (name == "128k") return {name, 131072, Storage::Q8_0, Storage::Q8_0};
   throw std::invalid_argument("unknown context mode '" + name + "' (32k, 64k, 128k)");
 }
 
@@ -61,6 +62,10 @@ placement::Plan Engine::make_plan(const ModeSpec& m) {
   so.max_ctx = m.max_ctx;
   so.ubatch = opt_.ubatch;
   so.global_kv = m.global_kv;
+  so.feature_visits = opt_.feature_visits;
+  so.verify_max = opt_.verify_max;
+  so.telemetry = opt_.telemetry;
+  so.tier_b_every = opt_.tier_b_every;
 
   placement::Request r;
   r.layers = layer_sizes_;
@@ -130,6 +135,7 @@ placement::Plan Engine::make_plan(const ModeSpec& m) {
 
 void Engine::build(const ModeSpec& spec) {
   ModeSpec m = spec;
+  if (opt_.drafter) m.global_kv = m.global_kv_drafter;
   if (opt_.global_kv) m.global_kv = *opt_.global_kv;
   session_.reset();
   auto plan = make_plan(m);
@@ -164,6 +170,10 @@ void Engine::build(const ModeSpec& spec) {
   so.cuda_graphs = opt_.cuda_graphs;
   so.kv_block_rows = opt_.kv_block_rows;
   so.kv_host_blocks = plan.kv_host_blocks;
+  so.feature_visits = opt_.feature_visits;
+  so.verify_max = opt_.verify_max;
+  so.telemetry = opt_.telemetry;
+  so.tier_b_every = opt_.tier_b_every;
   session_ = std::make_unique<CudaSession>(*edge_, *core_, so, plan.head_on_core);
   plan_ = std::move(plan);
   mode_ = m;

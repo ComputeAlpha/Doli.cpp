@@ -488,7 +488,16 @@ std::vector<float> CpuSession::decode(std::span<const std::int32_t> tokens, bool
 
     // --- Output ---------------------------------------------------------------
     n_past_ += c.T;
-    if (!last_chunk) continue;
+    if (!last_chunk) {
+      // The final norm of every chunk for the trace (drafter features).
+      if (trace_) {
+        Buf nm = mix(c, blocks, normalize(c, cur.data()), model_.output_res_query, 1);
+        for (i64 t = 0; t < c.T; ++t)
+          cpu::rms_norm(nm.data() + t * E, model_.output_norm, nm.data() + t * E, E, hp.rms_eps);
+        trace_("result_norm", visit, nm.data(), c.T);
+      }
+      continue;
+    }
     const i64 first = all_logits ? 0 : c.T - 1;
     const i64 n_out = c.T - first;
     // all_logits over several chunks would need every chunk's outputs.

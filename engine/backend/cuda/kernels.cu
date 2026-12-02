@@ -80,7 +80,11 @@ __global__ void add_kernel(const float* a, const float* b, float* out, i64 n) {
 }
 
 // One block: max, log-sum-exp, then k rounds of arg-max excluding earlier picks.
-__global__ void top_k_kernel(const float* x, int n, int k, int* ids, float* logprobs) {
+__global__ void top_k_kernel(const float* x, i64 stride, int n, int k, int* ids, float* logprobs,
+                             int out_stride) {
+  x += static_cast<i64>(blockIdx.x) * stride;
+  ids += static_cast<i64>(blockIdx.x) * out_stride;
+  logprobs += static_cast<i64>(blockIdx.x) * out_stride;
   const int tid = static_cast<int>(threadIdx.x);
   const int nt = static_cast<int>(blockDim.x);
   __shared__ float red_v[32];
@@ -208,12 +212,17 @@ __global__ void control_update_kernel(float* cur, i64 cs, const float* msg, i64 
 constexpr int kMaxConv = 8;
 
 __global__ void short_conv_kernel(float* x, int C, int T, const float* w, int K, const float* dyn,
-                                  int n_heads, float* state) {
+                                  int n_heads, float* state, float* hist, int hist_len) {
   const int ch = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
   if (ch >= C) return;
   const int H = K - 1;
   float win[kMaxConv];  // win[0..H) history (oldest first), win[H] current
   for (int h = 0; h < H; ++h) win[h] = state[ch * H + h];
+  float* hrow = hist ? hist + static_cast<i64>(ch) * hist_len : nullptr;
+  if (hrow) {
+    for (int h = 0; h < H; ++h) hrow[h] = win[h];
+    for (int t = 0; t < T; ++t) hrow[H + t] = x[static_cast<i64>(t) * C + ch];
+  }
   float wk[kMaxConv];
   for (int k = 0; k < K; ++k) wk[k] = w[ch * K + k];
   const float scale = 1.0f / sqrtf(static_cast<float>((dyn ? 2 : 1) * K + 1));
@@ -231,6 +240,15 @@ __global__ void short_conv_kernel(float* x, int C, int T, const float* w, int K,
     for (int h = 0; h < H; ++h) win[h] = win[h + 1];
   }
   for (int h = 0; h < H; ++h) state[ch * H + h] = win[h];
+}
+
+__global__ void conv_rollback_kernel(float* state, const float* hist, i64 n, int H, int hist_len,
+                                     int keep) {
+  const i64 i = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n * H) return;
+  const i64 ch = i / H;
+  const int h = static_cast<int>(i % H);
+  state[i] = hist[ch * hist_len + keep + h];
 }
 
 // ---------------------------------------------------------------------------
@@ -401,7 +419,7 @@ __device__ __forceinline__ void load_kv16<KvType::Q8_0>(const char* row, int col
 // (8 passes), folds them into its running softmax per head and accumulates
 // their V rows, each lane owning 4 output dimensions per head. Every K and V
 // row is read once for all G heads.
-template <KvType KT, int G>
+template <KvType KT, int G, bool kEntropy>
 __global__ void __launch_bounds__(kAttnWarps* kWarp)
     attention_kernel(AttnParams p, int n_split, int split_len) {
   const int kvh = static_cast<int>(blockIdx.x);
@@ -413,10 +431,12 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
   const int n_kv = p.Hkv * p.D;
   const int h0 = kvh * G;
 
-  const i64 pos = (p.p0_dev ? *p.p0_dev : p.p0) + t;
+  const i64 base_pos = p.p0_dev ? *p.p0_dev : p.p0;
+  const i64 pos = base_pos + (p.block ? 0 : t);  // position of the window and bias
+  const i64 key_end = p.block ? base_pos + p.T : pos + 1;
   const i64 j0 = p.swa ? max(static_cast<i64>(0), pos - p.n_swa + 1) : 0;
   const i64 ja = j0 + static_cast<i64>(sp) * split_len;
-  const i64 jb = min(ja + split_len, pos + 1);
+  const i64 jb = min(ja + split_len, key_end);
   const i64 pacc_base = static_cast<i64>(p.T) * p.H * n_split * 2;
 
   if (ja >= jb) return;  // past the current position: the combine step skips it
@@ -428,14 +448,16 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
 #pragma unroll
   for (int g = 0; g < G; ++g) {
     q_s[g][tid] = p.q[(static_cast<i64>(t) * p.H + h0 + g) * p.D + tid];
-    if (tid < p.n_rel) r_s[g][tid] = p.r[(static_cast<i64>(t) * p.H + h0 + g) * p.n_rel + tid];
-    if (tid == 0) sink_s[g] = p.sinks[static_cast<i64>(t) * p.H + h0 + g];
+    if (p.r && tid < p.n_rel)
+      r_s[g][tid] = p.r[(static_cast<i64>(t) * p.H + h0 + g) * p.n_rel + tid];
+    if (tid == 0) sink_s[g] = p.sinks ? p.sinks[static_cast<i64>(t) * p.H + h0 + g] : 0.0f;
   }
   __syncthreads();
   // Bias for the distances of this split that are inside the table.
+  const bool has_bias = p.rel_bias != nullptr;
   const i64 dlo = pos - (jb - 1);
-  const i64 dhi = min(pos - ja, p.extent - 1);
-  const int nb = static_cast<int>(max(static_cast<i64>(0), dhi - dlo + 1));
+  const i64 dhi = has_bias ? min(pos - ja, p.extent - 1) : -1;
+  const int nb = has_bias ? static_cast<int>(max(static_cast<i64>(0), dhi - dlo + 1)) : 0;
   for (int i = tid; i < nb; i += kAttnWarps * kWarp) {
     const float* row = p.rel_bias + (dlo + i) * p.n_rel;
 #pragma unroll
@@ -454,7 +476,10 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
   // Positions stay far below 2^31; 32-bit index math avoids 64-bit division.
   const int cap = static_cast<int>(p.kv.cap), br = p.kv.block_rows;
   const int ipos = static_cast<int>(pos), ia = static_cast<int>(ja), ib = static_cast<int>(jb);
-  const int ext = static_cast<int>(p.extent), idlo = static_cast<int>(dlo);
+  // Without a bias table no distance is inside it; drafter blocks also see
+  // keys after `pos` (negative distances), which the unsigned compare excludes.
+  const unsigned ext = has_bias ? static_cast<unsigned>(p.extent) : 0u;
+  const int idlo = static_cast<int>(dlo);
   auto row_of = [&](void* const* blocks, int j) {
     const int r = j % cap;
     const int b = r / br;
@@ -469,12 +494,13 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
     for (int i = 0; i < 16; ++i) qv[g][i] = q_s[g][sub * 16 + i];
   }
 
-  float m[G], l[G];
+  float m[G], l[G], sl[G];  // sl: sum of e * score (attention entropy, Tier B)
   float4 acc[G];
 #pragma unroll
   for (int g = 0; g < G; ++g) {
     m[g] = -INFINITY;
     l[g] = 0.0f;
+    sl[g] = 0.0f;
     acc[g] = make_float4(0, 0, 0, 0);
   }
   constexpr int kPasses = kWarp / 4;  // 8 passes of 4 keys
@@ -506,7 +532,8 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
         float sv = -INFINITY;
         if (valid) {
           const int dist = ipos - j;
-          sv = part[g] * kq_scale + (dist < ext ? bias_s[g][dist - idlo] : -sink_s[g]);
+          sv = part[g] * kq_scale +
+               (static_cast<unsigned>(dist) < ext ? bias_s[g][dist - idlo] : -sink_s[g]);
         }
         sc[g][ps] = sv;
       }
@@ -521,13 +548,17 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
       for (int ps = 0; ps < kPasses; ++ps) bm = fmaxf(bm, sc[g][ps]);
       const float m_new = fmaxf(m[g], warp_max(bm));
       const float c = expf(m[g] - m_new);
-      float local = 0.0f;
+      float local = 0.0f, local_s = 0.0f;
 #pragma unroll
       for (int ps = 0; ps < kPasses; ++ps) {
         e[g][ps] = sc[g][ps] == -INFINITY ? 0.0f : expf(sc[g][ps] - m_new);
         local += e[g][ps];
+        if constexpr (kEntropy) {
+          if (e[g][ps] > 0.0f) local_s += e[g][ps] * sc[g][ps];
+        }
       }
       l[g] = l[g] * c + warp_sum(sub == 0 ? local : 0.0f);
+      if constexpr (kEntropy) sl[g] = sl[g] * c + warp_sum(sub == 0 ? local_s : 0.0f);
       acc[g].x *= c;
       acc[g].y *= c;
       acc[g].z *= c;
@@ -556,13 +587,14 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
   }
 
   // Combine the warps, per head.
-  __shared__ float wm[kAttnWarps][G], wl[kAttnWarps][G];
+  __shared__ float wm[kAttnWarps][G], wl[kAttnWarps][G], ws[kAttnWarps][G];
   __shared__ __align__(16) float wacc[kAttnWarps][G][kAttnD];
 #pragma unroll
   for (int g = 0; g < G; ++g) {
     if (lane == 0) {
       wm[warp][g] = m[g];
       wl[warp][g] = l[g];
+      if constexpr (kEntropy) ws[warp][g] = sl[g];
     }
     *reinterpret_cast<float4*>(&wacc[warp][g][lane * 4]) = acc[g];
   }
@@ -571,43 +603,142 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
   for (int g = 0; g < G; ++g) {
     float M = -INFINITY;
     for (int w = 0; w < kAttnWarps; ++w) M = fmaxf(M, wm[w][g]);
-    float L = 0.0f, A = 0.0f;
+    float L = 0.0f, A = 0.0f, Sx = 0.0f;
     for (int w = 0; w < kAttnWarps; ++w) {
       if (wm[w][g] == -INFINITY) continue;
       const float f = expf(wm[w][g] - M);
       L += wl[w][g] * f;
       A += wacc[w][g][tid] * f;
+      if constexpr (kEntropy) Sx += ws[w][g] * f;
     }
     const i64 slot = (static_cast<i64>(t) * p.H + h0 + g) * n_split + sp;
     if (tid == 0) {
       p.partial[slot * 2] = M;
       p.partial[slot * 2 + 1] = L;
+      if constexpr (kEntropy)
+        p.partial[pacc_base + static_cast<i64>(p.T) * p.H * n_split * kAttnD + slot] = Sx;
     }
     p.partial[pacc_base + slot * kAttnD + tid] = A;
   }
 }
 
+// Probabilities of every key for one (row, head): scores as in
+// attention_kernel, then softmax with the optional zero sink.
+template <KvType KT>
+__global__ void attention_probs_kernel(AttnParams p, float* out, i64 key_stride) {
+  const int h = static_cast<int>(blockIdx.x), t = static_cast<int>(blockIdx.y);
+  const int tid = static_cast<int>(threadIdx.x), nt = static_cast<int>(blockDim.x);
+  const int kvh = h / (p.H / p.Hkv);
+  const int n_kv = p.Hkv * p.D;
+  const i64 base_pos = p.p0_dev ? *p.p0_dev : p.p0;
+  const i64 pos = base_pos + (p.block ? 0 : t);
+  const i64 key_end = p.block ? base_pos + p.T : pos + 1;
+  const i64 j0 = p.swa ? max(static_cast<i64>(0), pos - p.n_swa + 1) : 0;
+  float* o = out + (static_cast<i64>(t) * p.H + h) * key_stride;
+  const float* q = p.q + (static_cast<i64>(t) * p.H + h) * p.D;
+  const float sink = p.sinks ? p.sinks[static_cast<i64>(t) * p.H + h] : 0.0f;
+  const float* r = p.r ? p.r + (static_cast<i64>(t) * p.H + h) * p.n_rel : nullptr;
+  const std::size_t row_bytes = KT == KvType::F16 ? static_cast<std::size_t>(n_kv) * 2
+                                                  : static_cast<std::size_t>(n_kv / 32) * 34;
+  const float kq_scale = rsqrtf(static_cast<float>(p.D));
+  for (i64 j = tid; j < key_stride; j += nt) {
+    if (j < j0 || j >= key_end) {
+      o[j] = -INFINITY;
+      continue;
+    }
+    const i64 rr = j % p.kv.cap;
+    const i64 b = rr / p.kv.block_rows;
+    const char* row = static_cast<const char*>(p.kv.k[b]) + (rr - b * p.kv.block_rows) * row_bytes;
+    float dot = 0.0f;
+    for (int c = 0; c < p.D; c += 16) {
+      float v[16];
+      load_kv16<KT>(row, kvh * p.D + c, n_kv, v);
+      for (int i = 0; i < 16; ++i) dot = fmaf(q[c + i], v[i], dot);
+    }
+    const i64 dist = pos - j;
+    float bias = -sink;
+    if (p.rel_bias && dist >= 0 && dist < p.extent) {
+      float bb = 0.0f;
+      for (int c = 0; c < p.n_rel; ++c) bb += p.rel_bias[dist * p.n_rel + c] * r[c];
+      bias = bb - sink;
+    }
+    o[j] = dot * kq_scale + bias;
+  }
+  __syncthreads();
+  float mx = p.zero_sink ? 0.0f : -INFINITY;
+  for (i64 j = tid; j < key_stride; j += nt) mx = fmaxf(mx, o[j]);
+  __shared__ float red[32];
+  mx = warp_max(mx);
+  if (tid % kWarp == 0) red[tid / kWarp] = mx;
+  __syncthreads();
+  mx = red[0];
+  for (int w = 1; w < nt / kWarp; ++w) mx = fmaxf(mx, red[w]);
+  float sum = 0.0f;
+  for (i64 j = tid; j < key_stride; j += nt) sum += o[j] == -INFINITY ? 0.0f : expf(o[j] - mx);
+  sum = block_sum(sum) + (p.zero_sink ? expf(-mx) : 0.0f);
+  for (i64 j = tid; j < key_stride; j += nt)
+    o[j] = o[j] == -INFINITY ? 0.0f : expf(o[j] - mx) / sum;
+}
+
 // Merges the splits that hold keys for this token (the others were not
-// written), adding the zero sink logit.
-__global__ void attention_combine_kernel(AttnParams p, int n_split, int split_len) {
+// written), adding the zero sink logit. kCombineGroups groups of kAttnD
+// threads each take every kCombineGroups-th split; the groups' sums are
+// added at the end.
+constexpr int kCombineGroups = 8;
+
+template <bool kEntropy>
+__global__ void __launch_bounds__(kAttnD* kCombineGroups)
+    attention_combine_kernel(AttnParams p, int n_split, int split_len) {
   const int h = static_cast<int>(blockIdx.x);
   const int t = static_cast<int>(blockIdx.y);
-  const int d = static_cast<int>(threadIdx.x);
-  const i64 pos = (p.p0_dev ? *p.p0_dev : p.p0) + t;
+  const int d = static_cast<int>(threadIdx.x) % kAttnD;
+  const int grp = static_cast<int>(threadIdx.x) / kAttnD;
+  const i64 base_pos = p.p0_dev ? *p.p0_dev : p.p0;
+  const i64 pos = base_pos + (p.block ? 0 : t);
+  const i64 last_key = p.block ? base_pos + p.T - 1 : pos;
   const i64 j0 = p.swa ? max(static_cast<i64>(0), pos - p.n_swa + 1) : 0;
-  const int used = static_cast<int>(min(static_cast<i64>(n_split), (pos - j0) / split_len + 1));
+  const int used =
+      static_cast<int>(min(static_cast<i64>(n_split), (last_key - j0) / split_len + 1));
   const i64 base = (static_cast<i64>(t) * p.H + h) * n_split;
   const float* ml = p.partial + base * 2;
   const float* pacc = p.partial + static_cast<i64>(p.T) * p.H * n_split * 2 + base * kAttnD;
-  float M = 0.0f;  // the sink logit
-  for (int s = 0; s < used; ++s) M = fmaxf(M, ml[2 * s]);
-  float L = expf(-M), A = 0.0f;
-  for (int s = 0; s < used; ++s) {
+
+  __shared__ float s_max[kCombineGroups], s_l[kCombineGroups];
+  __shared__ float s_acc[kCombineGroups][kAttnD];
+  float M = p.zero_sink ? 0.0f : -INFINITY;  // the sink logit
+  for (int s = grp; s < used; s += kCombineGroups) M = fmaxf(M, ml[2 * s]);
+  if (d == 0) s_max[grp] = M;
+  __syncthreads();
+#pragma unroll
+  for (int g = 0; g < kCombineGroups; ++g) M = fmaxf(M, s_max[g]);
+  float L = 0.0f, A = 0.0f;
+  for (int s = grp; s < used; s += kCombineGroups) {
     const float f = expf(ml[2 * s] - M);
     L += ml[2 * s + 1] * f;
     A += pacc[static_cast<i64>(s) * kAttnD + d] * f;
   }
+  s_acc[grp][d] = A;
+  if (d == 0) s_l[grp] = L;
+  __syncthreads();
+  if (grp != 0) return;
+  L = p.zero_sink ? expf(-M) : 0.0f;
+  A = 0.0f;
+#pragma unroll
+  for (int g = 0; g < kCombineGroups; ++g) {
+    L += s_l[g];
+    A += s_acc[g][d];
+  }
   p.out[(static_cast<i64>(t) * p.H + h) * p.D + d] = A / L;
+  if constexpr (kEntropy) {
+    // H = log L + M - sum(e * s) / L; the sink's score is 0.
+    if (d == 0) {
+      const float* sxs = p.partial + static_cast<i64>(p.T) * p.H * n_split * (2 + kAttnD) + base;
+      float Sx = 0.0f;
+      for (int s = 0; s < used; ++s) Sx += sxs[s] * expf(ml[2 * s] - M);
+      p.entropy[static_cast<i64>(t) * p.entropy_stride + h] =
+          __half_as_ushort(__float2half(logf(L) + M - Sx / L));
+    }
+  }
 }
 
 int attention_splits(i64 T, int H, i64 n_keys) {
@@ -624,7 +755,7 @@ constexpr int kMaxExperts = 256;
 
 // Block per token; blockDim = n_expert rounded up to a warp multiple.
 __global__ void router_topk_kernel(const float* logits, const float* bias, int n_expert, int k,
-                                   float scale, int* sel, float* wsel) {
+                                   float scale, int* sel, float* wsel, RouterTap tap) {
   const int t = static_cast<int>(blockIdx.x);
   const int e = static_cast<int>(threadIdx.x);
   const int lane = e % kWarp, warp = e / kWarp;
@@ -677,8 +808,40 @@ __global__ void router_topk_kernel(const float* logits, const float* bias, int n
     for (int r = 0; r < k; ++r) {
       sel[t * k + r] = chosen[r];
       wsel[t * k + r] = prob[chosen[r]] / (sum + 1e-20f) * scale;
+      if (tap.ids) {
+        tap.ids[t * tap.row_stride + r] = static_cast<std::uint8_t>(chosen[r]);
+        tap.gate[t * tap.row_stride + r] = __half_as_ushort(__float2half(wsel[t * k + r]));
+      }
     }
   }
+  if (tap.entropy) {
+    // Entropy of p_e = prob_e / sum(prob).
+    const float pe = e < n_expert ? prob[e] : 0.0f;
+    const float total = block_sum(pe);
+    const float q = pe / total;
+    const float h = block_sum(q > 0.0f ? -q * logf(q) : 0.0f);
+    if (e == 0) tap.entropy[t * tap.entropy_stride] = __half_as_ushort(__float2half(h));
+  }
+}
+
+__global__ void stamp_kernel(std::uint64_t* dst) {
+  std::uint64_t t;
+  asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));
+  *dst = t;
+}
+
+__global__ void row_norms_kernel(const float* a, const float* b, int n, float* out,
+                                 i64 out_stride) {
+  const i64 t = blockIdx.x;
+  const float* ar = a + t * n;
+  const float* br = b ? b + t * n : nullptr;
+  float ss = 0.0f;
+  for (int i = static_cast<int>(threadIdx.x); i < n; i += static_cast<int>(blockDim.x)) {
+    const float v = br ? ar[i] - br[i] : ar[i];
+    ss += v * v;
+  }
+  ss = block_sum(ss);
+  if (threadIdx.x == 0) out[t * out_stride] = sqrtf(ss);
 }
 
 __global__ void moe_sort_kernel(const int* sel, int n_pairs, int k, int n_expert, MoeSortOut o) {
@@ -748,6 +911,115 @@ __global__ void moe_combine_kernel(const float* y, const int* pos_of_pair, const
   out[idx] = acc;
 }
 
+// ---------------------------------------------------------------------------
+// Drafter
+// ---------------------------------------------------------------------------
+
+__global__ void feature_mix_kernel(const float* feats, int n_feat, int E, const float* mix,
+                                   const float* norm, float eps, float* out) {
+  const int t = static_cast<int>(blockIdx.x);
+  const float* f = feats + static_cast<i64>(t) * n_feat * E;
+  float* o = out + static_cast<i64>(t) * E;
+  float ss = 0.0f;
+  for (int e = static_cast<int>(threadIdx.x); e < E; e += static_cast<int>(blockDim.x)) {
+    float acc = 0.0f;
+    for (int k = 0; k < n_feat; ++k) acc += mix[k] * f[k * E + e];
+    o[e] = acc;
+    ss += acc * acc;
+  }
+  ss = block_sum(ss);
+  const float scale = 1.0f / sqrtf(ss / static_cast<float>(E) + eps);
+  for (int e = static_cast<int>(threadIdx.x); e < E; e += static_cast<int>(blockDim.x))
+    o[e] = o[e] * scale * norm[e];
+}
+
+// Block per (token, head); blockDim = D / 2 (one thread per rotated pair).
+__global__ void head_norm_rope_kernel(float* x, int n_heads, int D, const float* norm, float eps,
+                                      i64 p0, float rope_base) {
+  const int t = static_cast<int>(blockIdx.x), h = static_cast<int>(blockIdx.y);
+  const int i = static_cast<int>(threadIdx.x), half = D / 2;
+  float* v = x + (static_cast<i64>(t) * n_heads + h) * D;
+  float a = v[i], b = v[i + half];
+  if (norm) {
+    const float ss = block_sum(a * a + b * b);
+    const float sc = 1.0f / sqrtf(ss / static_cast<float>(D) + eps);
+    a = a * sc * norm[i];
+    b = b * sc * norm[i + half];
+  }
+  const float theta = static_cast<float>(p0 + t) *
+                      powf(rope_base, -2.0f * static_cast<float>(i) / static_cast<float>(D));
+  float sn, cs;
+  sincosf(theta, &sn, &cs);
+  v[i] = a * cs - b * sn;
+  v[i + half] = a * sn + b * cs;
+}
+
+__global__ void silu_mul_kernel(float* g, const float* u, i64 n) {
+  const i64 i = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i < n) g[i] = g[i] / (1.0f + expf(-g[i])) * u[i];
+}
+
+__global__ void gather_row_kernel(const char* data, std::size_t row_stride, int n, bool bf16,
+                                  const int* row, float* out) {
+  const int i = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (i >= n) return;
+  const char* r = data + static_cast<std::size_t>(*row) * row_stride;
+  out[i] = bf16 ? q::bf2f(reinterpret_cast<const std::uint16_t*>(r)[i])
+                : reinterpret_cast<const float*>(r)[i];
+}
+
+__global__ void markov_update_kernel(const float* j, const float* bias, float* state, float* markov,
+                                     int R) {
+  const int r = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+  if (r >= R) return;
+  const float gate = sigmoidf(j[r] + bias[r]);
+  const float cand = tanhf(j[R + r] + bias[R + r]);
+  state[r] = cand + gate * (state[r] - cand);
+  markov[r] = tanhf(j[2 * R + r] + bias[2 * R + r]);
+}
+
+__global__ void markov_logits_kernel(const float* base, float* bias, const float* b2, int V,
+                                     float cap, int* token) {
+  const int tid = static_cast<int>(threadIdx.x), nt = static_cast<int>(blockDim.x);
+  float bv = -INFINITY;
+  int bi = INT_MAX;
+  for (int i = tid; i < V; i += nt) {
+    float v = base[i] + bias[i] + (b2 ? b2[i] : 0.0f);
+    if (cap > 0.0f) v = cap * tanhf(v / cap);
+    bias[i] = v;
+    if (v > bv || (v == bv && i < bi)) {
+      bv = v;
+      bi = i;
+    }
+  }
+#pragma unroll
+  for (int o = 16; o > 0; o >>= 1) {
+    const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
+    const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+    if (ov > bv || (ov == bv && oi < bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  __shared__ float sv[32];
+  __shared__ int si[32];
+  const int lane = tid % kWarp, warp = tid / kWarp;
+  if (lane == 0) {
+    sv[warp] = bv;
+    si[warp] = bi;
+  }
+  __syncthreads();
+  if (tid == 0) {
+    for (int w = 1; w < nt / kWarp; ++w) {
+      if (sv[w] > bv || (sv[w] == bv && si[w] < bi)) {
+        bv = sv[w];
+        bi = si[w];
+      }
+    }
+    *token = bi;
+  }
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -779,10 +1051,19 @@ void control_update(float* cur, i64 cur_stride, const float* msg, i64 msg_stride
 }
 
 void short_conv(float* x, i64 C, i64 T, const float* w, int K, const float* dyn, int n_heads,
-                float* state, cudaStream_t s) {
+                float* state, cudaStream_t s, float* hist, int hist_len) {
   if (K < 2 || K > kMaxConv - 1) throw std::invalid_argument("short_conv: kernel size");
+  if (hist && hist_len < K - 1 + T) throw std::invalid_argument("short_conv: history too short");
   short_conv_kernel<<<blocks_for(C, 128), 128, 0, s>>>(x, static_cast<int>(C), static_cast<int>(T),
-                                                       w, K, dyn, n_heads, state);
+                                                       w, K, dyn, n_heads, state, hist, hist_len);
+  check_launch();
+}
+
+void conv_rollback(float* state, const float* hist, i64 n_channels, int K, int hist_len, int keep,
+                   cudaStream_t s) {
+  if (keep < 0 || keep + K - 1 > hist_len) throw std::invalid_argument("conv_rollback: keep");
+  conv_rollback_kernel<<<blocks_for(n_channels * (K - 1), 256), 256, 0, s>>>(
+      state, hist, n_channels, K - 1, hist_len, keep);
   check_launch();
 }
 
@@ -815,7 +1096,8 @@ void kv_store(const float* k, const float* v, i64 T, i64 n, const KvBlocks& cach
 
 std::size_t attention_scratch_floats(i64 T, int H, int D, i64 n_keys) {
   const int n_split = attention_splits(T, H, n_keys);
-  return static_cast<std::size_t>(T * H * n_split) * static_cast<std::size_t>(D + 2);
+  // Per split: max, sum, the D accumulators, and the entropy sum.
+  return static_cast<std::size_t>(T * H * n_split) * static_cast<std::size_t>(D + 3);
 }
 
 void attention(const AttnParams& p, cudaStream_t s) {
@@ -825,7 +1107,7 @@ void attention(const AttnParams& p, cudaStream_t s) {
   if (p.T <= 0) return;
   if (p.p0_dev && p.max_keys <= 0) throw std::invalid_argument("attention: p0_dev needs max_keys");
   const i64 last = p.p0_dev ? p.max_keys : p.p0 + p.T;
-  const i64 n_keys = p.swa ? std::min(p.n_swa, last) : last;
+  const i64 n_keys = p.swa ? std::min(p.n_swa + (p.block ? p.T - 1 : 0), last) : last;
   const int n_split = attention_splits(p.T, p.H, n_keys);
   const int split_len = static_cast<int>((n_keys + n_split - 1) / n_split);
   if (attention_scratch_floats(p.T, p.H, p.D, n_keys) > p.partial_floats)
@@ -835,10 +1117,19 @@ void attention(const AttnParams& p, cudaStream_t s) {
   if (p.kv.block_rows <= 0) throw std::invalid_argument("attention: cache");
   const int group = p.H / p.Hkv;
   auto launch = [&]<int G>() {
+    const unsigned th = kAttnWarps * kWarp;
     if (p.kv.type == KvType::F16) {
-      attention_kernel<KvType::F16, G><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
+      if (p.entropy) {
+        attention_kernel<KvType::F16, G, true><<<grid, th, 0, s>>>(p, n_split, split_len);
+      } else {
+        attention_kernel<KvType::F16, G, false><<<grid, th, 0, s>>>(p, n_split, split_len);
+      }
     } else {
-      attention_kernel<KvType::Q8_0, G><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
+      if (p.entropy) {
+        attention_kernel<KvType::Q8_0, G, true><<<grid, th, 0, s>>>(p, n_split, split_len);
+      } else {
+        attention_kernel<KvType::Q8_0, G, false><<<grid, th, 0, s>>>(p, n_split, split_len);
+      }
     }
   };
   switch (group) {
@@ -858,8 +1149,25 @@ void attention(const AttnParams& p, cudaStream_t s) {
       throw std::invalid_argument("attention: query heads per KV head must be 1-4");
   }
   check_launch();
-  attention_combine_kernel<<<dim3(static_cast<unsigned>(p.H), static_cast<unsigned>(p.T)), kAttnD,
-                             0, s>>>(p, n_split, split_len);
+  const dim3 cgrid(static_cast<unsigned>(p.H), static_cast<unsigned>(p.T));
+  if (p.entropy) {
+    attention_combine_kernel<true><<<cgrid, kAttnD * kCombineGroups, 0, s>>>(p, n_split, split_len);
+  } else {
+    attention_combine_kernel<false>
+        <<<cgrid, kAttnD * kCombineGroups, 0, s>>>(p, n_split, split_len);
+  }
+  check_launch();
+}
+
+void attention_probs(const AttnParams& p, float* out, i64 key_stride, cudaStream_t s) {
+  if (p.D % 16 || p.H % p.Hkv) throw std::invalid_argument("attention_probs: shape");
+  if (p.T <= 0) return;
+  const dim3 grid(static_cast<unsigned>(p.H), static_cast<unsigned>(p.T));
+  if (p.kv.type == KvType::F16) {
+    attention_probs_kernel<KvType::F16><<<grid, 256, 0, s>>>(p, out, key_stride);
+  } else {
+    attention_probs_kernel<KvType::Q8_0><<<grid, 256, 0, s>>>(p, out, key_stride);
+  }
   check_launch();
 }
 
@@ -879,17 +1187,44 @@ void softcap(float* x, i64 n, float cap, cudaStream_t s) {
 }
 
 void top_k_logprobs(const float* logits, i64 n, int k, int* ids, float* logprobs, cudaStream_t s) {
-  if (k < 1 || k > kMaxTopK) throw std::invalid_argument("top_k_logprobs: k");
-  top_k_kernel<<<1, 1024, 0, s>>>(logits, static_cast<int>(n), k, ids, logprobs);
+  top_k_logprobs_rows(logits, 1, n, n, k, ids, logprobs, k, s);
+}
+
+void top_k_logprobs_rows(const float* logits, i64 rows, i64 stride, i64 n, int k, int* ids,
+                         float* logprobs, int out_stride, cudaStream_t s) {
+  if (k < 1 || k > kMaxTopK || out_stride < k) throw std::invalid_argument("top_k_logprobs: k");
+  if (rows <= 0) return;
+  top_k_kernel<<<static_cast<unsigned>(rows), 1024, 0, s>>>(logits, stride, static_cast<int>(n), k,
+                                                            ids, logprobs, out_stride);
   check_launch();
 }
 
 void router_topk(const float* logits, const float* bias, i64 T, int n_expert, int k, float scale,
-                 int* sel, float* wsel, cudaStream_t s) {
+                 int* sel, float* wsel, cudaStream_t s, const RouterTap* tap) {
   if (n_expert > kMaxExperts || k > n_expert) throw std::invalid_argument("router_topk: shape");
   const int threads = (n_expert + kWarp - 1) / kWarp * kWarp;
   router_topk_kernel<<<static_cast<unsigned>(T), static_cast<unsigned>(threads), 0, s>>>(
-      logits, bias, n_expert, k, scale, sel, wsel);
+      logits, bias, n_expert, k, scale, sel, wsel, tap ? *tap : RouterTap{});
+  check_launch();
+}
+
+void stamp(std::uint64_t* dst, cudaStream_t s) {
+  stamp_kernel<<<1, 1, 0, s>>>(dst);
+  check_launch();
+}
+
+void row_norms(const float* x, i64 T, i64 n, float* out, i64 out_stride, cudaStream_t s) {
+  if (T <= 0) return;
+  row_norms_kernel<<<static_cast<unsigned>(T), 256, 0, s>>>(x, nullptr, static_cast<int>(n), out,
+                                                            out_stride);
+  check_launch();
+}
+
+void diff_norms(const float* a, const float* b, i64 T, i64 n, float* out, i64 out_stride,
+                cudaStream_t s) {
+  if (T <= 0) return;
+  row_norms_kernel<<<static_cast<unsigned>(T), 256, 0, s>>>(a, b, static_cast<int>(n), out,
+                                                            out_stride);
   check_launch();
 }
 
@@ -926,6 +1261,49 @@ void moe_combine(const float* y_sorted, const int* pos_of_pair, const int* sel, 
                  const float* down_scale, i64 T, int k, i64 E, float* out, cudaStream_t s) {
   moe_combine_kernel<<<blocks_for(T * E, 256), 256, 0, s>>>(
       y_sorted, pos_of_pair, sel, wsel, down_scale, T, k, static_cast<int>(E), out);
+  check_launch();
+}
+
+void feature_mix(const float* feats, i64 T, int n_feat, i64 E, const float* mix, const float* norm,
+                 float eps, float* out, cudaStream_t s) {
+  if (T <= 0) return;
+  feature_mix_kernel<<<static_cast<unsigned>(T), 256, 0, s>>>(feats, n_feat, static_cast<int>(E),
+                                                              mix, norm, eps, out);
+  check_launch();
+}
+
+void head_norm_rope(float* x, i64 T, int n_heads, int D, const float* norm, float eps, i64 p0,
+                    float rope_base, cudaStream_t s) {
+  if (D % 64 != 0 || D > 2048) throw std::invalid_argument("head_norm_rope: head size");
+  if (T <= 0) return;
+  head_norm_rope_kernel<<<dim3(static_cast<unsigned>(T), static_cast<unsigned>(n_heads)),
+                          static_cast<unsigned>(D / 2), 0, s>>>(x, n_heads, D, norm, eps, p0,
+                                                                rope_base);
+  check_launch();
+}
+
+void silu_mul(float* gate, const float* up, i64 n, cudaStream_t s) {
+  silu_mul_kernel<<<blocks_for(n, 256), 256, 0, s>>>(gate, up, n);
+  check_launch();
+}
+
+void gather_row(const Weight& w, const int* row, float* out, cudaStream_t s) {
+  const bool bf16 = w.type == gguf::GgmlType::BF16;
+  if (!bf16 && w.type != gguf::GgmlType::F32) throw std::invalid_argument("gather_row: type");
+  gather_row_kernel<<<blocks_for(w.n_in, 256), 256, 0, s>>>(
+      static_cast<const char*>(w.data), w.row_stride, static_cast<int>(w.n_in), bf16, row, out);
+  check_launch();
+}
+
+void markov_update(const float* j, const float* bias, float* state, float* markov, int R,
+                   cudaStream_t s) {
+  markov_update_kernel<<<blocks_for(R, 256), 256, 0, s>>>(j, bias, state, markov, R);
+  check_launch();
+}
+
+void markov_logits(const float* base, float* bias, const float* b2, i64 V, float cap, int* token,
+                   cudaStream_t s) {
+  markov_logits_kernel<<<1, 1024, 0, s>>>(base, bias, b2, static_cast<int>(V), cap, token);
   check_launch();
 }
 
