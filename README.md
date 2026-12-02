@@ -7,6 +7,7 @@ Fully local: a purpose-built inference engine for Inkling 2 Mini across an RTX 3
 - Specification: [`docs/doli_spec.md`](docs/doli_spec.md)
 - Delivery plan: [`docs/doli_plan.md`](docs/doli_plan.md)
 - Toolchain pin: [`deploy/toolchain.md`](deploy/toolchain.md)
+- Model files by phase: [`deploy/models.md`](deploy/models.md)
 
 ## Build
 
@@ -48,7 +49,7 @@ engine/        inference engine (Phase 1)
 cmake/         build helpers (doli_add_module, doli_add_tool, doli_add_test)
 bench/oracle/  llama.cpp reference server, capture and compare scripts
 eval/          engine prompt set, tokenizer strings, captured oracle outputs
-deploy/        toolchain pin; later systemd units
+deploy/        toolchain pin, model files by phase; later systemd units
 docs/          spec, plan, inventory, milestone reports
 ```
 

@@ -68,7 +68,7 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 **Exit:** all [verify] items closed in the spec; inventory JSON committed; oracle outputs captured.
 
-**Status (2026-11-27):** done except the bge-m3 move, which belongs to the other project, and the optional core-on-3080 Ti llama.cpp reading. Report: `docs/reports/m1.0-foundation.md`.
+**Status (2026-12-02):** done. bge-m3 moved to the Titan V on 2026-12-02 and free VRAM was re-measured (spec 2.1). The optional core-on-3080 Ti llama.cpp reading was not run. Report: `docs/reports/m1.0-foundation.md`.
 
 ### M1.1 CPU reference (spec phase 1)
 
@@ -108,12 +108,14 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 - Tier A (every token) and Tier B (sampled) capture per spec 6.1; GPU rings, shared-memory SPSC export, append-only trace files.
 - Deterministic mode and replay (Tier C) from a stored request.
 - Automated A/B benchmark for telemetry overhead.
-- MTP drafter on the Titan V; batched verification; acceptance rate in telemetry; auto-disable below 1.0× speed-up.
+- **Before starting:** fetch the mainline DSpark drafter and build the llama.cpp PR #32218 oracle (`deploy/models.md`).
+- DSpark block drafter (the spec's "MTP") on the Titan V; batched verification; acceptance rate in telemetry; auto-disable below 1.0× speed-up.
 
 **Exit:** telemetry overhead ≤ 1% measured by the A/B bench; replay reproduces a run token for token; MTP shows net speed-up or auto-disables.
 
 ### M1.5 Vision, IPC and hand-off
 
+- **Before starting:** fetch `mmproj-F16.gguf` (`deploy/models.md`).
 - `vision`: ViT encoder + projector, validated against the oracle on a fixed image set.
 - `ipc`: Unix-socket length-prefixed protocol, request lifecycle, cancellation within one token, health ping, prefix reuse (spec 5.8).
 - Test client `engine/tools/doli-cli` that drives the engine purely over IPC (chat, stream, cancel, mode switch) — this is what Phase 2 replaces.
@@ -164,6 +166,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 
 ### M2.3 Aux engine role and retrieval (spec phase 6)
 
+- **Before starting:** fetch the Qwen3 embedding and reranker GGUFs (`deploy/models.md`).
 - `graph/qwen3` dense graph on the CPU backend; `doli-engine --role=aux` serving Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B. Validate against reference embeddings/scores (close the instruction-prefix [verify]).
 - Ingest: `.md`/`.mdx` (MDX stripping), cmark-gfm heading tree, front matter, chunking (512 / 64 overlap, no mid-block splits), content-hash incremental re-index, single-transaction writes.
 - Query: dense HNSW top 40 + full-text top 40 → RRF keep 30 → rerank keep 8 → citation ids. Retrieval runs before the generation slot is taken.
@@ -245,8 +248,8 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P1-b | 1 (M1.0) | ~~All [verify] items in spec section 3~~ **Resolved 2026-11-27** from the GGUF metadata; see spec 3.1 | Spec 3 |
 | P1-c | 1 (M1.3) | Hop payload size core → suffix | Spec 5.3 |
 | P1-d | 1 (M1.3) | Embedding table in host RAM by default | Spec 13.4 |
-| P1-e | 1 (before M1.4) | Source of the MTP drafter weights; they are not in the Q4_K_M GGUF | M1.0 inventory |
-| P1-f | 1 (before M1.5) | Source of the vision tower weights (mmproj); not in the Q4_K_M GGUF | M1.0 inventory |
+| P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
+| P1-f | 1 (before M1.5) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
 | P1-g | 1 (M1.2) | NVFP4 decode speed on sm_70; decides whether suffix layers stay on the Titan V | M1.0 inventory |
 | P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
 | P2-b | 2 (M2.3) | Qwen3-Embedding instruction prefix | Spec 7.4 |

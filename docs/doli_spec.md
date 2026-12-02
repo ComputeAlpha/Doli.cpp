@@ -50,14 +50,14 @@ The driver and toolkit are pinned for the life of the Titan V in this machine. E
 
 ### 2.1 VRAM reservations outside Doli
 
-Current state: 2.5 GB used on the 3080 Ti (two displays plus a bge-m3 instance from another project), 0.2 GB on the Titan V.
+Before the move: 2.5 GB used on the 3080 Ti (two displays plus a bge-m3 instance from another project), 0.2 GB on the Titan V. Measured free memory in that state (llama.cpp, 2026-11-26): 9,620 MiB on the 3080 Ti, 11,732 MiB on the Titan V.
 
-Measured free memory in that state (llama.cpp, 2026-11-26): 9,620 MiB on the 3080 Ti, 11,732 MiB on the Titan V.
+After the move (nvidia-smi, 2026-12-02): 737 MiB used and 11,175 MiB free on the 3080 Ti (displays only); 1,526 MiB used and 10,525 MiB free on the Titan V (the bge-m3 embedder, 1,516 MiB).
 
 **[decision]** Based on the measurements in section 5.4:
 
 1. Displays stay on the 3080 Ti.
-2. The other project's bge-m3 (1.5 GB) moves to the Titan V, which has the larger margin.
+2. The other project's bge-m3 (1.5 GB) moves to the Titan V. Done 2026-12-02.
 
 The placement planner (section 5.5) takes a per-device `reserved_mb` value and measured free memory at start-up, so this is a configuration change, not a code change.
 
@@ -78,8 +78,8 @@ The placement planner (section 5.5) takes a per-device `reserved_mb` value and m
 | Global attention | 4 layers: 5, 11, 17, 23 (verified: `attention.sliding_window_pattern`) |
 | Per-pass state | Each loop pass keeps its own KV cache and convolution cache |
 | Other components | Short convolution (kernel 4), relative attention bias (`d_rel` 16, extent 1,024), loop controller (gate rank 64), final logit soft-capping 30.0 (all verified, see 3.1) |
-| Drafter | 3-layer multi-token-prediction (MTP) head. **Not present in the Q4_K_M GGUF** (see 3.1) |
-| Vision | 23-layer ViT, width 1024, 20×20 px patches, 2×2 merge, MLP projector to 2304. **Not present in the Q4_K_M GGUF** (see 3.1) |
+| Drafter | 3-layer block drafter (block size 8), shipped as a separate DSpark GGUF (`dflash` architecture, 54 tensors). It uses the main model's embedding and LM head and reads hidden states from the looped layers. See `deploy/models.md` |
+| Vision | 23-layer ViT, width 1024, 20×20 px patches, 2×2 merge, MLP projector to 2304. Shipped as a separate `mmproj-F16.gguf` (610 MiB). See `deploy/models.md` |
 | Vocabulary | 201,024 embedding rows; 200,058 tokenizer entries |
 | Reasoning control | `reasoning_effort`: none, minimal, low, medium, high, xhigh, max, or 0.0–0.99 |
 | Licence | Apache 2.0 |
@@ -117,7 +117,7 @@ Storage types (this decides the kernel set in 5.2):
 
 The file name says Q4_K_M, but it contains no Q4_K tensors. The experts are NVFP4: 64-value blocks with four E4M3 scales and packed E2M1 values (36 bytes per block), plus a per-expert F32 scale. Neither the 3080 Ti nor the Titan V has FP4 hardware, so NVFP4 is decoded in software on both cards.
 
-Not in this file: the MTP drafter and the vision tower. Both need separate weight files before M1.4 (MTP) and M1.5 (vision).
+Not in this file: the drafter and the vision tower. Both come as separate files from the same repo (`unsloth/Inkling-2-Mini-GGUF`), in the mainline layout that matches this file. `deploy/models.md` lists which file each milestone needs and how to fetch it.
 
 ### 3.2 KV cache arithmetic
 
@@ -239,23 +239,24 @@ Measured weight sizes for `Inkling-2-Mini-UD-Q4_K_M.gguf` (llama.cpp build 12779
 
 By placement group (from `doli-inventory`, M1.0): prefix layers 0–5 3,452.6 MiB, core 6–17 7,013.7 MiB, suffix 18–23 4,424.6 MiB. An earlier reading had the two 12-layer halves equal; the inventory shows the suffix is heavier because of the Q5_K/Q8_0 experts in layers 20–23.
 
-Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the GGUF inventory or derived from measured values; scratch and local-KV rows are targets for this engine **[estimate]**. The vision row stays as an estimate until the vision weights are obtained (3.1).
+Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the GGUF inventory or derived from measured values; scratch and local-KV rows are targets for this engine **[estimate]**. The vision and drafter rows are the sizes of the files named in `deploy/models.md`.
 
 | Item (MiB) | 3080 Ti | Titan V |
 |---|---|---|
-| Free before Doli (displays on 3080 Ti, bge-m3 on Titan V) | about 11,100 | about 10,200 |
+| Free before Doli (displays on 3080 Ti, bge-m3 on Titan V; measured 2026-12-02) | 11,175 | 10,525 |
 | Layer weights | 7,014 (layers 6–17) | 7,877 (layers 0–5, 18–23) |
 | LM head | — | 469 (not tied to the embedding table) |
 | Embedding table | — | host RAM |
-| Vision encoder (Q8) | 350 | — |
+| Vision encoder (mmproj F16) | 610 | — |
+| Drafter (DSpark Q8_0, optional) | — | 481 |
 | Global KV, 64K (128K) | 816 (1,632) | 272 (544) |
 | Local KV + convolution state | 80 | 30 |
 | Scratch target | 500 | 500 |
-| **Total, 64K** | **about 8,760** | **about 9,150** |
-| **Margin, 64K** | **about 2,340** | **about 1,050** |
-| **Margin, 128K** | **about 1,520** | **about 780** |
+| **Total, 64K** | **about 9,020** | **about 9,630** |
+| **Margin, 64K** | **about 2,155** | **about 895** (about 1,375 without the drafter) |
+| **Margin, 128K** | **about 1,340** | **about 620** (about 1,100 without the drafter) |
 
-The measured sizes move about 860 MiB of weight from the 3080 Ti side to the Titan V side compared with the earlier equal-halves estimate. The Titan V is now the tighter card. If its margin is too small at 128K, the first lever is moving the LM head (469 MiB) to the 3080 Ti or host RAM.
+The measured sizes move about 860 MiB of weight from the 3080 Ti side to the Titan V side compared with the earlier equal-halves estimate. The Titan V is now the tighter card. If its margin is too small at 128K, the levers in order are: run without the drafter at 128K (481 MiB), then move the LM head (469 MiB) to the 3080 Ti, which has room for it at both context sizes. The drafter must then follow the LM head.
 
 Observations from the llama.cpp runs that constrain this design:
 
@@ -304,10 +305,11 @@ Rules:
 
 KV spill design: global KV is stored in fixed-size blocks. When a device budget is exceeded the oldest blocks move to pinned host memory and are streamed back per attention call. Spill is placed on the 3080 Ti side wherever possible because of its wider PCIe link. Expert-weight spill (T2/T3) exists as a mechanism but is not expected to trigger with this model at these budgets; it is exercised by tests with artificially reduced budgets.
 
-### 5.7 Speculative decoding with the MTP drafter
+### 5.7 Speculative decoding with the drafter (DSpark)
 
 - The drafter proposes a short block of tokens; the main model verifies them in one batched forward pass; accepted tokens are emitted together.
-- Drafter placement: Titan V, next to the LM head.
+- Drafter placement: Titan V, next to the LM head, whose weights it shares.
+- Reference: llama.cpp PR #32218 (open, head e4b1cb531) runs this drafter. Unsloth measured about 1.1–1.2× over no drafter with greedy decoding there, so the auto-disable rule below matters.
 - Acceptance rate and net speed-up are reported in telemetry. The feature is switchable per request and disabled automatically when measured speed-up falls below 1.0.
 - Delivered in Phase 4 after single-token decode is fully optimised.
 
@@ -611,7 +613,7 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 | Global-layer set differs from the assumed 5/11/17/23 | Closed in M1.0: the GGUF metadata confirms 5/11/17/23 and the KV arithmetic stands |
 | NVFP4 experts (77% of weight bytes) have no hardware support on either card | Lookup-table decode fused into the mat-vec. Measure Titan V NVFP4 throughput early in M1.2; if the suffix becomes the bottleneck, shift suffix layers to the 3080 Ti (cost table, 5.5) |
 | Titan V margin at 128K is about 780 MiB after the measured layer sizes | Move the LM head to the 3080 Ti or host RAM; planner reserve per card |
-| MTP drafter and vision weights are not in the GGUF | Obtain separate files before M1.4/M1.5; both features are already optional |
+| Drafter and vision weights are separate files | Sources pinned in `deploy/models.md`; both features are optional. The drafter oracle is an unmerged llama.cpp PR whose format has changed before |
 | Volta kernels much slower than Ampere for the suffix layers | Cost table drives placement; option to shift layer 18+ onto the 3080 Ti at the price of an extra hop |
 | 8-bit KV hurts quality at long context | A/B on the evaluation set; FP16 fallback for 32K/64K where memory allows |
 | MTP gains are small on this hardware | Auto-disable; no dependency from other features |
