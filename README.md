@@ -18,6 +18,7 @@ cmake --preset release            # or: debug, relwithdebinfo, cpu-only
 cmake --build --preset release
 ./build/release/bin/doli-info     # build info, CPU features, GPUs, per-card smoke kernel
 ./build/release/bin/doli-inventory ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf
+./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf   # CPU reference vs llama.cpp
 ```
 
 ## Tests
@@ -34,21 +35,23 @@ ctest --preset asan               # after: cmake --preset asan && cmake --build 
 
 ## Reference oracle
 
-llama.cpp build 12779 serves as the correctness and speed reference. See `bench/oracle/` and `docs/reports/m1.0-foundation.md`.
+llama.cpp build 12779 serves as the correctness and speed reference. See `bench/oracle/`, `docs/reports/m1.0-foundation.md` and, for how the CPU reference is validated against it, `docs/reports/m1.1-cpu-reference.md`.
 
 ## Layout
 
 ```
 engine/        inference engine (Phase 1)
-  common/      build info, logging
+  common/      build info, logging, JSON
   backend/     cpu (AVX-512), cuda (sm_70 + sm_86)
-  tokenizer/ tensor/ kv/ sampler/ graph/ mtp/ vision/ placement/ telemetry/ ipc/
+  sampler/ tensor/ kv/ mtp/ vision/ placement/ telemetry/ ipc/
   gguf/        GGUF loader
-  tools/       doli-info, doli-inventory; later bench, validate, replay
+  tokenizer/   byte-level BPE and the Inkling chat format
+  graph/       inkling2_loop: model binding and CPU reference forward pass
+  tools/       doli-info, doli-inventory, doli-validate; later bench, replay
   tests/
 cmake/         build helpers (doli_add_module, doli_add_tool, doli_add_test)
 bench/oracle/  llama.cpp reference server, capture and compare scripts
-eval/          engine prompt set, tokenizer strings, captured oracle outputs
+eval/          engine prompt set, tokenizer strings, captured oracle outputs (GPU and CPU llama.cpp)
 deploy/        toolchain pin, model files by phase; later systemd units
 docs/          spec, plan, inventory, milestone reports
 ```

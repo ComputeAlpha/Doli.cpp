@@ -137,8 +137,15 @@ build engine/common/CMakeFiles/doli_common.dir/build_info.cpp.o: CXX_COMPILER__d
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/common/CMakeFiles/doli_common.dir
   OBJECT_FILE_DIR = engine/common/CMakeFiles/doli_common.dir
-  TARGET_COMPILE_PDB = engine/common/CMakeFiles/doli_common.dir/doli_common.pdb
-  TARGET_PDB = engine/common/libdoli_common.pdb
+
+build engine/common/CMakeFiles/doli_common.dir/json.cpp.o: CXX_COMPILER__doli_common_unscanned_Debug /home/sunil/Doli.cpp/engine/common/json.cpp || cmake_object_order_depends_target_doli_common
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/common/CMakeFiles/doli_common.dir/json.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/common/CMakeFiles/doli_common.dir
+  OBJECT_FILE_DIR = engine/common/CMakeFiles/doli_common.dir
 
 build engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o: CXX_COMPILER__doli_common_unscanned_Debug /home/sunil/Doli.cpp/engine/common/json_writer.cpp || cmake_object_order_depends_target_doli_common
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -148,8 +155,6 @@ build engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o: CXX_COMPILER__
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/common/CMakeFiles/doli_common.dir
   OBJECT_FILE_DIR = engine/common/CMakeFiles/doli_common.dir
-  TARGET_COMPILE_PDB = engine/common/CMakeFiles/doli_common.dir/doli_common.pdb
-  TARGET_PDB = engine/common/libdoli_common.pdb
 
 build engine/common/CMakeFiles/doli_common.dir/log.cpp.o: CXX_COMPILER__doli_common_unscanned_Debug /home/sunil/Doli.cpp/engine/common/log.cpp || cmake_object_order_depends_target_doli_common
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -159,8 +164,6 @@ build engine/common/CMakeFiles/doli_common.dir/log.cpp.o: CXX_COMPILER__doli_com
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/common/CMakeFiles/doli_common.dir
   OBJECT_FILE_DIR = engine/common/CMakeFiles/doli_common.dir
-  TARGET_COMPILE_PDB = engine/common/CMakeFiles/doli_common.dir/doli_common.pdb
-  TARGET_PDB = engine/common/libdoli_common.pdb
 
 
 # =============================================================================
@@ -170,14 +173,13 @@ build engine/common/CMakeFiles/doli_common.dir/log.cpp.o: CXX_COMPILER__doli_com
 #############################################
 # Link the static library engine/common/libdoli_common.a
 
-build engine/common/libdoli_common.a: CXX_STATIC_LIBRARY_LINKER__doli_common_Debug engine/common/CMakeFiles/doli_common.dir/build_info.cpp.o engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o engine/common/CMakeFiles/doli_common.dir/log.cpp.o
+build engine/common/libdoli_common.a: CXX_STATIC_LIBRARY_LINKER__doli_common_Debug engine/common/CMakeFiles/doli_common.dir/build_info.cpp.o engine/common/CMakeFiles/doli_common.dir/json.cpp.o engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o engine/common/CMakeFiles/doli_common.dir/log.cpp.o
   LANGUAGE_COMPILE_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
   OBJECT_DIR = engine/common/CMakeFiles/doli_common.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/common/CMakeFiles/doli_common.dir/doli_common.pdb
   TARGET_FILE = engine/common/libdoli_common.a
-  TARGET_PDB = engine/common/libdoli_common.pdb
+  TARGET_PDB = doli_common.a.dbg
 
 
 #############################################
@@ -276,8 +278,6 @@ build engine/gguf/CMakeFiles/doli_gguf.dir/ggml_types.cpp.o: CXX_COMPILER__doli_
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
   OBJECT_FILE_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
-  TARGET_COMPILE_PDB = engine/gguf/CMakeFiles/doli_gguf.dir/doli_gguf.pdb
-  TARGET_PDB = engine/gguf/libdoli_gguf.pdb
 
 build engine/gguf/CMakeFiles/doli_gguf.dir/gguf.cpp.o: CXX_COMPILER__doli_gguf_unscanned_Debug /home/sunil/Doli.cpp/engine/gguf/gguf.cpp || cmake_object_order_depends_target_doli_gguf
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -287,8 +287,6 @@ build engine/gguf/CMakeFiles/doli_gguf.dir/gguf.cpp.o: CXX_COMPILER__doli_gguf_u
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
   OBJECT_FILE_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
-  TARGET_COMPILE_PDB = engine/gguf/CMakeFiles/doli_gguf.dir/doli_gguf.pdb
-  TARGET_PDB = engine/gguf/libdoli_gguf.pdb
 
 build engine/gguf/CMakeFiles/doli_gguf.dir/mapped_file.cpp.o: CXX_COMPILER__doli_gguf_unscanned_Debug /home/sunil/Doli.cpp/engine/gguf/mapped_file.cpp || cmake_object_order_depends_target_doli_gguf
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -298,8 +296,6 @@ build engine/gguf/CMakeFiles/doli_gguf.dir/mapped_file.cpp.o: CXX_COMPILER__doli
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
   OBJECT_FILE_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
-  TARGET_COMPILE_PDB = engine/gguf/CMakeFiles/doli_gguf.dir/doli_gguf.pdb
-  TARGET_PDB = engine/gguf/libdoli_gguf.pdb
 
 
 # =============================================================================
@@ -314,9 +310,8 @@ build engine/gguf/libdoli_gguf.a: CXX_STATIC_LIBRARY_LINKER__doli_gguf_Debug eng
   OBJECT_DIR = engine/gguf/CMakeFiles/doli_gguf.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/gguf/CMakeFiles/doli_gguf.dir/doli_gguf.pdb
   TARGET_FILE = engine/gguf/libdoli_gguf.a
-  TARGET_PDB = engine/gguf/libdoli_gguf.pdb
+  TARGET_PDB = doli_gguf.a.dbg
 
 
 #############################################
@@ -357,6 +352,49 @@ build engine/gguf/rebuild_cache: phony engine/gguf/CMakeFiles/rebuild_cache.util
 # Write statements declared in CMakeLists.txt:
 # /home/sunil/Doli.cpp/engine/CMakeLists.txt
 # =============================================================================
+
+# =============================================================================
+# Object build statements for STATIC_LIBRARY target doli_tokenizer
+
+
+#############################################
+# Order-only phony target for doli_tokenizer
+
+build cmake_object_order_depends_target_doli_tokenizer: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
+
+build engine/tokenizer/CMakeFiles/doli_tokenizer.dir/chat_template.cpp.o: CXX_COMPILER__doli_tokenizer_unscanned_Debug /home/sunil/Doli.cpp/engine/tokenizer/chat_template.cpp || cmake_object_order_depends_target_doli_tokenizer
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tokenizer/CMakeFiles/doli_tokenizer.dir/chat_template.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tokenizer/CMakeFiles/doli_tokenizer.dir
+  OBJECT_FILE_DIR = engine/tokenizer/CMakeFiles/doli_tokenizer.dir
+
+build engine/tokenizer/CMakeFiles/doli_tokenizer.dir/tokenizer.cpp.o: CXX_COMPILER__doli_tokenizer_unscanned_Debug /home/sunil/Doli.cpp/engine/tokenizer/tokenizer.cpp || cmake_object_order_depends_target_doli_tokenizer
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tokenizer/CMakeFiles/doli_tokenizer.dir/tokenizer.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tokenizer/CMakeFiles/doli_tokenizer.dir
+  OBJECT_FILE_DIR = engine/tokenizer/CMakeFiles/doli_tokenizer.dir
+
+
+# =============================================================================
+# Link build statements for STATIC_LIBRARY target doli_tokenizer
+
+
+#############################################
+# Link the static library engine/tokenizer/libdoli_tokenizer.a
+
+build engine/tokenizer/libdoli_tokenizer.a: CXX_STATIC_LIBRARY_LINKER__doli_tokenizer_Debug engine/tokenizer/CMakeFiles/doli_tokenizer.dir/chat_template.cpp.o engine/tokenizer/CMakeFiles/doli_tokenizer.dir/tokenizer.cpp.o || engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
+  LANGUAGE_COMPILE_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  OBJECT_DIR = engine/tokenizer/CMakeFiles/doli_tokenizer.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = engine/tokenizer/libdoli_tokenizer.a
+  TARGET_PDB = doli_tokenizer.a.dbg
 
 
 #############################################
@@ -405,7 +443,7 @@ build engine/tokenizer/rebuild_cache: phony engine/tokenizer/CMakeFiles/rebuild_
 #############################################
 # Order-only phony target for doli_backend_cpu
 
-build cmake_object_order_depends_target_doli_backend_cpu: phony || cmake_object_order_depends_target_doli_common
+build cmake_object_order_depends_target_doli_backend_cpu: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
 
 build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o: CXX_COMPILER__doli_backend_cpu_unscanned_Debug /home/sunil/Doli.cpp/engine/backend/cpu/cpu_features.cpp || cmake_object_order_depends_target_doli_backend_cpu
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -415,8 +453,33 @@ build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o: CXX
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
   OBJECT_FILE_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
-  TARGET_COMPILE_PDB = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/doli_backend_cpu.pdb
-  TARGET_PDB = engine/backend/cpu/libdoli_backend_cpu.pdb
+
+build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/ops.cpp.o: CXX_COMPILER__doli_backend_cpu_unscanned_Debug /home/sunil/Doli.cpp/engine/backend/cpu/ops.cpp || cmake_object_order_depends_target_doli_backend_cpu
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/ops.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
+  OBJECT_FILE_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
+
+build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/quant.cpp.o: CXX_COMPILER__doli_backend_cpu_unscanned_Debug /home/sunil/Doli.cpp/engine/backend/cpu/quant.cpp || cmake_object_order_depends_target_doli_backend_cpu
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/quant.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
+  OBJECT_FILE_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
+
+build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/thread_pool.cpp.o: CXX_COMPILER__doli_backend_cpu_unscanned_Debug /home/sunil/Doli.cpp/engine/backend/cpu/thread_pool.cpp || cmake_object_order_depends_target_doli_backend_cpu
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/thread_pool.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
+  OBJECT_FILE_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
 
 
 # =============================================================================
@@ -426,14 +489,13 @@ build engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o: CXX
 #############################################
 # Link the static library engine/backend/cpu/libdoli_backend_cpu.a
 
-build engine/backend/cpu/libdoli_backend_cpu.a: CXX_STATIC_LIBRARY_LINKER__doli_backend_cpu_Debug engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o || engine/common/libdoli_common.a
+build engine/backend/cpu/libdoli_backend_cpu.a: CXX_STATIC_LIBRARY_LINKER__doli_backend_cpu_Debug engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/ops.cpp.o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/quant.cpp.o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/thread_pool.cpp.o || engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
   LANGUAGE_COMPILE_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
   OBJECT_DIR = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/doli_backend_cpu.pdb
   TARGET_FILE = engine/backend/cpu/libdoli_backend_cpu.a
-  TARGET_PDB = engine/backend/cpu/libdoli_backend_cpu.pdb
+  TARGET_PDB = doli_backend_cpu.a.dbg
 
 
 #############################################
@@ -515,6 +577,40 @@ build engine/kv/rebuild_cache: phony engine/kv/CMakeFiles/rebuild_cache.util
 # /home/sunil/Doli.cpp/engine/CMakeLists.txt
 # =============================================================================
 
+# =============================================================================
+# Object build statements for STATIC_LIBRARY target doli_sampler
+
+
+#############################################
+# Order-only phony target for doli_sampler
+
+build cmake_object_order_depends_target_doli_sampler: phony || cmake_object_order_depends_target_doli_common
+
+build engine/sampler/CMakeFiles/doli_sampler.dir/sampler.cpp.o: CXX_COMPILER__doli_sampler_unscanned_Debug /home/sunil/Doli.cpp/engine/sampler/sampler.cpp || cmake_object_order_depends_target_doli_sampler
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/sampler/CMakeFiles/doli_sampler.dir/sampler.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/sampler/CMakeFiles/doli_sampler.dir
+  OBJECT_FILE_DIR = engine/sampler/CMakeFiles/doli_sampler.dir
+
+
+# =============================================================================
+# Link build statements for STATIC_LIBRARY target doli_sampler
+
+
+#############################################
+# Link the static library engine/sampler/libdoli_sampler.a
+
+build engine/sampler/libdoli_sampler.a: CXX_STATIC_LIBRARY_LINKER__doli_sampler_Debug engine/sampler/CMakeFiles/doli_sampler.dir/sampler.cpp.o || engine/common/libdoli_common.a
+  LANGUAGE_COMPILE_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  OBJECT_DIR = engine/sampler/CMakeFiles/doli_sampler.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = engine/sampler/libdoli_sampler.a
+  TARGET_PDB = doli_sampler.a.dbg
+
 
 #############################################
 # Utility command for test
@@ -554,6 +650,49 @@ build engine/sampler/rebuild_cache: phony engine/sampler/CMakeFiles/rebuild_cach
 # Write statements declared in CMakeLists.txt:
 # /home/sunil/Doli.cpp/engine/CMakeLists.txt
 # =============================================================================
+
+# =============================================================================
+# Object build statements for STATIC_LIBRARY target doli_graph_inkling2_loop
+
+
+#############################################
+# Order-only phony target for doli_graph_inkling2_loop
+
+build cmake_object_order_depends_target_doli_graph_inkling2_loop: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
+
+build engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/cpu_session.cpp.o: CXX_COMPILER__doli_graph_inkling2_loop_unscanned_Debug /home/sunil/Doli.cpp/engine/graph/inkling2_loop/cpu_session.cpp || cmake_object_order_depends_target_doli_graph_inkling2_loop
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/cpu_session.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir
+  OBJECT_FILE_DIR = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir
+
+build engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/model.cpp.o: CXX_COMPILER__doli_graph_inkling2_loop_unscanned_Debug /home/sunil/Doli.cpp/engine/graph/inkling2_loop/model.cpp || cmake_object_order_depends_target_doli_graph_inkling2_loop
+  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/model.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir
+  OBJECT_FILE_DIR = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir
+
+
+# =============================================================================
+# Link build statements for STATIC_LIBRARY target doli_graph_inkling2_loop
+
+
+#############################################
+# Link the static library engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
+
+build engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a: CXX_STATIC_LIBRARY_LINKER__doli_graph_inkling2_loop_Debug engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/cpu_session.cpp.o engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/model.cpp.o || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
+  LANGUAGE_COMPILE_FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  OBJECT_DIR = engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
+  TARGET_PDB = doli_graph_inkling2_loop.a.dbg
 
 
 #############################################
@@ -842,7 +981,7 @@ build engine/ipc/rebuild_cache: phony engine/ipc/CMakeFiles/rebuild_cache.util
 #############################################
 # Order-only phony target for doli-info
 
-build cmake_object_order_depends_target_doli-info: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common
+build cmake_object_order_depends_target_doli-info: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
 
 build engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o: CXX_COMPILER__doli-info_unscanned_Debug /home/sunil/Doli.cpp/engine/tools/doli_info.cpp || cmake_object_order_depends_target_doli-info
   DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
@@ -852,8 +991,6 @@ build engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o: CXX_COMPILER__doli-
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tools/CMakeFiles/doli-info.dir
   OBJECT_FILE_DIR = engine/tools/CMakeFiles/doli-info.dir
-  TARGET_COMPILE_PDB = engine/tools/CMakeFiles/doli-info.dir/
-  TARGET_PDB = bin/doli-info.pdb
 
 
 # =============================================================================
@@ -863,16 +1000,15 @@ build engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o: CXX_COMPILER__doli-
 #############################################
 # Link the executable bin/doli-info
 
-build bin/doli-info: CXX_EXECUTABLE_LINKER__doli-info_Debug engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o | engine/common/libdoli_common.a engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a
+build bin/doli-info: CXX_EXECUTABLE_LINKER__doli-info_Debug engine/tools/CMakeFiles/doli-info.dir/doli_info.cpp.o | engine/common/libdoli_common.a engine/backend/cpu/libdoli_backend_cpu.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
   LINK_FLAGS = -fsanitize=address,undefined
-  LINK_LIBRARIES = engine/common/libdoli_common.a  engine/backend/cpu/libdoli_backend_cpu.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  LINK_LIBRARIES = engine/common/libdoli_common.a  engine/backend/cpu/libdoli_backend_cpu.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
   OBJECT_DIR = engine/tools/CMakeFiles/doli-info.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tools/CMakeFiles/doli-info.dir/
   TARGET_FILE = bin/doli-info
-  TARGET_PDB = bin/doli-info.pdb
+  TARGET_PDB = doli-info.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target doli-inventory
@@ -891,8 +1027,6 @@ build engine/tools/CMakeFiles/doli-inventory.dir/doli_inventory.cpp.o: CXX_COMPI
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tools/CMakeFiles/doli-inventory.dir
   OBJECT_FILE_DIR = engine/tools/CMakeFiles/doli-inventory.dir
-  TARGET_COMPILE_PDB = engine/tools/CMakeFiles/doli-inventory.dir/
-  TARGET_PDB = bin/doli-inventory.pdb
 
 
 # =============================================================================
@@ -909,9 +1043,44 @@ build bin/doli-inventory: CXX_EXECUTABLE_LINKER__doli-inventory_Debug engine/too
   OBJECT_DIR = engine/tools/CMakeFiles/doli-inventory.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tools/CMakeFiles/doli-inventory.dir/
   TARGET_FILE = bin/doli-inventory
-  TARGET_PDB = bin/doli-inventory.pdb
+  TARGET_PDB = doli-inventory.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target doli-validate
+
+
+#############################################
+# Order-only phony target for doli-validate
+
+build cmake_object_order_depends_target_doli-validate: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf cmake_object_order_depends_target_doli_graph_inkling2_loop cmake_object_order_depends_target_doli_tokenizer
+
+build engine/tools/CMakeFiles/doli-validate.dir/doli_validate.cpp.o: CXX_COMPILER__doli-validate_unscanned_Debug /home/sunil/Doli.cpp/engine/tools/doli_validate.cpp || cmake_object_order_depends_target_doli-validate
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tools/CMakeFiles/doli-validate.dir/doli_validate.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tools/CMakeFiles/doli-validate.dir
+  OBJECT_FILE_DIR = engine/tools/CMakeFiles/doli-validate.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target doli-validate
+
+
+#############################################
+# Link the executable bin/doli-validate
+
+build bin/doli-validate: CXX_EXECUTABLE_LINKER__doli-validate_Debug engine/tools/CMakeFiles/doli-validate.dir/doli_validate.cpp.o | engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a engine/tokenizer/libdoli_tokenizer.a engine/backend/cpu/libdoli_backend_cpu.a engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a engine/backend/cpu/libdoli_backend_cpu.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a engine/tokenizer/libdoli_tokenizer.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = engine/common/libdoli_common.a  engine/gguf/libdoli_gguf.a  engine/tokenizer/libdoli_tokenizer.a  engine/backend/cpu/libdoli_backend_cpu.a  engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a  engine/backend/cpu/libdoli_backend_cpu.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tools/CMakeFiles/doli-validate.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = bin/doli-validate
+  TARGET_PDB = doli-validate.dbg
 
 
 #############################################
@@ -963,15 +1132,13 @@ build engine/tools/rebuild_cache: phony engine/tools/CMakeFiles/rebuild_cache.ut
 build cmake_object_order_depends_target_test_common: phony || cmake_object_order_depends_target_doli_common
 
 build engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o: CXX_COMPILER__test_common_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_common.cpp || cmake_object_order_depends_target_test_common
-  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
   DEP_FILE = engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o.d
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
   INCLUDES = -I/home/sunil/Doli.cpp/engine
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tests/CMakeFiles/test_common.dir
   OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_common.dir
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_common.dir/
-  TARGET_PDB = tests/test_common.pdb
 
 
 # =============================================================================
@@ -988,9 +1155,8 @@ build tests/test_common: CXX_EXECUTABLE_LINKER__test_common_Debug engine/tests/C
   OBJECT_DIR = engine/tests/CMakeFiles/test_common.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_common.dir/
   TARGET_FILE = tests/test_common
-  TARGET_PDB = tests/test_common.pdb
+  TARGET_PDB = test_common.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_cpu_features
@@ -999,18 +1165,16 @@ build tests/test_common: CXX_EXECUTABLE_LINKER__test_common_Debug engine/tests/C
 #############################################
 # Order-only phony target for test_cpu_features
 
-build cmake_object_order_depends_target_test_cpu_features: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common
+build cmake_object_order_depends_target_test_cpu_features: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
 
 build engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o: CXX_COMPILER__test_cpu_features_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_cpu_features.cpp || cmake_object_order_depends_target_test_cpu_features
-  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
   DEP_FILE = engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o.d
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
   INCLUDES = -I/home/sunil/Doli.cpp/engine
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tests/CMakeFiles/test_cpu_features.dir
   OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_cpu_features.dir
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_cpu_features.dir/
-  TARGET_PDB = tests/test_cpu_features.pdb
 
 
 # =============================================================================
@@ -1020,16 +1184,15 @@ build engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o: CXX
 #############################################
 # Link the executable tests/test_cpu_features
 
-build tests/test_cpu_features: CXX_EXECUTABLE_LINKER__test_cpu_features_Debug engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/backend/cpu/libdoli_backend_cpu.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a
+build tests/test_cpu_features: CXX_EXECUTABLE_LINKER__test_cpu_features_Debug engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/backend/cpu/libdoli_backend_cpu.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
   LINK_FLAGS = -fsanitize=address,undefined
-  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/backend/cpu/libdoli_backend_cpu.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/backend/cpu/libdoli_backend_cpu.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
   OBJECT_DIR = engine/tests/CMakeFiles/test_cpu_features.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_cpu_features.dir/
   TARGET_FILE = tests/test_cpu_features
-  TARGET_PDB = tests/test_cpu_features.pdb
+  TARGET_PDB = test_cpu_features.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_gguf
@@ -1041,15 +1204,13 @@ build tests/test_cpu_features: CXX_EXECUTABLE_LINKER__test_cpu_features_Debug en
 build cmake_object_order_depends_target_test_gguf: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
 
 build engine/tests/CMakeFiles/test_gguf.dir/test_gguf.cpp.o: CXX_COMPILER__test_gguf_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_gguf.cpp || cmake_object_order_depends_target_test_gguf
-  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
   DEP_FILE = engine/tests/CMakeFiles/test_gguf.dir/test_gguf.cpp.o.d
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
   INCLUDES = -I/home/sunil/Doli.cpp/engine
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tests/CMakeFiles/test_gguf.dir
   OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_gguf.dir
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_gguf.dir/
-  TARGET_PDB = tests/test_gguf.pdb
 
 
 # =============================================================================
@@ -1066,9 +1227,8 @@ build tests/test_gguf: CXX_EXECUTABLE_LINKER__test_gguf_Debug engine/tests/CMake
   OBJECT_DIR = engine/tests/CMakeFiles/test_gguf.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_gguf.dir/
   TARGET_FILE = tests/test_gguf
-  TARGET_PDB = tests/test_gguf.pdb
+  TARGET_PDB = test_gguf.dbg
 
 # =============================================================================
 # Object build statements for EXECUTABLE target test_gguf_model
@@ -1080,15 +1240,13 @@ build tests/test_gguf: CXX_EXECUTABLE_LINKER__test_gguf_Debug engine/tests/CMake
 build cmake_object_order_depends_target_test_gguf_model: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
 
 build engine/tests/CMakeFiles/test_gguf_model.dir/test_gguf_model.cpp.o: CXX_COMPILER__test_gguf_model_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_gguf_model.cpp || cmake_object_order_depends_target_test_gguf_model
-  DEFINES = -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
   DEP_FILE = engine/tests/CMakeFiles/test_gguf_model.dir/test_gguf_model.cpp.o.d
   FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
   INCLUDES = -I/home/sunil/Doli.cpp/engine
   LAUNCHER = /usr/bin/ccache 
   OBJECT_DIR = engine/tests/CMakeFiles/test_gguf_model.dir
   OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_gguf_model.dir
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_gguf_model.dir/
-  TARGET_PDB = tests/test_gguf_model.pdb
 
 
 # =============================================================================
@@ -1105,9 +1263,224 @@ build tests/test_gguf_model: CXX_EXECUTABLE_LINKER__test_gguf_model_Debug engine
   OBJECT_DIR = engine/tests/CMakeFiles/test_gguf_model.dir
   POST_BUILD = :
   PRE_LINK = :
-  TARGET_COMPILE_PDB = engine/tests/CMakeFiles/test_gguf_model.dir/
   TARGET_FILE = tests/test_gguf_model
-  TARGET_PDB = tests/test_gguf_model.pdb
+  TARGET_PDB = test_gguf_model.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_json
+
+
+#############################################
+# Order-only phony target for test_json
+
+build cmake_object_order_depends_target_test_json: phony || cmake_object_order_depends_target_doli_common
+
+build engine/tests/CMakeFiles/test_json.dir/test_json.cpp.o: CXX_COMPILER__test_json_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_json.cpp || cmake_object_order_depends_target_test_json
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_json.dir/test_json.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_json.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_json.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_json
+
+
+#############################################
+# Link the executable tests/test_json
+
+build tests/test_json: CXX_EXECUTABLE_LINKER__test_json_Debug engine/tests/CMakeFiles/test_json.dir/test_json.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libgtest.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/common/libdoli_common.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libgtest.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_json.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_json
+  TARGET_PDB = test_json.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_quant
+
+
+#############################################
+# Order-only phony target for test_quant
+
+build cmake_object_order_depends_target_test_quant: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf
+
+build engine/tests/CMakeFiles/test_quant.dir/test_quant.cpp.o: CXX_COMPILER__test_quant_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_quant.cpp || cmake_object_order_depends_target_test_quant
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_quant.dir/test_quant.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_quant.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_quant.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_quant
+
+
+#############################################
+# Link the executable tests/test_quant
+
+build tests/test_quant: CXX_EXECUTABLE_LINKER__test_quant_Debug engine/tests/CMakeFiles/test_quant.dir/test_quant.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/backend/cpu/libdoli_backend_cpu.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/backend/cpu/libdoli_backend_cpu.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_quant.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_quant
+  TARGET_PDB = test_quant.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_tokenizer
+
+
+#############################################
+# Order-only phony target for test_tokenizer
+
+build cmake_object_order_depends_target_test_tokenizer: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf cmake_object_order_depends_target_doli_tokenizer
+
+build engine/tests/CMakeFiles/test_tokenizer.dir/test_tokenizer.cpp.o: CXX_COMPILER__test_tokenizer_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_tokenizer.cpp || cmake_object_order_depends_target_test_tokenizer
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_tokenizer.dir/test_tokenizer.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_tokenizer.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_tokenizer.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_tokenizer
+
+
+#############################################
+# Link the executable tests/test_tokenizer
+
+build tests/test_tokenizer: CXX_EXECUTABLE_LINKER__test_tokenizer_Debug engine/tests/CMakeFiles/test_tokenizer.dir/test_tokenizer.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/tokenizer/libdoli_tokenizer.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a engine/tokenizer/libdoli_tokenizer.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/tokenizer/libdoli_tokenizer.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_tokenizer.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_tokenizer
+  TARGET_PDB = test_tokenizer.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_tokenizer_model
+
+
+#############################################
+# Order-only phony target for test_tokenizer_model
+
+build cmake_object_order_depends_target_test_tokenizer_model: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf cmake_object_order_depends_target_doli_tokenizer
+
+build engine/tests/CMakeFiles/test_tokenizer_model.dir/test_tokenizer_model.cpp.o: CXX_COMPILER__test_tokenizer_model_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_tokenizer_model.cpp || cmake_object_order_depends_target_test_tokenizer_model
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_tokenizer_model.dir/test_tokenizer_model.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_tokenizer_model.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_tokenizer_model.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_tokenizer_model
+
+
+#############################################
+# Link the executable tests/test_tokenizer_model
+
+build tests/test_tokenizer_model: CXX_EXECUTABLE_LINKER__test_tokenizer_model_Debug engine/tests/CMakeFiles/test_tokenizer_model.dir/test_tokenizer_model.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/tokenizer/libdoli_tokenizer.a engine/backend/cpu/libdoli_backend_cpu.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a engine/tokenizer/libdoli_tokenizer.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/tokenizer/libdoli_tokenizer.a  engine/backend/cpu/libdoli_backend_cpu.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_tokenizer_model.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_tokenizer_model
+  TARGET_PDB = test_tokenizer_model.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_sampler
+
+
+#############################################
+# Order-only phony target for test_sampler
+
+build cmake_object_order_depends_target_test_sampler: phony || cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_sampler
+
+build engine/tests/CMakeFiles/test_sampler.dir/test_sampler.cpp.o: CXX_COMPILER__test_sampler_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_sampler.cpp || cmake_object_order_depends_target_test_sampler
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_sampler.dir/test_sampler.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_sampler.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_sampler.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_sampler
+
+
+#############################################
+# Link the executable tests/test_sampler
+
+build tests/test_sampler: CXX_EXECUTABLE_LINKER__test_sampler_Debug engine/tests/CMakeFiles/test_sampler.dir/test_sampler.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/sampler/libdoli_sampler.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/common/libdoli_common.a engine/sampler/libdoli_sampler.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/sampler/libdoli_sampler.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_sampler.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_sampler
+  TARGET_PDB = test_sampler.dbg
+
+# =============================================================================
+# Object build statements for EXECUTABLE target test_inkling_cpu
+
+
+#############################################
+# Order-only phony target for test_inkling_cpu
+
+build cmake_object_order_depends_target_test_inkling_cpu: phony || cmake_object_order_depends_target_doli_backend_cpu cmake_object_order_depends_target_doli_common cmake_object_order_depends_target_doli_gguf cmake_object_order_depends_target_doli_graph_inkling2_loop
+
+build engine/tests/CMakeFiles/test_inkling_cpu.dir/test_inkling_cpu.cpp.o: CXX_COMPILER__test_inkling_cpu_unscanned_Debug /home/sunil/Doli.cpp/engine/tests/test_inkling_cpu.cpp || cmake_object_order_depends_target_test_inkling_cpu
+  DEFINES = -DDOLI_SOURCE_DIR=\"/home/sunil/Doli.cpp\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB
+  DEP_FILE = engine/tests/CMakeFiles/test_inkling_cpu.dir/test_inkling_cpu.cpp.o.d
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1
+  INCLUDES = -I/home/sunil/Doli.cpp/engine
+  LAUNCHER = /usr/bin/ccache 
+  OBJECT_DIR = engine/tests/CMakeFiles/test_inkling_cpu.dir
+  OBJECT_FILE_DIR = engine/tests/CMakeFiles/test_inkling_cpu.dir
+
+
+# =============================================================================
+# Link build statements for EXECUTABLE target test_inkling_cpu
+
+
+#############################################
+# Link the executable tests/test_inkling_cpu
+
+build tests/test_inkling_cpu: CXX_EXECUTABLE_LINKER__test_inkling_cpu_Debug engine/tests/CMakeFiles/test_inkling_cpu.dir/test_inkling_cpu.cpp.o | /usr/lib/x86_64-linux-gnu/libgtest_main.a engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a /usr/lib/x86_64-linux-gnu/libgtest.a engine/backend/cpu/libdoli_backend_cpu.a engine/gguf/libdoli_gguf.a engine/common/libdoli_common.a /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0 /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0 || engine/backend/cpu/libdoli_backend_cpu.a engine/common/libdoli_common.a engine/gguf/libdoli_gguf.a engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
+  FLAGS = -fsanitize=address,undefined -fno-omit-frame-pointer -g
+  LINK_FLAGS = -fsanitize=address,undefined
+  LINK_LIBRARIES = /usr/lib/x86_64-linux-gnu/libgtest_main.a  engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a  /usr/lib/x86_64-linux-gnu/libgtest.a  engine/backend/cpu/libdoli_backend_cpu.a  engine/gguf/libdoli_gguf.a  engine/common/libdoli_common.a  /usr/lib/x86_64-linux-gnu/libspdlog.so.1.12.0  /usr/lib/x86_64-linux-gnu/libfmt.so.9.1.0
+  OBJECT_DIR = engine/tests/CMakeFiles/test_inkling_cpu.dir
+  POST_BUILD = :
+  PRE_LINK = :
+  TARGET_FILE = tests/test_inkling_cpu
+  TARGET_PDB = test_inkling_cpu.dbg
 
 
 #############################################
@@ -1151,17 +1524,31 @@ build doli-info: phony bin/doli-info
 
 build doli-inventory: phony bin/doli-inventory
 
+build doli-validate: phony bin/doli-validate
+
 build doli_backend_cpu: phony engine/backend/cpu/libdoli_backend_cpu.a
 
 build doli_common: phony engine/common/libdoli_common.a
 
 build doli_gguf: phony engine/gguf/libdoli_gguf.a
 
+build doli_graph_inkling2_loop: phony engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
+
+build doli_sampler: phony engine/sampler/libdoli_sampler.a
+
+build doli_tokenizer: phony engine/tokenizer/libdoli_tokenizer.a
+
 build libdoli_backend_cpu.a: phony engine/backend/cpu/libdoli_backend_cpu.a
 
 build libdoli_common.a: phony engine/common/libdoli_common.a
 
 build libdoli_gguf.a: phony engine/gguf/libdoli_gguf.a
+
+build libdoli_graph_inkling2_loop.a: phony engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
+
+build libdoli_sampler.a: phony engine/sampler/libdoli_sampler.a
+
+build libdoli_tokenizer.a: phony engine/tokenizer/libdoli_tokenizer.a
 
 build test_common: phony tests/test_common
 
@@ -1170,6 +1557,18 @@ build test_cpu_features: phony tests/test_cpu_features
 build test_gguf: phony tests/test_gguf
 
 build test_gguf_model: phony tests/test_gguf_model
+
+build test_inkling_cpu: phony tests/test_inkling_cpu
+
+build test_json: phony tests/test_json
+
+build test_quant: phony tests/test_quant
+
+build test_sampler: phony tests/test_sampler
+
+build test_tokenizer: phony tests/test_tokenizer
+
+build test_tokenizer_model: phony tests/test_tokenizer_model
 
 # =============================================================================
 # Folder targets.
@@ -1214,7 +1613,7 @@ build engine/gguf/all: phony engine/gguf/libdoli_gguf.a
 #############################################
 # Folder: /home/sunil/Doli.cpp/build/asan/engine/graph/inkling2_loop
 
-build engine/graph/inkling2_loop/all: phony
+build engine/graph/inkling2_loop/all: phony engine/graph/inkling2_loop/libdoli_graph_inkling2_loop.a
 
 # =============================================================================
 
@@ -1256,7 +1655,7 @@ build engine/placement/all: phony
 #############################################
 # Folder: /home/sunil/Doli.cpp/build/asan/engine/sampler
 
-build engine/sampler/all: phony
+build engine/sampler/all: phony engine/sampler/libdoli_sampler.a
 
 # =============================================================================
 
@@ -1277,21 +1676,21 @@ build engine/tensor/all: phony
 #############################################
 # Folder: /home/sunil/Doli.cpp/build/asan/engine/tests
 
-build engine/tests/all: phony tests/test_common tests/test_cpu_features tests/test_gguf tests/test_gguf_model
+build engine/tests/all: phony tests/test_common tests/test_cpu_features tests/test_gguf tests/test_gguf_model tests/test_json tests/test_quant tests/test_tokenizer tests/test_tokenizer_model tests/test_sampler tests/test_inkling_cpu
 
 # =============================================================================
 
 #############################################
 # Folder: /home/sunil/Doli.cpp/build/asan/engine/tokenizer
 
-build engine/tokenizer/all: phony
+build engine/tokenizer/all: phony engine/tokenizer/libdoli_tokenizer.a
 
 # =============================================================================
 
 #############################################
 # Folder: /home/sunil/Doli.cpp/build/asan/engine/tools
 
-build engine/tools/all: phony bin/doli-info bin/doli-inventory
+build engine/tools/all: phony bin/doli-info bin/doli-inventory bin/doli-validate
 
 # =============================================================================
 
@@ -1307,14 +1706,14 @@ build engine/vision/all: phony
 #############################################
 # Re-run CMake if any of its inputs changed.
 
-build build.ninja: RERUN_CMAKE | /home/sunil/Doli.cpp/CMakeLists.txt /home/sunil/Doli.cpp/cmake/DoliModule.cmake /home/sunil/Doli.cpp/cmake/DoliToolchain.cmake /home/sunil/Doli.cpp/engine/CMakeLists.txt /home/sunil/Doli.cpp/engine/backend/cpu/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/build_info.cpp.in /home/sunil/Doli.cpp/engine/gguf/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/inkling2_loop/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/qwen3/CMakeLists.txt /home/sunil/Doli.cpp/engine/ipc/CMakeLists.txt /home/sunil/Doli.cpp/engine/kv/CMakeLists.txt /home/sunil/Doli.cpp/engine/mtp/CMakeLists.txt /home/sunil/Doli.cpp/engine/placement/CMakeLists.txt /home/sunil/Doli.cpp/engine/sampler/CMakeLists.txt /home/sunil/Doli.cpp/engine/telemetry/CMakeLists.txt /home/sunil/Doli.cpp/engine/tensor/CMakeLists.txt /home/sunil/Doli.cpp/engine/tests/CMakeLists.txt /home/sunil/Doli.cpp/engine/tokenizer/CMakeLists.txt /home/sunil/Doli.cpp/engine/tools/CMakeLists.txt /home/sunil/Doli.cpp/engine/vision/CMakeLists.txt /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfigVersion.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config-version.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigVersion.cmake /usr/share/cmake-3.28/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.28/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.28/Modules/CMakeFindDependencyMacro.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.28/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.28/Modules/CheckCXXSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFileCXX.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CrayClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OrangeC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Tasking-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/FindGTest.cmake /usr/share/cmake-3.28/Modules/FindGit.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/GoogleTest.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Determine-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Linux.cmake /usr/share/cmake-3.28/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake
+build build.ninja: RERUN_CMAKE | /home/sunil/Doli.cpp/CMakeLists.txt /home/sunil/Doli.cpp/cmake/DoliModule.cmake /home/sunil/Doli.cpp/cmake/DoliToolchain.cmake /home/sunil/Doli.cpp/engine/CMakeLists.txt /home/sunil/Doli.cpp/engine/backend/cpu/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/build_info.cpp.in /home/sunil/Doli.cpp/engine/gguf/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/inkling2_loop/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/qwen3/CMakeLists.txt /home/sunil/Doli.cpp/engine/ipc/CMakeLists.txt /home/sunil/Doli.cpp/engine/kv/CMakeLists.txt /home/sunil/Doli.cpp/engine/mtp/CMakeLists.txt /home/sunil/Doli.cpp/engine/placement/CMakeLists.txt /home/sunil/Doli.cpp/engine/sampler/CMakeLists.txt /home/sunil/Doli.cpp/engine/telemetry/CMakeLists.txt /home/sunil/Doli.cpp/engine/tensor/CMakeLists.txt /home/sunil/Doli.cpp/engine/tests/CMakeLists.txt /home/sunil/Doli.cpp/engine/tokenizer/CMakeLists.txt /home/sunil/Doli.cpp/engine/tools/CMakeLists.txt /home/sunil/Doli.cpp/engine/vision/CMakeLists.txt /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfigVersion.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config-version.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigVersion.cmake /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeFindDependencyMacro.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CheckCXXSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFileCXX.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/FindGTest.cmake /usr/share/cmake-3.28/Modules/FindGit.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/GoogleTest.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Linux.cmake /usr/share/cmake-3.28/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake
   pool = console
 
 
 #############################################
 # A missing CMake input file is not an error.
 
-build /home/sunil/Doli.cpp/CMakeLists.txt /home/sunil/Doli.cpp/cmake/DoliModule.cmake /home/sunil/Doli.cpp/cmake/DoliToolchain.cmake /home/sunil/Doli.cpp/engine/CMakeLists.txt /home/sunil/Doli.cpp/engine/backend/cpu/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/build_info.cpp.in /home/sunil/Doli.cpp/engine/gguf/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/inkling2_loop/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/qwen3/CMakeLists.txt /home/sunil/Doli.cpp/engine/ipc/CMakeLists.txt /home/sunil/Doli.cpp/engine/kv/CMakeLists.txt /home/sunil/Doli.cpp/engine/mtp/CMakeLists.txt /home/sunil/Doli.cpp/engine/placement/CMakeLists.txt /home/sunil/Doli.cpp/engine/sampler/CMakeLists.txt /home/sunil/Doli.cpp/engine/telemetry/CMakeLists.txt /home/sunil/Doli.cpp/engine/tensor/CMakeLists.txt /home/sunil/Doli.cpp/engine/tests/CMakeLists.txt /home/sunil/Doli.cpp/engine/tokenizer/CMakeLists.txt /home/sunil/Doli.cpp/engine/tools/CMakeLists.txt /home/sunil/Doli.cpp/engine/vision/CMakeLists.txt /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfigVersion.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config-version.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigVersion.cmake /usr/share/cmake-3.28/Modules/CMakeCXXCompiler.cmake.in /usr/share/cmake-3.28/Modules/CMakeCXXCompilerABI.cpp /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeCompilerIdDetection.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompileFeatures.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerABI.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineCompilerId.cmake /usr/share/cmake-3.28/Modules/CMakeDetermineSystem.cmake /usr/share/cmake-3.28/Modules/CMakeFindBinUtils.cmake /usr/share/cmake-3.28/Modules/CMakeFindDependencyMacro.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeNinjaFindMake.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitIncludeInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseImplicitLinkInfo.cmake /usr/share/cmake-3.28/Modules/CMakeParseLibraryArchitecture.cmake /usr/share/cmake-3.28/Modules/CMakeSystem.cmake.in /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CMakeTestCXXCompiler.cmake /usr/share/cmake-3.28/Modules/CMakeTestCompilerCommon.cmake /usr/share/cmake-3.28/Modules/CheckCXXSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFileCXX.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/ADSP-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMCC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/ARMClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/AppleClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Borland-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Clang-DetermineCompilerInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/Comeau-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Compaq-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Cray-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/CrayClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Embarcadero-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Fujitsu-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/FujitsuClang-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GHS-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-FindBinUtils.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/Compiler/HP-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IAR-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMCPP-CXX-DetermineVersionInternal.cmake /usr/share/cmake-3.28/Modules/Compiler/IBMClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Intel-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/IntelLLVM-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/LCC-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/MSVC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVHPC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/NVIDIA-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OpenWatcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/OrangeC-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PGI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/PathScale-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SCO-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/SunPro-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/TI-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Tasking-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/VisualAge-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/Watcom-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XL-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/XLClang-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/Compiler/zOS-CXX-DetermineCompiler.cmake /usr/share/cmake-3.28/Modules/FindGTest.cmake /usr/share/cmake-3.28/Modules/FindGit.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/GoogleTest.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Internal/FeatureTesting.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Determine-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Linux.cmake /usr/share/cmake-3.28/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake: phony
+build /home/sunil/Doli.cpp/CMakeLists.txt /home/sunil/Doli.cpp/cmake/DoliModule.cmake /home/sunil/Doli.cpp/cmake/DoliToolchain.cmake /home/sunil/Doli.cpp/engine/CMakeLists.txt /home/sunil/Doli.cpp/engine/backend/cpu/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/CMakeLists.txt /home/sunil/Doli.cpp/engine/common/build_info.cpp.in /home/sunil/Doli.cpp/engine/gguf/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/inkling2_loop/CMakeLists.txt /home/sunil/Doli.cpp/engine/graph/qwen3/CMakeLists.txt /home/sunil/Doli.cpp/engine/ipc/CMakeLists.txt /home/sunil/Doli.cpp/engine/kv/CMakeLists.txt /home/sunil/Doli.cpp/engine/mtp/CMakeLists.txt /home/sunil/Doli.cpp/engine/placement/CMakeLists.txt /home/sunil/Doli.cpp/engine/sampler/CMakeLists.txt /home/sunil/Doli.cpp/engine/telemetry/CMakeLists.txt /home/sunil/Doli.cpp/engine/tensor/CMakeLists.txt /home/sunil/Doli.cpp/engine/tests/CMakeLists.txt /home/sunil/Doli.cpp/engine/tokenizer/CMakeLists.txt /home/sunil/Doli.cpp/engine/tools/CMakeLists.txt /home/sunil/Doli.cpp/engine/vision/CMakeLists.txt /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestConfigVersion.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/GTest/GTestTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config-version.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-config.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/fmt/fmt-targets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfig.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets-none.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigTargets.cmake /usr/lib/x86_64-linux-gnu/cmake/spdlog/spdlogConfigVersion.cmake /usr/share/cmake-3.28/Modules/CMakeCXXInformation.cmake /usr/share/cmake-3.28/Modules/CMakeCommonLanguageInclude.cmake /usr/share/cmake-3.28/Modules/CMakeFindDependencyMacro.cmake /usr/share/cmake-3.28/Modules/CMakeGenericSystem.cmake /usr/share/cmake-3.28/Modules/CMakeInitializeConfigs.cmake /usr/share/cmake-3.28/Modules/CMakeLanguageInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInformation.cmake /usr/share/cmake-3.28/Modules/CMakeSystemSpecificInitialize.cmake /usr/share/cmake-3.28/Modules/CheckCXXSourceCompiles.cmake /usr/share/cmake-3.28/Modules/CheckIncludeFileCXX.cmake /usr/share/cmake-3.28/Modules/CheckLibraryExists.cmake /usr/share/cmake-3.28/Modules/Compiler/CMakeCommonCompilerMacros.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Compiler/GNU.cmake /usr/share/cmake-3.28/Modules/FindGTest.cmake /usr/share/cmake-3.28/Modules/FindGit.cmake /usr/share/cmake-3.28/Modules/FindPackageHandleStandardArgs.cmake /usr/share/cmake-3.28/Modules/FindPackageMessage.cmake /usr/share/cmake-3.28/Modules/FindThreads.cmake /usr/share/cmake-3.28/Modules/GoogleTest.cmake /usr/share/cmake-3.28/Modules/Internal/CheckSourceCompiles.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU-CXX.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-GNU.cmake /usr/share/cmake-3.28/Modules/Platform/Linux-Initialize.cmake /usr/share/cmake-3.28/Modules/Platform/Linux.cmake /usr/share/cmake-3.28/Modules/Platform/UnixPaths.cmake CMakeCache.txt CMakeFiles/3.28.3/CMakeCXXCompiler.cmake CMakeFiles/3.28.3/CMakeSystem.cmake: phony
 
 
 #############################################

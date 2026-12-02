@@ -7,6 +7,12 @@
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/common/CMakeFiles/doli_common.dir/json.cpp.o -c /home/sunil/Doli.cpp/engine/common/json.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/common/json.cpp",
+  "output": "engine/common/CMakeFiles/doli_common.dir/json.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
   "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o -c /home/sunil/Doli.cpp/engine/common/json_writer.cpp",
   "file": "/home/sunil/Doli.cpp/engine/common/json_writer.cpp",
   "output": "engine/common/CMakeFiles/doli_common.dir/json_writer.cpp.o"
@@ -37,9 +43,57 @@
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/tokenizer/CMakeFiles/doli_tokenizer.dir/chat_template.cpp.o -c /home/sunil/Doli.cpp/engine/tokenizer/chat_template.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tokenizer/chat_template.cpp",
+  "output": "engine/tokenizer/CMakeFiles/doli_tokenizer.dir/chat_template.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/tokenizer/CMakeFiles/doli_tokenizer.dir/tokenizer.cpp.o -c /home/sunil/Doli.cpp/engine/tokenizer/tokenizer.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tokenizer/tokenizer.cpp",
+  "output": "engine/tokenizer/CMakeFiles/doli_tokenizer.dir/tokenizer.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
   "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o -c /home/sunil/Doli.cpp/engine/backend/cpu/cpu_features.cpp",
   "file": "/home/sunil/Doli.cpp/engine/backend/cpu/cpu_features.cpp",
   "output": "engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/cpu_features.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/ops.cpp.o -c /home/sunil/Doli.cpp/engine/backend/cpu/ops.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/backend/cpu/ops.cpp",
+  "output": "engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/ops.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/quant.cpp.o -c /home/sunil/Doli.cpp/engine/backend/cpu/quant.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/backend/cpu/quant.cpp",
+  "output": "engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/quant.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/thread_pool.cpp.o -c /home/sunil/Doli.cpp/engine/backend/cpu/thread_pool.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/backend/cpu/thread_pool.cpp",
+  "output": "engine/backend/cpu/CMakeFiles/doli_backend_cpu.dir/thread_pool.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/sampler/CMakeFiles/doli_sampler.dir/sampler.cpp.o -c /home/sunil/Doli.cpp/engine/sampler/sampler.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/sampler/sampler.cpp",
+  "output": "engine/sampler/CMakeFiles/doli_sampler.dir/sampler.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/cpu_session.cpp.o -c /home/sunil/Doli.cpp/engine/graph/inkling2_loop/cpu_session.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/graph/inkling2_loop/cpu_session.cpp",
+  "output": "engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/cpu_session.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/model.cpp.o -c /home/sunil/Doli.cpp/engine/graph/inkling2_loop/model.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/graph/inkling2_loop/model.cpp",
+  "output": "engine/graph/inkling2_loop/CMakeFiles/doli_graph_inkling2_loop.dir/model.cpp.o"
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
@@ -55,26 +109,68 @@
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
-  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_common.cpp",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -o engine/tools/CMakeFiles/doli-validate.dir/doli_validate.cpp.o -c /home/sunil/Doli.cpp/engine/tools/doli_validate.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tools/doli_validate.cpp",
+  "output": "engine/tools/CMakeFiles/doli-validate.dir/doli_validate.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_common.cpp",
   "file": "/home/sunil/Doli.cpp/engine/tests/test_common.cpp",
   "output": "engine/tests/CMakeFiles/test_common.dir/test_common.cpp.o"
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
-  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_cpu_features.cpp",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_cpu_features.cpp",
   "file": "/home/sunil/Doli.cpp/engine/tests/test_cpu_features.cpp",
   "output": "engine/tests/CMakeFiles/test_cpu_features.dir/test_cpu_features.cpp.o"
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
-  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_gguf.dir/test_gguf.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_gguf.cpp",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_gguf.dir/test_gguf.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_gguf.cpp",
   "file": "/home/sunil/Doli.cpp/engine/tests/test_gguf.cpp",
   "output": "engine/tests/CMakeFiles/test_gguf.dir/test_gguf.cpp.o"
 },
 {
   "directory": "/home/sunil/Doli.cpp/build/asan",
-  "command": "/usr/bin/g++-13 -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_gguf_model.dir/test_gguf_model.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_gguf_model.cpp",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_gguf_model.dir/test_gguf_model.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_gguf_model.cpp",
   "file": "/home/sunil/Doli.cpp/engine/tests/test_gguf_model.cpp",
   "output": "engine/tests/CMakeFiles/test_gguf_model.dir/test_gguf_model.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_json.dir/test_json.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_json.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_json.cpp",
+  "output": "engine/tests/CMakeFiles/test_json.dir/test_json.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_quant.dir/test_quant.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_quant.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_quant.cpp",
+  "output": "engine/tests/CMakeFiles/test_quant.dir/test_quant.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_tokenizer.dir/test_tokenizer.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_tokenizer.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_tokenizer.cpp",
+  "output": "engine/tests/CMakeFiles/test_tokenizer.dir/test_tokenizer.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_tokenizer_model.dir/test_tokenizer_model.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_tokenizer_model.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_tokenizer_model.cpp",
+  "output": "engine/tests/CMakeFiles/test_tokenizer_model.dir/test_tokenizer_model.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_sampler.dir/test_sampler.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_sampler.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_sampler.cpp",
+  "output": "engine/tests/CMakeFiles/test_sampler.dir/test_sampler.cpp.o"
+},
+{
+  "directory": "/home/sunil/Doli.cpp/build/asan",
+  "command": "/usr/bin/g++-13 -DDOLI_SOURCE_DIR=\\\"/home/sunil/Doli.cpp\\\" -DFMT_SHARED -DSPDLOG_COMPILED_LIB -DSPDLOG_FMT_EXTERNAL -DSPDLOG_SHARED_LIB -I/home/sunil/Doli.cpp/engine -fsanitize=address,undefined -fno-omit-frame-pointer -g -std=c++20 -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Wno-sign-conversion -Wnon-virtual-dtor -Wold-style-cast -Wnull-dereference -Werror -march=znver4 -DGTEST_HAS_PTHREAD=1 -o engine/tests/CMakeFiles/test_inkling_cpu.dir/test_inkling_cpu.cpp.o -c /home/sunil/Doli.cpp/engine/tests/test_inkling_cpu.cpp",
+  "file": "/home/sunil/Doli.cpp/engine/tests/test_inkling_cpu.cpp",
+  "output": "engine/tests/CMakeFiles/test_inkling_cpu.dir/test_inkling_cpu.cpp.o"
 }
 ]

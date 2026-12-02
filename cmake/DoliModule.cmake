@@ -50,6 +50,8 @@ function(doli_add_test name)
   endif()
   add_executable(${name} ${T_SOURCES})
   target_link_libraries(${name} PRIVATE doli_options GTest::gtest_main ${T_DEPS})
+  # Lets tests find checked-in fixtures (eval/, docs/) without a working-directory assumption.
+  target_compile_definitions(${name} PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/tests")
   gtest_discover_tests(${name}
     PROPERTIES LABELS "${T_LABELS}"

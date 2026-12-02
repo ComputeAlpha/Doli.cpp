@@ -24,6 +24,7 @@ configure_file(build_info.cpp.in ${CMAKE_CURRENT_BINARY_DIR}/build_info.cpp @ONL
 doli_add_module(common
   SOURCES
     ${CMAKE_CURRENT_BINARY_DIR}/build_info.cpp
+    json.cpp
     json_writer.cpp
     log.cpp
   DEPS

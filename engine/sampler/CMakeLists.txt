@@ -1,8 +1,9 @@
-# Temperature, top-p, min-p, repetition controls and grammar/JSON constraints for tool calls.
-# Planned module (docs/doli_plan.md); interface-only until it has sources.
+# Temperature, top-k, top-p, min-p and repetition penalties.
+# Grammar / JSON constraints for tool calls: not yet (docs/doli_plan.md, M1.1).
 
 doli_add_module(sampler
+  SOURCES
+    sampler.cpp
   DEPS
     doli::common
-    doli::tensor
 )

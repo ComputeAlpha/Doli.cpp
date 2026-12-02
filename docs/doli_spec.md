@@ -321,9 +321,9 @@ KV spill design: global KV is stored in fixed-size blocks. When a device budget 
 
 ### 5.9 Correctness harness
 
-- CPU reference backend must match llama.cpp logits on a fixed prompt set within a stated tolerance, with identical arg-max.
+- CPU reference backend must match llama.cpp logits on a fixed prompt set within a stated tolerance, with identical arg-max wherever llama.cpp prefers its token by at least 1 nat. Stated tolerance (M1.1): 0.6 nats on tokens with log-prob ≥ −2, 0.8 nats on tokens with log-prob ≥ −5, about twice llama.cpp's own CPU-vs-GPU spread. Near-tie flips are reported, not failed; llama.cpp's own backends disagree at such points.
 - Every CUDA kernel has a unit test against the CPU kernel.
-- End-to-end: dual-GPU output matches CPU reference under greedy sampling for N tokens.
+- End-to-end: dual-GPU output matches the CPU reference under the same criterion.
 - Deterministic mode: fixed seed, fixed kernel selection, used by replay (section 6).
 
 ### 5.10 Findings from the llama.cpp two-card investigation

@@ -12,3 +12,8 @@ doli_add_tool(doli-info
 doli_add_tool(doli-inventory
   SOURCES doli_inventory.cpp
   DEPS doli::common doli::gguf)
+
+doli_add_tool(doli-validate
+  SOURCES doli_validate.cpp
+  DEPS doli::common doli::gguf doli::tokenizer doli::backend_cpu doli::graph_inkling2_loop)
+target_compile_definitions(doli-validate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")

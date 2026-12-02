@@ -27,3 +27,33 @@ doli_add_test(test_gguf_model
   SOURCES test_gguf_model.cpp
   DEPS doli::gguf
   LABELS cpu-model)
+
+doli_add_test(test_json
+  SOURCES test_json.cpp
+  DEPS doli::common
+  LABELS unit)
+
+doli_add_test(test_quant
+  SOURCES test_quant.cpp
+  DEPS doli::backend_cpu
+  LABELS unit)
+
+doli_add_test(test_tokenizer
+  SOURCES test_tokenizer.cpp
+  DEPS doli::tokenizer
+  LABELS unit)
+
+doli_add_test(test_tokenizer_model
+  SOURCES test_tokenizer_model.cpp
+  DEPS doli::tokenizer doli::backend_cpu
+  LABELS cpu-model)
+
+doli_add_test(test_sampler
+  SOURCES test_sampler.cpp
+  DEPS doli::sampler
+  LABELS unit)
+
+doli_add_test(test_inkling_cpu
+  SOURCES test_inkling_cpu.cpp
+  DEPS doli::graph_inkling2_loop
+  LABELS cpu-model)

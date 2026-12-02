@@ -1,7 +1,10 @@
-# inkling2_loop graph: layers, 3-pass loop schedule over layers 6-17, MoE routing, attention variants.
-# Planned module (docs/doli_plan.md); interface-only until it has sources.
+# inkling2_loop graph: weight bindings and the CPU reference forward pass
+# (3-pass loop over layers 6-17, depth mixing, MoE, relative-bias attention).
 
 doli_add_module(graph_inkling2_loop
+  SOURCES
+    cpu_session.cpp
+    model.cpp
   DEPS
     doli::common
     doli::gguf

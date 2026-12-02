@@ -4,6 +4,11 @@
 doli_add_module(backend_cpu
   SOURCES
     cpu_features.cpp
+    ops.cpp
+    quant.cpp
+    thread_pool.cpp
   DEPS
     doli::common
-    doli::tensor)
+    doli::gguf
+    doli::tensor
+    Threads::Threads)
