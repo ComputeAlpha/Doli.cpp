@@ -214,7 +214,9 @@ Titan V   : layers 18–23 → final norm → LM head → (sampling)
 ```
 
 - Two device hops per token. Measured on this machine: 22–30 µs per hop for payloads up to 36 KiB, so two hops cost under 0.1 ms per token.
-- The hop payload is larger than one hidden state. The model's attention-residual blocks read a bank of earlier block outputs, so each hand-off carries roughly 65–100 KiB per token **[verify the core→suffix size in Phase 1]**.
+- The hop payload is larger than one hidden state, because the model's attention-residual blocks read earlier block outputs. Measured (M1.3), in f32, sending only the blocks the receiving card lacks:
+  - prefix → core: 18,432 bytes per token (the hidden state and one block);
+  - core → suffix: 27,648 bytes per token (the hidden state and two blocks).
 - The two cards have no peer-to-peer path; every hand-off is staged through host memory at about 2.5 GB/s (limited by the Titan V's Gen 3 x4 link).
 - Prefill is where this matters: a 4,096-token chunk moves about 280 MiB per hand-off, roughly 110 ms. Prefill uses smaller chunks and overlaps the transfer with compute on the other card.
 
@@ -290,7 +292,7 @@ Output: a static plan assigning every tensor and every cache to a tier.
 | T0 | 3080 Ti VRAM | Loop core weights, core KV |
 | T1 | Titan V VRAM | Prefix and suffix weights, their KV, head |
 | T2 | Pinned host RAM | Embedding table (optional), overflow KV blocks, cold expert weights |
-| T3 | CPU execution | Layers or experts computed on CPU when T2 residency would cost more than CPU compute |
+| T3 | CPU execution | Layers or experts computed on CPU when T2 residency would cost more than CPU compute. Not implemented: no plan on this machine needs it (M1.3) |
 
 Rules:
 
@@ -305,6 +307,13 @@ Rules:
 | 32K | Quick chats | FP16 | None |
 | 64K (default) | Reasoning, RAG | 8-bit global, FP16 local | None |
 | 128K (on demand) | Large document sessions | 8-bit global | None if budgets hold; otherwise oldest global KV blocks to T2 |
+
+Measured in M1.3 on this machine:
+
+- **Spill:** none in any mode. Margins after a 400 MiB reserve per card: 64K 2,268 / 971 MiB; 128K 1,457 / 699 MiB (3080 Ti / Titan V).
+- **64K with FP16 global KV:** also fits (1,529 / 731 MiB) and decodes at the same speed.
+- **Quality of 8-bit global KV:** it stays further from the reference at long context. On the 32K passkey case the plausible-band deviation is 1.02 nats with 8-bit and 0.46 with FP16.
+- **Pending decision:** the 64K precision (see `docs/reports/m1.3-dual-gpu.md`).
 
 KV spill design: global KV is stored in fixed-size blocks. When a device budget is exceeded the oldest blocks move to pinned host memory and are streamed back per attention call. Spill is placed on the 3080 Ti side wherever possible because of its wider PCIe link. Expert-weight spill (T2/T3) exists as a mechanism but is not expected to trigger with this model at these budgets; it is exercised by tests with artificially reduced budgets.
 

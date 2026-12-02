@@ -100,22 +100,34 @@ struct PrepParams {
 };
 void attn_prep(const PrepParams& p, cudaStream_t s);
 
+// KV row formats. Q8_0 rows hold the n int8 values first and then n/32 FP16
+// scales (Doli's own layout: ggml's Q8_0 quantization, same size as Q8_0
+// blocks, but 16-byte aligned value loads).
 enum class KvType { F16, Q8_0 };
 std::size_t kv_row_bytes(KvType t, i64 n);
 
-// Writes K and V rows for positions p0.. into ring caches of `cap` rows.
+// A K or V cache of `cap` rows (positions modulo cap) stored in fixed blocks
+// of block_rows rows. Each block may live in device memory or in mapped
+// pinned host memory (KV spill, tier T2); kernels read either directly.
+// `k` and `v` are device arrays of ceil(cap / block_rows) block pointers.
+struct KvBlocks {
+  void* const* k = nullptr;
+  void* const* v = nullptr;
+  int block_rows = 0;
+  i64 cap = 0;
+  KvType type = KvType::F16;
+};
+
+// Writes K and V rows for positions p0.. (ring index (p0 + t) % cap).
 // With p0_dev set, p0 is read from device memory instead.
-void kv_store(const float* k, const float* v, i64 T, i64 n, void* k_cache, void* v_cache, KvType t,
-              i64 cap, i64 p0, cudaStream_t s, const i64* p0_dev = nullptr);
+void kv_store(const float* k, const float* v, i64 T, i64 n, const KvBlocks& cache, i64 p0,
+              cudaStream_t s, const i64* p0_dev = nullptr);
 
 struct AttnParams {
   const float* q = nullptr;      // [T][H*D], after attn_prep
   const float* r = nullptr;      // [T][H*n_rel]
   const float* sinks = nullptr;  // [T][H]
-  const void* k_cache = nullptr;
-  const void* v_cache = nullptr;
-  KvType kv_type = KvType::F16;
-  i64 cap = 0;  // ring length
+  KvBlocks kv;
   bool swa = false;
   i64 n_swa = 0;
   i64 extent = 0;                   // relative-bias rows; farther keys use the zero row
@@ -140,6 +152,11 @@ void sigmoid_gate(float* x, const float* gate, i64 n, cudaStream_t s);
 void add(const float* a, const float* b, float* out, i64 n, cudaStream_t s);
 // x = cap * tanh(x / cap).
 void softcap(float* x, i64 n, float cap, cudaStream_t s);
+
+// The k largest of n logits (ids, highest first, lowest id on ties) and their
+// log-probabilities under softmax over all n. k <= kMaxTopK.
+inline constexpr int kMaxTopK = 32;
+void top_k_logprobs(const float* logits, i64 n, int k, int* ids, float* logprobs, cudaStream_t s);
 
 // Router: sigmoid probabilities, top-k on prob + bias (lowest index on
 // ties), weights prob / (sum + 1e-20) * scale. sel/wsel are [T][k].

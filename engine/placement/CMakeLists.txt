@@ -1,7 +1,8 @@
-# Placement planner: device budgets, static plan, spill tiers T0-T3.
-# Planned module (docs/doli_plan.md); interface-only until it has sources.
+# Placement planner: device budgets, static plan, spill tiers T0-T3 (spec 5.5).
 
 doli_add_module(placement
+  SOURCES
+    placement.cpp
   DEPS
     doli::common
     doli::gguf

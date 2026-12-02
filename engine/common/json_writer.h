@@ -28,6 +28,8 @@ class JsonWriter {
   JsonWriter& value(unsigned v) { return value(static_cast<std::uint64_t>(v)); }
   JsonWriter& value(double v);  // NaN and infinities are written as null
   JsonWriter& null();
+  // A value that is already serialized JSON (inserted as is).
+  JsonWriter& raw(std::string_view json);
 
   template <typename T>
   JsonWriter& field(std::string_view k, const T& v) {

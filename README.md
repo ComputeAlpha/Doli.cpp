@@ -21,6 +21,8 @@ cmake --build --preset release
 ./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf   # CPU reference vs llama.cpp
 ./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --backend cuda --device 0
 ./build/release/bin/doli-calibrate ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --kv q8_0   # per-device cost table
+./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --backend dual --mode 64k
+./build/release/bin/doli-bench     ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --mode 64k --fill 0,32768,65000
 ```
 
 ## Tests
@@ -41,7 +43,8 @@ llama.cpp build 12779 serves as the correctness and speed reference. See:
 
 - `bench/oracle/` and `docs/reports/m1.0-foundation.md`;
 - `docs/reports/m1.1-cpu-reference.md`, for how the CPU reference is validated against it;
-- `docs/reports/m1.2-cuda-single-device.md`, for the CUDA engine on each card.
+- `docs/reports/m1.2-cuda-single-device.md`, for the CUDA engine on each card;
+- `docs/reports/m1.3-dual-gpu.md`, for the two-GPU engine.
 
 Per-device cost tables are in `bench/calibration/`.
 
@@ -52,11 +55,12 @@ engine/        inference engine (Phase 1)
   common/      build info, logging, JSON
   backend/     cpu (AVX-512), cuda (sm_70 + sm_86)
   kv/          KV cache layout (per-evaluation caches, local rings, FP16 / 8-bit)
-  sampler/ tensor/ mtp/ vision/ placement/ telemetry/ ipc/
+  placement/   planner: device budgets, tiers T0-T3, plan JSON
+  sampler/ tensor/ mtp/ vision/ telemetry/ ipc/
   gguf/        GGUF loader
   tokenizer/   byte-level BPE and the Inkling chat format
-  graph/       inkling2_loop: model binding, CPU reference and CUDA forward passes
-  tools/       doli-info, doli-inventory, doli-validate, doli-calibrate; later replay
+  graph/       inkling2_loop: model binding, CPU reference, CUDA forward pass, dual-GPU engine
+  tools/       doli-info, doli-inventory, doli-validate, doli-calibrate, doli-bench; later replay
   tests/
 cmake/         build helpers (doli_add_module, doli_add_tool, doli_add_test)
 bench/oracle/  llama.cpp reference server, capture and compare scripts

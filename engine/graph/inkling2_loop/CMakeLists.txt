@@ -5,8 +5,8 @@
 set(_ink_sources cpu_session.cpp model.cpp)
 set(_ink_deps doli::common doli::gguf doli::tensor doli::backend_cpu doli::kv)
 if(DOLI_ENABLE_CUDA)
-  list(APPEND _ink_sources cuda_model.cpp cuda_session.cpp)
-  list(APPEND _ink_deps doli::backend_cuda)
+  list(APPEND _ink_sources cuda_model.cpp cuda_session.cpp engine.cpp)
+  list(APPEND _ink_deps doli::backend_cuda doli::placement)
 endif()
 
 doli_add_module(graph_inkling2_loop

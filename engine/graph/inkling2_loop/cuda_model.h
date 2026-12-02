@@ -19,6 +19,7 @@
 namespace doli::inkling {
 
 struct CudaLayer {
+  bool present = false;  // uploaded to this device (see CudaModel::Options::layers)
   bool is_swa = true;
   bool experts_on_host = false;
   cuda::Weight wq, wk, wv, wo, w_gate, w_rel, w_sink, w_k_conv_proj, w_v_conv_proj;
@@ -50,11 +51,18 @@ struct CudaLoop {
 };
 
 struct CudaBindings {
-  std::vector<CudaLayer> layers;
+  std::vector<CudaLayer> layers;  // indexed by physical layer; absent ones have present == false
   std::vector<CudaLoop> loop;
-  cuda::Weight output;
+  cuda::Weight output;  // data == nullptr when the head is not on this device
   const float* output_norm = nullptr;
   const float* output_res_query = nullptr;
+};
+
+// Which parts of the model a device holds.
+struct WeightSelection {
+  std::vector<int> layers;              // physical layers; empty: all
+  bool head = true;                     // output norm, depth-mix query and LM head
+  std::vector<int> host_expert_layers;  // of those, layers whose experts stay in host RAM
 };
 
 class CudaModel : public CudaBindings {
@@ -62,6 +70,8 @@ class CudaModel : public CudaBindings {
   struct Options {
     int device = 0;
     std::vector<int> host_expert_layers;  // physical layers whose experts stay in host RAM
+    std::vector<int> layers;              // physical layers to upload; empty: all
+    bool head = true;                     // upload the output head
   };
 
   // Copies the weights. `host` (and its GGUF file) must outlive this object.
@@ -71,6 +81,8 @@ class CudaModel : public CudaBindings {
   static std::vector<std::size_t> expert_bytes(const Model& m);
   // Bytes this model would place on the device / in host memory.
   static std::size_t device_bytes_for(const Model& m, const std::vector<int>& host_expert_layers);
+  static std::size_t device_bytes_for(const Model& m, const WeightSelection& sel);
+  static std::size_t host_bytes_for(const Model& m, const WeightSelection& sel);
   // Chooses which layers' experts to keep in host memory so that the device
   // part fits in `budget` bytes. Order: suffix layers, then prefix layers,
   // then core layers (core experts are read three times per token).
@@ -78,6 +90,9 @@ class CudaModel : public CudaBindings {
   // Same, taking layers from `order` first (then the default order).
   static std::vector<int> choose_host_experts(const Model& m, std::size_t budget,
                                               const std::vector<int>& order);
+
+  bool serves(int layer) const { return layers[static_cast<std::size_t>(layer)].present; }
+  bool has_head() const { return output.data != nullptr; }
 
   const Model& host;
   int device = 0;

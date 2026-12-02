@@ -59,20 +59,32 @@ class Uploader {
   }
 };
 
-void bind_weights(const Model& m, const std::set<int>& host_layers, Uploader& u,
-                  CudaBindings& out) {
+struct Selection {
+  std::set<int> layers;  // resident on the device
+  std::set<int> host;    // experts in host memory
+  bool head = true;
+};
+
+void bind_weights(const Model& m, const Selection& sel, Uploader& u, CudaBindings& out) {
   const auto& hp = m.hp;
   const std::int64_t E = hp.n_embd, H = hp.n_head, D = hp.head_dim, Hkv = hp.n_embd_kv();
   const std::int64_t K = hp.n_conv, NE = hp.n_expert;
+  const auto& host_layers = sel.host;
 
-  out.output = u.weight(m.output);
-  out.output_norm = u.f32(m.output_norm, E);
-  out.output_res_query = u.f32(m.output_res_query, E);
+  out.output = {};
+  out.output_norm = out.output_res_query = nullptr;
+  if (sel.head) {
+    out.output = u.weight(m.output);
+    out.output_norm = u.f32(m.output_norm, E);
+    out.output_res_query = u.f32(m.output_res_query, E);
+  }
 
   out.layers.assign(m.layers.size(), {});
   for (std::size_t il = 0; il < m.layers.size(); ++il) {
+    if (!sel.layers.count(static_cast<int>(il))) continue;
     const auto& L = m.layers[il];
     auto& C = out.layers[il];
+    C.present = true;
     const bool on_host = host_layers.count(static_cast<int>(il)) > 0;
     const std::int64_t extent = L.is_swa ? hp.n_swa : hp.rel_extent;
     C.is_swa = L.is_swa;
@@ -111,6 +123,7 @@ void bind_weights(const Model& m, const std::set<int>& host_layers, Uploader& u,
 
   out.loop.assign(m.loop.size(), {});
   for (std::size_t i = 0; i < m.loop.size(); ++i) {
+    if (!sel.layers.count(hp.loop_start + static_cast<int>(i))) continue;
     const auto& lw = m.loop[i];
     auto& C = out.loop[i];
     C.msg_query = u.f32(lw.msg_query, 4 * E);
@@ -125,10 +138,21 @@ void bind_weights(const Model& m, const std::set<int>& host_layers, Uploader& u,
 std::set<int> as_set(const Model& m, const std::vector<int>& layers) {
   std::set<int> s;
   for (int l : layers) {
-    if (l < 0 || l >= m.hp.n_layer)
-      throw std::out_of_range("host expert layer " + std::to_string(l));
+    if (l < 0 || l >= m.hp.n_layer) throw std::out_of_range("layer " + std::to_string(l));
     s.insert(l);
   }
+  return s;
+}
+
+Selection make_selection(const Model& m, const WeightSelection& w) {
+  Selection s;
+  if (w.layers.empty()) {
+    for (int l = 0; l < m.hp.n_layer; ++l) s.layers.insert(l);
+  } else {
+    s.layers = as_set(m, w.layers);
+  }
+  s.host = as_set(m, w.host_expert_layers);
+  s.head = w.head;
   return s;
 }
 
@@ -146,10 +170,23 @@ std::vector<std::size_t> CudaModel::expert_bytes(const Model& m) {
 
 std::size_t CudaModel::device_bytes_for(const Model& m,
                                         const std::vector<int>& host_expert_layers) {
+  WeightSelection w;
+  w.host_expert_layers = host_expert_layers;
+  return device_bytes_for(m, w);
+}
+
+std::size_t CudaModel::device_bytes_for(const Model& m, const WeightSelection& sel) {
   Uploader u;
   CudaBindings b;
-  bind_weights(m, as_set(m, host_expert_layers), u, b);
+  bind_weights(m, make_selection(m, sel), u, b);
   return u.dev_size;
+}
+
+std::size_t CudaModel::host_bytes_for(const Model& m, const WeightSelection& sel) {
+  Uploader u;
+  CudaBindings b;
+  bind_weights(m, make_selection(m, sel), u, b);
+  return u.host_size;
 }
 
 std::vector<int> CudaModel::choose_host_experts(const Model& m, std::size_t budget) {
@@ -178,16 +215,20 @@ std::vector<int> CudaModel::choose_host_experts(const Model& m, std::size_t budg
 
 CudaModel::CudaModel(const Model& host_model, Options options)
     : host(host_model), device(options.device) {
-  const auto host_layers = as_set(host, options.host_expert_layers);
+  WeightSelection ws;
+  ws.layers = options.layers;
+  ws.head = options.head;
+  ws.host_expert_layers = options.host_expert_layers;
+  const Selection sel = make_selection(host, ws);
   Uploader u;
-  bind_weights(host, host_layers, u, *this);
+  bind_weights(host, sel, u, *this);
   dev_ = cuda::DeviceBuffer(device, u.dev_size);
   if (u.host_size) pinned_ = cuda::PinnedBuffer(u.host_size);
   u.commit = true;
   u.dev = Arena(dev_.data(), dev_.size());
   u.host = Arena(pinned_.data(), pinned_.size());
   cuda::DeviceGuard g(device);
-  bind_weights(host, host_layers, u, *this);
+  bind_weights(host, sel, u, *this);
   device_bytes = u.dev_size;
   host_bytes = u.host_size;
 }

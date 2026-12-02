@@ -120,6 +120,20 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 **Exit:** 64K runs with zero spill; dual-GPU output matches the CPU reference under the M1.1 criterion (arg-max on decisive steps, banded log-prob bounds); decode ≥ 33.5 tok/s at 64K with filled-context slowdown ≤ ~12% to 32K; 128K functional; spill verified under reduced budgets.
 
+**Status (2026-12-02):** done except the slowdown target.
+
+- **Met:**
+  - 64K and 128K with zero spill (64K margins: 2,268 and 971 MiB).
+  - Matches the CPU reference on all cases.
+  - 50.2 tok/s decode at 64K.
+  - 128K functional: passkey found in a 118K-token prompt.
+  - Spill exact under reduced budgets.
+- **Not met:** the empty-to-32K slowdown is 14.5% (2.3 ms, less than llama.cpp's in absolute terms).
+- **Measured hand-off:** 18 KB per token to the core, 27 KB back.
+- **Carried to M1.4:** tensor-core prefill and tiled prefill attention, prefill overlap of the two cards, decode fusion.
+- **Pending decisions:** 64K KV precision, stretch target, slowdown target.
+- Report: `docs/reports/m1.3-dual-gpu.md`.
+
 ### M1.4 Telemetry + MTP (spec phase 4)
 
 - Tier A (every token) and Tier B (sampled) capture per spec 6.1; GPU rings, shared-memory SPSC export, append-only trace files.
@@ -264,8 +278,8 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 |---|---|---|---|
 | P1-a | 1 (M1.0) | ~~CUDA toolkit version~~ **Resolved 2026-11-27: 12.8** (installed 12.8.61); spec sections 10 and 12 corrected | Spec inconsistency |
 | P1-b | 1 (M1.0) | ~~All [verify] items in spec section 3~~ **Resolved 2026-11-27** from the GGUF metadata; see spec 3.1 | Spec 3 |
-| P1-c | 1 (M1.3) | Hop payload size core → suffix | Spec 5.3 |
-| P1-d | 1 (M1.3) | Embedding table in host RAM by default | Spec 13.4 |
+| P1-c | 1 (M1.3) | ~~Hop payload size core → suffix~~ **Resolved 2026-12-02:** 27,648 bytes per token core → suffix (hidden state and the two core blocks), 18,432 prefix → core | Spec 5.3 |
+| P1-d | 1 (M1.3) | ~~Embedding table in host RAM by default~~ **Resolved 2026-12-02:** yes; rows are gathered on the CPU (about 2 µs per token) | Spec 13.4 |
 | P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
 | P1-f | 1 (before M1.5) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
 | P1-g | 1 (M1.2) | ~~NVFP4 decode speed on sm_70~~ **Resolved 2026-12-02:** same bandwidth fraction as sm_86 (46% vs 48% of copy). Suffix costs 3.3 ms/token at 64K against 15.9 ms for the core; the suffix stays on the Titan V | M1.0 inventory |

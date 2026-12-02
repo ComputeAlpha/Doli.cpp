@@ -472,41 +472,95 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       bool swa;
       cu::KvType kv;
       i64 p0, T;
+      int host_blocks;  // leading 64-row blocks kept in pinned host memory (KV spill)
     };
-    for (const Case c : {Case{true, cu::KvType::F16, 300, 6}, Case{false, cu::KvType::F16, 300, 6},
-                         Case{false, cu::KvType::Q8_0, 700, 1}, Case{true, cu::KvType::F16, 0, 9},
-                         Case{false, cu::KvType::F16, 5000, 1}}) {
+    for (const Case c :
+         {Case{true, cu::KvType::F16, 300, 6, 0}, Case{false, cu::KvType::F16, 300, 6, 0},
+          Case{false, cu::KvType::Q8_0, 700, 1, 0}, Case{true, cu::KvType::F16, 0, 9, 0},
+          Case{false, cu::KvType::F16, 5000, 1, 0}, Case{false, cu::KvType::Q8_0, 1000, 5, 9},
+          Case{false, cu::KvType::F16, 500, 1, 3}}) {
       const i64 n_swa = 64, extent = c.swa ? n_swa : 40;
       const i64 cap = c.swa ? n_swa + 16 : c.p0 + c.T;
+      const int block_rows = 64;
       const std::size_t rb = cu::kv_row_bytes(c.kv, n_kv);
-      cu::DeviceBuffer kc(d.index, rb * static_cast<std::size_t>(cap)),
-          vc(d.index, rb * static_cast<std::size_t>(cap));
+      const std::size_t block_bytes = rb * block_rows;
+      const int n_blocks = static_cast<int>((cap + block_rows - 1) / block_rows);
+      const int n_host = std::min(c.host_blocks, n_blocks);
+      // K and V: host blocks first, then device blocks.
+      cu::PinnedBuffer kh(block_bytes * n_host + 1), vh(block_bytes * n_host + 1);
+      cu::DeviceBuffer kd(d.index, block_bytes * (n_blocks - n_host) + 1),
+          vd(d.index, block_bytes * (n_blocks - n_host) + 1);
+      std::vector<void*> kt, vt;
+      for (int b = 0; b < n_blocks; ++b) {
+        const bool host = b < n_host;
+        const std::size_t off = block_bytes * static_cast<std::size_t>(host ? b : b - n_host);
+        kt.push_back(static_cast<char*>(host ? kh.data() : kd.data()) + off);
+        vt.push_back(static_cast<char*>(host ? vh.data() : vd.data()) + off);
+      }
+      const auto dkt = upload(d.index, kt), dvt = upload(d.index, vt);
+      cu::KvBlocks cache;
+      cache.k = dkt.as<void*>();
+      cache.v = dvt.as<void*>();
+      cache.block_rows = block_rows;
+      cache.cap = cap;
+      cache.type = c.kv;
       // Fill positions 0 .. p0+T-1 in chunks of up to 16.
+      std::vector<float> all_k;  // every stored K row, by position
       for (i64 p = 0; p < c.p0 + c.T; p += 16) {
         const i64 n = std::min<i64>(16, c.p0 + c.T - p);
         const auto k = randn(rng, static_cast<std::size_t>(n * n_kv), 0.2f);
         const auto v = randn(rng, static_cast<std::size_t>(n * n_kv));
+        all_k.insert(all_k.end(), k.begin(), k.end());
         const auto dk = upload(d.index, k), dv = upload(d.index, v);
-        cu::kv_store(dk.as<float>(), dv.as<float>(), n, n_kv, kc.data(), vc.data(), c.kv, cap, p,
-                     nullptr);
+        cu::kv_store(dk.as<float>(), dv.as<float>(), n, n_kv, cache, p, nullptr);
         if (c.kv == cu::KvType::F16 && p == 0) {  // stored values are the FP16 roundings
-          const auto raw = download<std::uint16_t>(kc, static_cast<std::size_t>(n * n_kv));
+          DOLI_CUDA_CHECK(cudaDeviceSynchronize());
+          std::vector<std::uint16_t> raw(static_cast<std::size_t>(n * n_kv));
+          DOLI_CUDA_CHECK(cudaMemcpy(raw.data(), kt[0], raw.size() * 2, cudaMemcpyDefault));
           for (std::size_t i = 0; i < raw.size(); ++i)
             ASSERT_EQ(cpu::fp16_to_fp32(raw[i]), _cvtsh_ss(to_fp16(k[i]))) << i;
         }
       }
+      DOLI_CUDA_CHECK(cudaDeviceSynchronize());
       // Dequantize the caches on the CPU for the reference.
-      auto deq = [&](const cu::DeviceBuffer& b) {
-        const auto raw = download<std::uint8_t>(b, rb * static_cast<std::size_t>(cap));
+      auto deq = [&](const std::vector<void*>& table) {
         std::vector<float> out(static_cast<std::size_t>(cap * n_kv));
+        std::vector<std::uint8_t> raw(rb);
         for (i64 row = 0; row < cap; ++row) {
-          cpu::dequantize_row(c.kv == cu::KvType::F16 ? GgmlType::F16 : GgmlType::Q8_0,
-                              raw.data() + static_cast<std::size_t>(row) * rb,
-                              out.data() + row * n_kv, n_kv);
+          const char* src =
+              static_cast<const char*>(table[static_cast<std::size_t>(row / block_rows)]) +
+              static_cast<std::size_t>(row % block_rows) * rb;
+          DOLI_CUDA_CHECK(cudaMemcpy(raw.data(), src, rb, cudaMemcpyDefault));
+          float* o = out.data() + row * n_kv;
+          if (c.kv == cu::KvType::F16) {
+            cpu::dequantize_row(GgmlType::F16, raw.data(), o, n_kv);
+          } else {  // Doli's 8-bit row: n int8 values, then n/32 FP16 scales
+            const auto* qv = reinterpret_cast<const std::int8_t*>(raw.data());
+            const auto* sc = reinterpret_cast<const std::uint16_t*>(raw.data() + n_kv);
+            for (i64 i = 0; i < n_kv; ++i)
+              o[i] = cpu::fp16_to_fp32(sc[i / 32]) * static_cast<float>(qv[i]);
+          }
         }
         return out;
       };
-      const auto kf = deq(kc), vf = deq(vc);
+      const auto kf = deq(kt), vf = deq(vt);
+      if (!c.swa && c.kv == cu::KvType::Q8_0) {
+        // Q8_0 rows: every value within half a quantization step of the input,
+        // plus the FP16 rounding of the stored scale (up to 127 * 2^-11 steps).
+        for (i64 row = 0; row < cap; ++row) {
+          for (i64 b0 = 0; b0 < n_kv; b0 += 32) {
+            float amax = 0;
+            for (i64 i = b0; i < b0 + 32; ++i)
+              amax = std::max(amax, std::fabs(all_k[static_cast<std::size_t>(row * n_kv + i)]));
+            const float step = amax / 127.0f;
+            for (i64 i = b0; i < b0 + 32; ++i) {
+              const auto at = static_cast<std::size_t>(row * n_kv + i);
+              ASSERT_LE(std::fabs(kf[at] - all_k[at]), (0.5f + 127.0f / 2048.0f) * step + 1e-6f)
+                  << "row " << row << " value " << i;
+            }
+          }
+        }
+      }
 
       const auto q = randn(rng, static_cast<std::size_t>(c.T * H * D), 0.3f);
       const auto r = randn(rng, static_cast<std::size_t>(c.T * H * n_rel));
@@ -521,10 +575,7 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       ap.q = dq.as<float>();
       ap.r = dr.as<float>();
       ap.sinks = ds.as<float>();
-      ap.k_cache = kc.data();
-      ap.v_cache = vc.data();
-      ap.kv_type = c.kv;
-      ap.cap = cap;
+      ap.kv = cache;
       ap.swa = c.swa;
       ap.n_swa = n_swa;
       ap.extent = extent;
@@ -542,7 +593,8 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       const auto ref = ref_attention(q, r, sinks, kf, vf, rel, c.T, c.p0, H, Hkv, D, n_rel, cap,
                                      c.swa, n_swa, extent);
       expect_close(download<float>(out, ref.size()), ref, 2e-5,
-                   d.name + (c.swa ? " swa" : " global") + " p0 " + std::to_string(c.p0));
+                   d.name + (c.swa ? " swa" : " global") + " p0 " + std::to_string(c.p0) +
+                       " host blocks " + std::to_string(n_host));
     }
   }
 }
@@ -606,6 +658,39 @@ TEST(CudaKernels, AttnPrepMatchesCpu) {
       expect_close(download<float>(dk, k.size()), k, 2e-6, d.name + " prep k");
       expect_close(download<float>(dv, v.size()), v, 2e-6, d.name + " prep v");
       expect_close(download<float>(dr, r.size()), r, 2e-6, d.name + " prep r");
+    }
+  }
+}
+
+TEST(CudaKernels, TopKLogprobsMatchCpu) {
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    std::mt19937 rng(8);
+    const i64 n = 200058;
+    auto x = randn(rng, static_cast<std::size_t>(n), 3.0f);
+    x[777] = x[778] = 25.0f;  // a tie: the lower id comes first
+    const auto dx = upload(d.index, x);
+    const int k = 8;
+    cu::DeviceBuffer ids(d.index, k * 4), lp(d.index, k * 4);
+    cu::top_k_logprobs(dx.as<float>(), n, k, ids.as<int>(), lp.as<float>(), nullptr);
+    const auto gi = download<int>(ids, k);
+    const auto gl = download<float>(lp, k);
+    std::vector<int> order(static_cast<std::size_t>(n));
+    std::iota(order.begin(), order.end(), 0);
+    std::partial_sort(order.begin(), order.begin() + k, order.end(), [&](int a, int b) {
+      return x[static_cast<std::size_t>(a)] > x[static_cast<std::size_t>(b)] ||
+             (x[static_cast<std::size_t>(a)] == x[static_cast<std::size_t>(b)] && a < b);
+    });
+    double mx = -1e30, sum = 0;
+    for (float v : x) mx = std::max(mx, static_cast<double>(v));
+    for (float v : x) sum += std::exp(v - mx);
+    const double lse = mx + std::log(sum);
+    for (int i = 0; i < k; ++i) {
+      EXPECT_EQ(gi[static_cast<std::size_t>(i)], order[static_cast<std::size_t>(i)])
+          << d.name << " #" << i;
+      EXPECT_NEAR(gl[static_cast<std::size_t>(i)],
+                  x[static_cast<std::size_t>(order[static_cast<std::size_t>(i)])] - lse, 1e-4)
+          << d.name;
     }
   }
 }

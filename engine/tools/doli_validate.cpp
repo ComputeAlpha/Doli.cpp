@@ -20,8 +20,11 @@
 // Usage:
 //   doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]
 //                 [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X] [--json FILE]
-//                 [--backend cpu|cuda] [--device N] [--kv f16|q8_0] [--ubatch N]
+//                 [--backend cpu|cuda|dual] [--device N] [--kv f16|q8_0] [--ubatch N]
+//                 [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]
 //
+// The dual backend runs the two-GPU engine (placement plan, pipeline, context
+// mode; budgets cap the memory the planner may use, to exercise spill).
 // The CUDA backend runs the whole model on one device; expert tensors that do
 // not fit stay in mapped host memory (plan M1.2, reduced configuration).
 
@@ -37,6 +40,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -54,6 +58,7 @@
 #include "backend/cuda/device.h"
 #include "graph/inkling2_loop/cuda_model.h"
 #include "graph/inkling2_loop/cuda_session.h"
+#include "graph/inkling2_loop/engine.h"
 #endif
 #include "tokenizer/chat_template.h"
 #include "tokenizer/tokenizer.h"
@@ -78,7 +83,10 @@ struct Args {
   std::string backend = "cpu";
   int device = 0;
   std::string kv = "f16";
-  int ubatch = 0;  // 0: backend default
+  bool kv_set = false;  // dual backend: override the mode's KV precision
+  int ubatch = 0;       // 0: backend default
+  std::string mode = "64k";
+  long core_budget_mib = 0, edge_budget_mib = 0;
 };
 
 [[noreturn]] void usage() {
@@ -86,7 +94,9 @@ struct Args {
       << "usage: doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]\n"
          "                     [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X]\n"
          "                     [--min-margin X] [--json FILE]\n"
-         "                     [--backend cpu|cuda] [--device N] [--kv f16|q8_0] [--ubatch N]\n"
+         "                     [--backend cpu|cuda|dual] [--device N] [--kv f16|q8_0] [--ubatch "
+         "N]\n"
+         "                     [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]\n"
          "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
          "as llama.cpp)\n";
   std::exit(2);
@@ -118,12 +128,19 @@ Args parse_args(int argc, char** argv) {
       a.tol_plausible = std::stod(next());
     } else if (s == "--json") {
       a.json_out = next();
+    } else if (s == "--mode") {
+      a.mode = next();
+    } else if (s == "--core-budget-mib") {
+      a.core_budget_mib = std::stol(next());
+    } else if (s == "--edge-budget-mib") {
+      a.edge_budget_mib = std::stol(next());
     } else if (s == "--backend") {
       a.backend = next();
     } else if (s == "--device") {
       a.device = std::stoi(next());
     } else if (s == "--kv") {
       a.kv = next();
+      a.kv_set = true;
     } else if (s == "--ubatch") {
       a.ubatch = std::stoi(next());
     } else if (s == "--dump-layers") {
@@ -137,7 +154,7 @@ Args parse_args(int argc, char** argv) {
     }
   }
   if (a.model.empty()) usage();
-  if (a.backend != "cpu" && a.backend != "cuda") usage();
+  if (a.backend != "cpu" && a.backend != "cuda" && a.backend != "dual") usage();
   if (a.kv != "f16" && a.kv != "q8_0") usage();
   if (a.oracle.empty()) {
     a.oracle = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle" / "llamacpp-b12779";
@@ -152,6 +169,20 @@ std::string read_file(const fs::path& p) {
   ss << in.rdbuf();
   return ss.str();
 }
+
+// A session owned elsewhere (the dual engine's), reset for each case.
+class Borrowed final : public doli::inkling::Session {
+ public:
+  explicit Borrowed(doli::inkling::Session& s) : s_(s) { s_.reset(); }
+  std::vector<float> decode(std::span<const std::int32_t> t, bool all) override {
+    return s_.decode(t, all);
+  }
+  void reset() override { s_.reset(); }
+  std::int64_t n_past() const noexcept override { return s_.n_past(); }
+
+ private:
+  doli::inkling::Session& s_;
+};
 
 std::vector<std::int32_t> ids(const json::Value& arr) {
   std::vector<std::int32_t> out;
@@ -259,8 +290,30 @@ int main(int argc, char** argv) {
 #ifdef DOLI_WITH_CUDA
   std::unique_ptr<doli::inkling::CudaModel> cuda_model;
   doli::inkling::CudaSession::Options cuda_opt;
+  std::unique_ptr<doli::inkling::Engine> engine;
 #endif
-  if (args.backend == "cpu") {
+  if (args.backend == "dual") {
+#ifdef DOLI_WITH_CUDA
+    doli::inkling::Engine::Options eo;
+    eo.mode = args.mode;
+    if (args.kv_set)
+      eo.global_kv = args.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
+    if (args.ubatch > 0) eo.ubatch = args.ubatch;
+    eo.core_budget = static_cast<std::size_t>(args.core_budget_mib) << 20;
+    eo.edge_budget = static_cast<std::size_t>(args.edge_budget_mib) << 20;
+    engine = std::make_unique<doli::inkling::Engine>(model, eo);
+    std::cerr << "plan: " << engine->plan().to_json() << "\n";
+    std::cerr << "loaded in " << engine->last_load_seconds() << " s\n";
+    make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
+      if (max_ctx > engine->mode().max_ctx)
+        throw std::length_error("case exceeds the context mode");
+      return std::make_unique<Borrowed>(engine->session());
+    };
+#else
+    std::cerr << "this build has no CUDA backend\n";
+    return 2;
+#endif
+  } else if (args.backend == "cpu") {
     make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
       doli::inkling::CpuSession::Options so;
       so.max_ctx = max_ctx;
@@ -427,6 +480,12 @@ int main(int argc, char** argv) {
     w.field("tool", "doli-validate");
     w.field("build", doli::build_info().git_revision);
     w.field("backend", args.backend);
+    if (args.backend == "dual") {
+#ifdef DOLI_WITH_CUDA
+      w.field("mode", args.mode);
+      w.key("plan").raw(engine->plan().to_json());
+#endif
+    }
     if (args.backend == "cuda") {
       w.field("device", args.device);
       w.field("kv", args.kv);

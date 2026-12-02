@@ -27,4 +27,9 @@ if(DOLI_ENABLE_CUDA)
     SOURCES doli_calibrate.cpp
     DEPS doli::common doli::gguf doli::backend_cuda doli::graph_inkling2_loop)
   target_compile_definitions(doli-calibrate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+  doli_add_tool(doli-bench
+    SOURCES doli_bench.cpp
+    DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop)
+  target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 endif()

@@ -16,6 +16,7 @@
 #include "graph/inkling2_loop/cpu_session.h"
 #include "graph/inkling2_loop/cuda_model.h"
 #include "graph/inkling2_loop/cuda_session.h"
+#include "graph/inkling2_loop/engine.h"
 #include "graph/inkling2_loop/model.h"
 #include "model_paths.h"
 
@@ -152,4 +153,190 @@ TEST_F(InklingCuda, ChunkingAgreesAndMatchesCpuReference) {
   EXPECT_LT(max_chunk, 0.05) << "largest logit difference between chunked and per-token runs";
   // Per-position logits from the batched run match each position's own run.
   EXPECT_EQ(argmax(std::vector<float>(a_last, a_last + V)), argmax(ref));
+}
+
+// Dual-GPU pipeline (spec 5.3): Titan V runs prefix, suffix and head; the
+// 3080 Ti runs the three core passes.
+class InklingDual : public InklingCuda {
+ protected:
+  void SetUp() override {
+    InklingCuda::SetUp();
+    if (IsSkipped()) return;
+    for (const auto& d : *devices_) {
+      if (d.sm() == 86) core_dev_ = d.index;
+      if (d.sm() == 70) edge_dev_ = d.index;
+    }
+    if (core_dev_ < 0 || edge_dev_ < 0) GTEST_SKIP() << "needs an sm_86 and an sm_70 device";
+    if (!edge_) {
+      const auto& hp = model_->hp;
+      ink::CudaModel::Options eo, co;
+      eo.device = edge_dev_;
+      co.device = core_dev_;
+      for (int l = 0; l < hp.n_layer; ++l) {
+        (l >= hp.loop_start && l < hp.loop_end ? co : eo).layers.push_back(l);
+      }
+      co.head = false;
+      edge_ = new ink::CudaModel(*model_, eo);
+      core_ = new ink::CudaModel(*model_, co);
+    }
+  }
+  static void TearDownTestSuite() {
+    delete edge_;
+    delete core_;
+    edge_ = core_ = nullptr;
+  }
+  int core_dev_ = -1, edge_dev_ = -1;
+  static inline ink::CudaModel* edge_ = nullptr;
+  static inline ink::CudaModel* core_ = nullptr;
+};
+
+TEST_F(InklingDual, MatchesOracleWithGraphReplay) {
+  constexpr int kSteps = 6;
+  const auto p = prompt();
+  const auto& steps = oracle_->at("steps").as_array();
+  ink::CudaSession::Options so;
+  so.max_ctx = static_cast<std::int64_t>(p.size()) + kSteps;
+  so.ubatch = 16;  // several chunks, each crossing both hand-offs
+  ink::CudaSession session(*edge_, *core_, so);
+  auto logits = session.decode(p);
+  const auto first = logits;
+  for (int s = 0; s < kSteps; ++s) {
+    const auto& st = steps[static_cast<std::size_t>(s)];
+    const int oracle = static_cast<int>(st.at("id").as_int());
+    EXPECT_EQ(argmax(logits), oracle) << "step " << s;
+    const double ref = st.at("top").at(0).at(1).as_double();
+    EXPECT_NEAR(log_softmax_at(logits.data(), logits.size(), oracle), ref, ref > -1e-3 ? 1e-3 : 0.6)
+        << "step " << s;
+    const std::int32_t next = oracle;
+    if (s + 1 < kSteps) logits = session.decode(std::span<const std::int32_t>(&next, 1));
+  }
+  // Hand-offs: x plus the ip-0 block to the core; x plus the two core blocks back.
+  const std::size_t row = static_cast<std::size_t>(model_->hp.n_embd) * 4;
+  EXPECT_EQ(session.hop_bytes_per_token(0), 2 * row);
+  EXPECT_EQ(session.hop_bytes_per_token(1), 3 * row);
+  session.reset();
+  EXPECT_EQ(session.decode(p), first);
+}
+
+// KV blocks in pinned host memory change where bytes live, not the result.
+TEST_F(InklingDual, KvSpillIsExact) {
+  const auto p = prompt();
+  ink::CudaSession::Options so;
+  so.max_ctx = static_cast<std::int64_t>(p.size()) + 4;
+  so.kv_block_rows = 8;
+  std::vector<float> ref, spilled;
+  {
+    ink::CudaSession s(*edge_, *core_, so);
+    ref = s.decode(p);
+    const std::int32_t t = 1000;
+    const auto r2 = s.decode(std::span<const std::int32_t>(&t, 1));
+    ref.insert(ref.end(), r2.begin(), r2.end());
+  }
+  so.kv_host_blocks.assign(static_cast<std::size_t>(model_->hp.n_slots()), 2);
+  {
+    ink::CudaSession s(*edge_, *core_, so);
+    EXPECT_GT(s.kv_host_bytes(), 0u);
+    spilled = s.decode(p);
+    const std::int32_t t = 1000;
+    const auto r2 = s.decode(std::span<const std::int32_t>(&t, 1));
+    spilled.insert(spilled.end(), r2.begin(), r2.end());
+  }
+  EXPECT_EQ(spilled, ref);
+}
+
+// The engine: placement plan, context modes, spill under reduced budgets.
+class InklingEngine : public InklingCuda {
+ protected:
+  void SetUp() override {
+    InklingCuda::SetUp();
+    if (IsSkipped()) return;
+    int sm70 = 0, sm86 = 0;
+    for (const auto& d : *devices_) {
+      sm70 += d.sm() == 70;
+      sm86 += d.sm() == 86;
+    }
+    if (!sm70 || !sm86) GTEST_SKIP() << "needs an sm_86 and an sm_70 device";
+  }
+  static std::vector<float> run(ink::Engine& e, const std::vector<std::int32_t>& p) {
+    auto& s = e.session();
+    s.reset();
+    auto out = s.decode(p);
+    const std::int32_t t = 1000;
+    const auto step = s.decode(std::span<const std::int32_t>(&t, 1));
+    out.insert(out.end(), step.begin(), step.end());
+    return out;
+  }
+};
+
+TEST_F(InklingEngine, ModeSwitchReplansAndKeepsWorking) {
+  const auto p = prompt();
+  const int oracle = static_cast<int>(oracle_->at("steps").at(0).at("id").as_int());
+  ink::Engine::Options o;
+  o.mode = "32k";
+  ink::Engine e(*model_, o);
+  EXPECT_TRUE(e.plan().feasible);
+  EXPECT_EQ(e.mode().global_kv, doli::kv::Storage::F16);
+  EXPECT_EQ(argmax(e.session().decode(p)), oracle);
+  e.set_mode("64k");
+  EXPECT_EQ(e.mode().max_ctx, 65536);
+  EXPECT_EQ(e.mode().global_kv, doli::kv::Storage::Q8_0);
+  EXPECT_EQ(e.last_load_seconds(), 0.0) << "weights should stay where they are";
+  EXPECT_EQ(argmax(e.session().decode(p)), oracle);
+  EXPECT_NE(e.plan().to_json().find("\"64k\""), std::string::npos);
+}
+
+// Reduced budgets push global KV, then experts, to pinned host memory (T2).
+// Placement changes where bytes live, never the result.
+TEST_F(InklingEngine, SpillUnderReducedBudgetsIsExact) {
+  const auto p = prompt();
+  ink::Engine::Options o;
+  o.mode = "32k";
+  std::vector<float> ref;
+  std::size_t core_need = 0;
+  {
+    ink::Engine e(*model_, o);
+    ASSERT_FALSE(e.plan().spills());
+    ref = run(e, p);
+    core_need = e.plan().core_use.total() + e.plan().core.reserved_bytes;
+  }
+  o.core_budget = core_need - (std::size_t{300} << 20);
+  {
+    ink::Engine e(*model_, o);
+    ASSERT_TRUE(e.plan().feasible) << e.plan().reason;
+    EXPECT_GT(e.plan().host_kv_bytes, 0u);
+    EXPECT_TRUE(e.plan().host_experts_core.empty());
+    EXPECT_GT(e.session().kv_host_bytes(), 0u);
+    EXPECT_EQ(run(e, p), ref) << "KV spill";
+  }
+  o.core_budget = core_need - (std::size_t{2500} << 20);
+  {
+    ink::Engine e(*model_, o);
+    ASSERT_TRUE(e.plan().feasible) << e.plan().reason;
+    EXPECT_FALSE(e.plan().host_experts_core.empty());
+    EXPECT_EQ(run(e, p), ref) << "expert spill";
+  }
+}
+
+// Generation steps keep sampling on the head device: the top-k they return
+// equals the top of the full logits row.
+TEST_F(InklingDual, StepTopKMatchesFullLogits) {
+  const auto p = prompt();
+  ink::CudaSession::Options so;
+  so.max_ctx = static_cast<std::int64_t>(p.size()) + 8;
+  ink::CudaSession full(*edge_, *core_, so);
+  ink::CudaSession top(*edge_, *core_, so);
+  full.decode(p);
+  top.decode(p);
+  const std::size_t V = static_cast<std::size_t>(model_->hp.n_vocab);
+  std::int32_t tok = 1000;
+  for (int s = 0; s < 4; ++s) {
+    const auto logits = full.decode(std::span<const std::int32_t>(&tok, 1));
+    const auto t = top.step(tok, 5);
+    ASSERT_EQ(t.ids.size(), 5u);
+    EXPECT_EQ(t.ids[0], argmax(logits)) << "step " << s;
+    for (std::size_t i = 0; i < 5; ++i) {
+      EXPECT_NEAR(t.logprobs[i], log_softmax_at(logits.data(), V, t.ids[i]), 1e-4);
+    }
+    tok = t.ids[0];
+  }
 }

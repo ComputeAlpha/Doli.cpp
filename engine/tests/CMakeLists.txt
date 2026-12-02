@@ -41,6 +41,11 @@ doli_add_test(test_kv
   DEPS doli::kv
   LABELS unit)
 
+doli_add_test(test_placement
+  SOURCES test_placement.cpp
+  DEPS doli::placement
+  LABELS unit)
+
 doli_add_test(test_json
   SOURCES test_json.cpp
   DEPS doli::common

@@ -117,6 +117,12 @@ JsonWriter& JsonWriter::value(std::string_view v) {
   return *this;
 }
 
+JsonWriter& JsonWriter::raw(std::string_view json) {
+  before_value();
+  out_ += json;
+  return *this;
+}
+
 JsonWriter& JsonWriter::value(bool v) {
   before_value();
   out_ += v ? "true" : "false";

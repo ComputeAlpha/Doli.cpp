@@ -1,6 +1,7 @@
 // Element-wise, normalisation, attention and MoE-routing kernels.
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <stdexcept>
 
@@ -76,6 +77,75 @@ __global__ void sigmoid_gate_kernel(float* x, const float* g, i64 n) {
 __global__ void add_kernel(const float* a, const float* b, float* out, i64 n) {
   const i64 i = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (i < n) out[i] = a[i] + b[i];
+}
+
+// One block: max, log-sum-exp, then k rounds of arg-max excluding earlier picks.
+__global__ void top_k_kernel(const float* x, int n, int k, int* ids, float* logprobs) {
+  const int tid = static_cast<int>(threadIdx.x);
+  const int nt = static_cast<int>(blockDim.x);
+  __shared__ float red_v[32];
+  __shared__ int red_i[32];
+  __shared__ int picked[kMaxTopK];
+  __shared__ float mx_s, lse_s;
+  const int lane = tid % kWarp, warp = tid / kWarp, n_warps = nt / kWarp;
+
+  float mx = -INFINITY;
+  for (int i = tid; i < n; i += nt) mx = fmaxf(mx, x[i]);
+  mx = warp_max(mx);
+  if (lane == 0) red_v[warp] = mx;
+  __syncthreads();
+  if (tid == 0) {
+    float m = red_v[0];
+    for (int w = 1; w < n_warps; ++w) m = fmaxf(m, red_v[w]);
+    mx_s = m;
+  }
+  __syncthreads();
+  float sum = 0.0f;
+  for (int i = tid; i < n; i += nt) sum += expf(x[i] - mx_s);
+  sum = block_sum(sum);
+  if (tid == 0) lse_s = mx_s + logf(sum);
+
+  for (int r = 0; r < k; ++r) {
+    float bv = -INFINITY;
+    int bi = INT_MAX;
+    for (int i = tid; i < n; i += nt) {
+      bool taken = false;
+      for (int q = 0; q < r; ++q) taken |= picked[q] == i;
+      if (!taken && (x[i] > bv || (x[i] == bv && i < bi))) {
+        bv = x[i];
+        bi = i;
+      }
+    }
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+      const float ov = __shfl_xor_sync(0xffffffffu, bv, o);
+      const int oi = __shfl_xor_sync(0xffffffffu, bi, o);
+      if (ov > bv || (ov == bv && oi < bi)) {
+        bv = ov;
+        bi = oi;
+      }
+    }
+    __syncthreads();
+    if (lane == 0) {
+      red_v[warp] = bv;
+      red_i[warp] = bi;
+    }
+    __syncthreads();
+    if (tid == 0) {
+      bv = red_v[0];
+      bi = red_i[0];
+      for (int w = 1; w < n_warps; ++w) {
+        if (red_v[w] > bv || (red_v[w] == bv && red_i[w] < bi)) {
+          bv = red_v[w];
+          bi = red_i[w];
+        }
+      }
+      picked[r] = bi;
+      ids[r] = bi;
+      logprobs[r] = x[bi] - lse_s;
+    }
+    __syncthreads();
+  }
 }
 
 __global__ void softcap_kernel(float* x, i64 n, float cap) {
@@ -219,20 +289,29 @@ __global__ void attn_prep_kernel(PrepParams p) {
 // KV storage
 // ---------------------------------------------------------------------------
 
-__global__ void kv_store_f16_kernel(const float* k, const float* v, int T, int n, __half* kc,
-                                    __half* vc, i64 cap, i64 p0, const i64* p0_dev) {
+__device__ __forceinline__ char* kv_row(void* const* blocks, i64 row, int block_rows,
+                                        std::size_t row_bytes) {
+  return static_cast<char*>(blocks[row / block_rows]) +
+         static_cast<std::size_t>(row % block_rows) * row_bytes;
+}
+
+__global__ void kv_store_f16_kernel(const float* k, const float* v, int T, int n, KvBlocks c,
+                                    i64 p0, const i64* p0_dev) {
   if (p0_dev) p0 = *p0_dev;
   const i64 idx = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (idx >= static_cast<i64>(T) * n) return;
   const i64 t = idx / n, i = idx % n;
-  const i64 row = (p0 + t) % cap;
-  kc[row * n + i] = __float2half_rn(k[idx]);
-  vc[row * n + i] = __float2half_rn(v[idx]);
+  const i64 row = (p0 + t) % c.cap;
+  const std::size_t rb = static_cast<std::size_t>(n) * 2;
+  reinterpret_cast<__half*>(kv_row(c.k, row, c.block_rows, rb))[i] = __float2half_rn(k[idx]);
+  reinterpret_cast<__half*>(kv_row(c.v, row, c.block_rows, rb))[i] = __float2half_rn(v[idx]);
 }
 
-// One warp per 32-value block (ggml quantize_row_q8_0_ref).
-__global__ void kv_store_q8_kernel(const float* k, const float* v, int T, int n, char* kc, char* vc,
-                                   i64 cap, i64 p0, const i64* p0_dev) {
+// One warp per 32-value block, quantized as ggml's quantize_row_q8_0_ref, but
+// stored in Doli's 8-bit KV row layout: the n int8 values first, then the
+// n/32 FP16 scales (same size as Q8_0 blocks; 16-byte aligned value loads).
+__global__ void kv_store_q8_kernel(const float* k, const float* v, int T, int n, KvBlocks c, i64 p0,
+                                   const i64* p0_dev) {
   if (p0_dev) p0 = *p0_dev;
   const int lane = static_cast<int>(threadIdx.x) % kWarp;
   const i64 gw = (static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x) / kWarp;
@@ -245,10 +324,10 @@ __global__ void kv_store_q8_kernel(const float* k, const float* v, int T, int n,
   const float amax = warp_max(fabsf(x));
   const float dq = amax / 127.0f;
   const float id = dq != 0.0f ? 1.0f / dq : 0.0f;
-  const i64 row = (p0 + t) % cap;
-  auto* blk = reinterpret_cast<q::BlockQ8_0*>((is_v ? vc : kc) + row * nb * 34) + b;
-  blk->qs[lane] = static_cast<std::int8_t>(roundf(x * id));
-  if (lane == 0) blk->d = __half_as_ushort(__float2half_rn(dq));
+  const i64 row = (p0 + t) % c.cap;
+  char* rp = kv_row(is_v ? c.v : c.k, row, c.block_rows, static_cast<std::size_t>(nb) * 34);
+  reinterpret_cast<std::int8_t*>(rp)[b * 32 + lane] = static_cast<std::int8_t>(roundf(x * id));
+  if (lane == 0) reinterpret_cast<__half*>(rp + n)[b] = __float2half_rn(dq);
 }
 
 // ---------------------------------------------------------------------------
@@ -257,71 +336,101 @@ __global__ void kv_store_q8_kernel(const float* k, const float* v, int T, int n,
 
 constexpr int kAttnD = 128;
 constexpr int kAttnWarps = 4;
-constexpr int kKeysPerSplit = 256;
+constexpr int kKeysPerSplit = 128;  // one 32-key batch per warp
 constexpr int kMaxExtent = 1024;
 constexpr int kMaxRel = 32;
 constexpr i64 kMaxAttnBlocks = 65536;
 
+// Four values of a cached row (row length n values) starting at col.
 template <KvType KT>
-__device__ __forceinline__ float4 load_kv4(const void* cache, i64 row, int n, int col);
+__device__ __forceinline__ float4 load_kv4(const char* row, int col, int n);
 
 template <>
-__device__ __forceinline__ float4 load_kv4<KvType::F16>(const void* cache, i64 row, int n,
-                                                        int col) {
-  const __half2* p =
-      reinterpret_cast<const __half2*>(static_cast<const __half*>(cache) + row * n + col);
+__device__ __forceinline__ float4 load_kv4<KvType::F16>(const char* row, int col, int) {
+  const __half2* p = reinterpret_cast<const __half2*>(reinterpret_cast<const __half*>(row) + col);
   const float2 a = __half22float2(p[0]), b = __half22float2(p[1]);
   return make_float4(a.x, a.y, b.x, b.y);
 }
 
+// 8-bit rows: n int8 values, then n/32 FP16 scales.
 template <>
-__device__ __forceinline__ float4 load_kv4<KvType::Q8_0>(const void* cache, i64 row, int n,
-                                                         int col) {
-  const auto* blk =
-      reinterpret_cast<const q::BlockQ8_0*>(static_cast<const char*>(cache) + row * (n / 32) * 34) +
-      col / 32;
-  const float d = q::h2f(blk->d);
-  const std::uint16_t* qs = reinterpret_cast<const std::uint16_t*>(blk->qs + (col & 31));
-  const std::uint16_t a = qs[0], b = qs[1];
-  return make_float4(d * static_cast<float>(static_cast<std::int8_t>(a & 0xFF)),
-                     d * static_cast<float>(static_cast<std::int8_t>(a >> 8)),
-                     d * static_cast<float>(static_cast<std::int8_t>(b & 0xFF)),
-                     d * static_cast<float>(static_cast<std::int8_t>(b >> 8)));
+__device__ __forceinline__ float4 load_kv4<KvType::Q8_0>(const char* row, int col, int n) {
+  const float d = __half2float(reinterpret_cast<const __half*>(row + n)[col / 32]);
+  const char4 q = *reinterpret_cast<const char4*>(row + col);
+  return make_float4(d * q.x, d * q.y, d * q.z, d * q.w);
 }
 
+// 16 consecutive values of one cached row, starting at `col` (a multiple of 16).
 template <KvType KT>
+__device__ __forceinline__ void load_kv16(const char* row, int col, int n, float (&v)[16]);
+
+template <>
+__device__ __forceinline__ void load_kv16<KvType::F16>(const char* row, int col, int,
+                                                       float (&v)[16]) {
+  const uint4* p = reinterpret_cast<const uint4*>(reinterpret_cast<const __half*>(row) + col);
+#pragma unroll
+  for (int i = 0; i < 2; ++i) {
+    const uint4 u = p[i];
+    const std::uint32_t w[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+    for (int k = 0; k < 4; ++k) {
+      const float2 f = __half22float2(*reinterpret_cast<const __half2*>(&w[k]));
+      v[i * 8 + 2 * k] = f.x;
+      v[i * 8 + 2 * k + 1] = f.y;
+    }
+  }
+}
+
+template <>
+__device__ __forceinline__ void load_kv16<KvType::Q8_0>(const char* row, int col, int n,
+                                                        float (&v)[16]) {
+  const float d = __half2float(reinterpret_cast<const __half*>(row + n)[col / 32]);
+  const uint4 u = *reinterpret_cast<const uint4*>(row + col);
+  const std::uint32_t w[4] = {u.x, u.y, u.z, u.w};
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+#pragma unroll
+    for (int b = 0; b < 4; ++b)
+      v[i * 4 + b] = d * static_cast<float>(static_cast<std::int8_t>((w[i] >> (8 * b)) & 0xFF));
+  }
+}
+
+// Attention for the G query heads sharing one KV head, over one split of the
+// keys. Block: 4 warps. Within a warp, 8 lanes work on one key (16
+// dimensions each) and 4 keys are in flight; a warp takes 32 keys per batch
+// (8 passes), folds them into its running softmax per head and accumulates
+// their V rows, each lane owning 4 output dimensions per head. Every K and V
+// row is read once for all G heads.
+template <KvType KT, int G>
 __global__ void __launch_bounds__(kAttnWarps* kWarp)
     attention_kernel(AttnParams p, int n_split, int split_len) {
-  const int h = static_cast<int>(blockIdx.x);
+  const int kvh = static_cast<int>(blockIdx.x);
   const int t = static_cast<int>(blockIdx.y);
   const int sp = static_cast<int>(blockIdx.z);
   const int tid = static_cast<int>(threadIdx.x);
   const int lane = tid % kWarp, warp = tid / kWarp;
-  const int kvh = h / (p.H / p.Hkv);
+  const int sub = lane % 8, kg = lane / 8;  // 16-dim slice, key within a pass
   const int n_kv = p.Hkv * p.D;
+  const int h0 = kvh * G;
 
   const i64 pos = (p.p0_dev ? *p.p0_dev : p.p0) + t;
   const i64 j0 = p.swa ? max(static_cast<i64>(0), pos - p.n_swa + 1) : 0;
   const i64 ja = j0 + static_cast<i64>(sp) * split_len;
   const i64 jb = min(ja + split_len, pos + 1);
+  const i64 pacc_base = static_cast<i64>(p.T) * p.H * n_split * 2;
 
-  const i64 slot = (static_cast<i64>(t) * p.H + h) * n_split + sp;
-  float* ml = p.partial + slot * 2;
-  float* pacc = p.partial + static_cast<i64>(p.T) * p.H * n_split * 2 + slot * kAttnD;
+  if (ja >= jb) return;  // past the current position: the combine step skips it
 
-  if (ja >= jb) {
-    if (tid == 0) {
-      ml[0] = -INFINITY;
-      ml[1] = 0.0f;
-    }
-    pacc[tid] = 0.0f;
-    return;
+  __shared__ __align__(16) float q_s[G][kAttnD];
+  __shared__ float r_s[G][kMaxRel];
+  __shared__ float sink_s[G];
+  __shared__ float bias_s[G][kMaxExtent];
+#pragma unroll
+  for (int g = 0; g < G; ++g) {
+    q_s[g][tid] = p.q[(static_cast<i64>(t) * p.H + h0 + g) * p.D + tid];
+    if (tid < p.n_rel) r_s[g][tid] = p.r[(static_cast<i64>(t) * p.H + h0 + g) * p.n_rel + tid];
+    if (tid == 0) sink_s[g] = p.sinks[static_cast<i64>(t) * p.H + h0 + g];
   }
-
-  __shared__ float r_s[kMaxRel];
-  __shared__ float bias_s[kMaxExtent];
-  const float sink = p.sinks[static_cast<i64>(t) * p.H + h];
-  if (tid < p.n_rel) r_s[tid] = p.r[(static_cast<i64>(t) * p.H + h) * p.n_rel + tid];
   __syncthreads();
   // Bias for the distances of this split that are inside the table.
   const i64 dlo = pos - (jb - 1);
@@ -329,73 +438,171 @@ __global__ void __launch_bounds__(kAttnWarps* kWarp)
   const int nb = static_cast<int>(max(static_cast<i64>(0), dhi - dlo + 1));
   for (int i = tid; i < nb; i += kAttnWarps * kWarp) {
     const float* row = p.rel_bias + (dlo + i) * p.n_rel;
-    float b = 0.0f;
-    for (int c = 0; c < p.n_rel; ++c) b += row[c] * r_s[c];
-    bias_s[i] = b - sink;
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+      float b = 0.0f;
+      for (int c = 0; c < p.n_rel; ++c) b += row[c] * r_s[g][c];
+      bias_s[g][i] = b - sink_s[g];
+    }
   }
   __syncthreads();
 
   const float kq_scale = rsqrtf(static_cast<float>(p.D));
-  const float4 q4 =
-      *reinterpret_cast<const float4*>(p.q + (static_cast<i64>(t) * p.H + h) * p.D + lane * 4);
-  const int col = kvh * p.D + lane * 4;
-  float m = -INFINITY, l = 0.0f;
-  float4 acc = make_float4(0, 0, 0, 0);
-  for (i64 j = ja + warp; j < jb; j += kAttnWarps) {
-    const i64 row = j % p.cap;
-    const float4 k4 = load_kv4<KT>(p.k_cache, row, n_kv, col);
-    float s = q4.x * k4.x + q4.y * k4.y + q4.z * k4.z + q4.w * k4.w;
-    s = warp_sum(s) * kq_scale;
-    const i64 dist = pos - j;
-    s += dist < p.extent ? bias_s[dist - dlo] : -sink;
-    const float4 v4 = load_kv4<KT>(p.v_cache, row, n_kv, col);
-    const float m_new = fmaxf(m, s);
-    const float c = expf(m - m_new);
-    const float e = expf(s - m_new);
-    l = l * c + e;
-    acc.x = acc.x * c + e * v4.x;
-    acc.y = acc.y * c + e * v4.y;
-    acc.z = acc.z * c + e * v4.z;
-    acc.w = acc.w * c + e * v4.w;
-    m = m_new;
+  const int col0 = kvh * p.D;
+  const std::size_t row_bytes = KT == KvType::F16 ? static_cast<std::size_t>(n_kv) * 2
+                                                  : static_cast<std::size_t>(n_kv / 32) * 34;
+  // Positions stay far below 2^31; 32-bit index math avoids 64-bit division.
+  const int cap = static_cast<int>(p.kv.cap), br = p.kv.block_rows;
+  const int ipos = static_cast<int>(pos), ia = static_cast<int>(ja), ib = static_cast<int>(jb);
+  const int ext = static_cast<int>(p.extent), idlo = static_cast<int>(dlo);
+  auto row_of = [&](void* const* blocks, int j) {
+    const int r = j % cap;
+    const int b = r / br;
+    return static_cast<const char*>(blocks[b]) + static_cast<std::size_t>(r - b * br) * row_bytes;
+  };
+
+  // This lane's 16-dimension slice of q for each head.
+  float qv[G][16];
+#pragma unroll
+  for (int g = 0; g < G; ++g) {
+#pragma unroll
+    for (int i = 0; i < 16; ++i) qv[g][i] = q_s[g][sub * 16 + i];
   }
 
-  __shared__ float wm[kAttnWarps], wl[kAttnWarps];
-  __shared__ __align__(16) float wacc[kAttnWarps][kAttnD];
-  if (lane == 0) {
-    wm[warp] = m;
-    wl[warp] = l;
+  float m[G], l[G];
+  float4 acc[G];
+#pragma unroll
+  for (int g = 0; g < G; ++g) {
+    m[g] = -INFINITY;
+    l[g] = 0.0f;
+    acc[g] = make_float4(0, 0, 0, 0);
   }
-  *reinterpret_cast<float4*>(&wacc[warp][lane * 4]) = acc;
+  constexpr int kPasses = kWarp / 4;  // 8 passes of 4 keys
+  for (int base = ia + warp * kWarp; base < ib; base += kAttnWarps * kWarp) {
+    float sc[G][kPasses];
+    const char* vrow[kPasses];
+#pragma unroll
+    for (int ps = 0; ps < kPasses; ++ps) {
+      const int j = base + ps * 4 + kg;
+      const bool valid = j < ib;
+      float part[G];
+#pragma unroll
+      for (int g = 0; g < G; ++g) part[g] = 0.0f;
+      vrow[ps] = nullptr;
+      if (valid) {
+        float kv[16];
+        load_kv16<KT>(row_of(p.kv.k, j), col0 + sub * 16, n_kv, kv);
+#pragma unroll
+        for (int g = 0; g < G; ++g) {
+#pragma unroll
+          for (int i = 0; i < 16; ++i) part[g] = fmaf(qv[g][i], kv[i], part[g]);
+        }
+        vrow[ps] = row_of(p.kv.v, j);
+      }
+#pragma unroll
+      for (int g = 0; g < G; ++g) {
+#pragma unroll
+        for (int o = 1; o < 8; o <<= 1) part[g] += __shfl_xor_sync(0xffffffffu, part[g], o);
+        float sv = -INFINITY;
+        if (valid) {
+          const int dist = ipos - j;
+          sv = part[g] * kq_scale + (dist < ext ? bias_s[g][dist - idlo] : -sink_s[g]);
+        }
+        sc[g][ps] = sv;
+      }
+    }
+    // Online softmax per head over this batch (each key's score sits in the 8
+    // lanes of its group; count it once via the sub == 0 lane).
+    float e[G][kPasses];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+      float bm = -INFINITY;
+#pragma unroll
+      for (int ps = 0; ps < kPasses; ++ps) bm = fmaxf(bm, sc[g][ps]);
+      const float m_new = fmaxf(m[g], warp_max(bm));
+      const float c = expf(m[g] - m_new);
+      float local = 0.0f;
+#pragma unroll
+      for (int ps = 0; ps < kPasses; ++ps) {
+        e[g][ps] = sc[g][ps] == -INFINITY ? 0.0f : expf(sc[g][ps] - m_new);
+        local += e[g][ps];
+      }
+      l[g] = l[g] * c + warp_sum(sub == 0 ? local : 0.0f);
+      acc[g].x *= c;
+      acc[g].y *= c;
+      acc[g].z *= c;
+      acc[g].w *= c;
+      m[g] = m_new;
+    }
+    // V rows: key (pass ps, group k) lives in lane k*8.
+#pragma unroll
+    for (int ps = 0; ps < kPasses; ++ps) {
+#pragma unroll
+      for (int k = 0; k < 4; ++k) {
+        const auto vp = reinterpret_cast<const char*>(
+            __shfl_sync(0xffffffffu, reinterpret_cast<unsigned long long>(vrow[ps]), k * 8));
+        if (!vp) continue;  // uniform across the warp
+        const float4 v4 = load_kv4<KT>(vp, col0 + lane * 4, n_kv);
+#pragma unroll
+        for (int g = 0; g < G; ++g) {
+          const float ek = __shfl_sync(0xffffffffu, e[g][ps], k * 8);
+          acc[g].x = fmaf(ek, v4.x, acc[g].x);
+          acc[g].y = fmaf(ek, v4.y, acc[g].y);
+          acc[g].z = fmaf(ek, v4.z, acc[g].z);
+          acc[g].w = fmaf(ek, v4.w, acc[g].w);
+        }
+      }
+    }
+  }
+
+  // Combine the warps, per head.
+  __shared__ float wm[kAttnWarps][G], wl[kAttnWarps][G];
+  __shared__ __align__(16) float wacc[kAttnWarps][G][kAttnD];
+#pragma unroll
+  for (int g = 0; g < G; ++g) {
+    if (lane == 0) {
+      wm[warp][g] = m[g];
+      wl[warp][g] = l[g];
+    }
+    *reinterpret_cast<float4*>(&wacc[warp][g][lane * 4]) = acc[g];
+  }
   __syncthreads();
-  float M = -INFINITY;
-  for (int w = 0; w < kAttnWarps; ++w) M = fmaxf(M, wm[w]);
-  float L = 0.0f, A = 0.0f;
-  for (int w = 0; w < kAttnWarps; ++w) {
-    if (wm[w] == -INFINITY) continue;
-    const float f = expf(wm[w] - M);
-    L += wl[w] * f;
-    A += wacc[w][tid] * f;
+#pragma unroll
+  for (int g = 0; g < G; ++g) {
+    float M = -INFINITY;
+    for (int w = 0; w < kAttnWarps; ++w) M = fmaxf(M, wm[w][g]);
+    float L = 0.0f, A = 0.0f;
+    for (int w = 0; w < kAttnWarps; ++w) {
+      if (wm[w][g] == -INFINITY) continue;
+      const float f = expf(wm[w][g] - M);
+      L += wl[w][g] * f;
+      A += wacc[w][g][tid] * f;
+    }
+    const i64 slot = (static_cast<i64>(t) * p.H + h0 + g) * n_split + sp;
+    if (tid == 0) {
+      p.partial[slot * 2] = M;
+      p.partial[slot * 2 + 1] = L;
+    }
+    p.partial[pacc_base + slot * kAttnD + tid] = A;
   }
-  if (tid == 0) {
-    ml[0] = M;
-    ml[1] = L;
-  }
-  pacc[tid] = A;
 }
 
-__global__ void attention_combine_kernel(AttnParams p, int n_split) {
+// Merges the splits that hold keys for this token (the others were not
+// written), adding the zero sink logit.
+__global__ void attention_combine_kernel(AttnParams p, int n_split, int split_len) {
   const int h = static_cast<int>(blockIdx.x);
   const int t = static_cast<int>(blockIdx.y);
   const int d = static_cast<int>(threadIdx.x);
+  const i64 pos = (p.p0_dev ? *p.p0_dev : p.p0) + t;
+  const i64 j0 = p.swa ? max(static_cast<i64>(0), pos - p.n_swa + 1) : 0;
+  const int used = static_cast<int>(min(static_cast<i64>(n_split), (pos - j0) / split_len + 1));
   const i64 base = (static_cast<i64>(t) * p.H + h) * n_split;
   const float* ml = p.partial + base * 2;
   const float* pacc = p.partial + static_cast<i64>(p.T) * p.H * n_split * 2 + base * kAttnD;
   float M = 0.0f;  // the sink logit
-  for (int s = 0; s < n_split; ++s) M = fmaxf(M, ml[2 * s]);
+  for (int s = 0; s < used; ++s) M = fmaxf(M, ml[2 * s]);
   float L = expf(-M), A = 0.0f;
-  for (int s = 0; s < n_split; ++s) {
-    if (ml[2 * s] == -INFINITY) continue;
+  for (int s = 0; s < used; ++s) {
     const float f = expf(ml[2 * s] - M);
     L += ml[2 * s + 1] * f;
     A += pacc[static_cast<i64>(s) * kAttnD + d] * f;
@@ -591,18 +798,17 @@ std::size_t kv_row_bytes(KvType t, i64 n) {
   return t == KvType::F16 ? static_cast<std::size_t>(n) * 2 : static_cast<std::size_t>(n / 32) * 34;
 }
 
-void kv_store(const float* k, const float* v, i64 T, i64 n, void* k_cache, void* v_cache, KvType t,
-              i64 cap, i64 p0, cudaStream_t s, const i64* p0_dev) {
-  if (t == KvType::F16) {
+void kv_store(const float* k, const float* v, i64 T, i64 n, const KvBlocks& cache, i64 p0,
+              cudaStream_t s, const i64* p0_dev) {
+  if (cache.block_rows <= 0 || cache.cap <= 0) throw std::invalid_argument("kv_store: cache");
+  if (cache.type == KvType::F16) {
     kv_store_f16_kernel<<<blocks_for(T * n, 256), 256, 0, s>>>(
-        k, v, static_cast<int>(T), static_cast<int>(n), static_cast<__half*>(k_cache),
-        static_cast<__half*>(v_cache), cap, p0, p0_dev);
+        k, v, static_cast<int>(T), static_cast<int>(n), cache, p0, p0_dev);
   } else {
     if (n % 32) throw std::invalid_argument("kv_store: row not a multiple of 32");
     const i64 warps = T * (n / 32) * 2;
     kv_store_q8_kernel<<<blocks_for(warps * kWarp, 256), 256, 0, s>>>(
-        k, v, static_cast<int>(T), static_cast<int>(n), static_cast<char*>(k_cache),
-        static_cast<char*>(v_cache), cap, p0, p0_dev);
+        k, v, static_cast<int>(T), static_cast<int>(n), cache, p0, p0_dev);
   }
   check_launch();
 }
@@ -624,16 +830,36 @@ void attention(const AttnParams& p, cudaStream_t s) {
   const int split_len = static_cast<int>((n_keys + n_split - 1) / n_split);
   if (attention_scratch_floats(p.T, p.H, p.D, n_keys) > p.partial_floats)
     throw std::invalid_argument("attention: scratch too small");
-  const dim3 grid(static_cast<unsigned>(p.H), static_cast<unsigned>(p.T),
+  const dim3 grid(static_cast<unsigned>(p.Hkv), static_cast<unsigned>(p.T),
                   static_cast<unsigned>(n_split));
-  if (p.kv_type == KvType::F16) {
-    attention_kernel<KvType::F16><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
-  } else {
-    attention_kernel<KvType::Q8_0><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
+  if (p.kv.block_rows <= 0) throw std::invalid_argument("attention: cache");
+  const int group = p.H / p.Hkv;
+  auto launch = [&]<int G>() {
+    if (p.kv.type == KvType::F16) {
+      attention_kernel<KvType::F16, G><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
+    } else {
+      attention_kernel<KvType::Q8_0, G><<<grid, kAttnWarps * kWarp, 0, s>>>(p, n_split, split_len);
+    }
+  };
+  switch (group) {
+    case 1:
+      launch.template operator()<1>();
+      break;
+    case 2:
+      launch.template operator()<2>();
+      break;
+    case 3:
+      launch.template operator()<3>();
+      break;
+    case 4:
+      launch.template operator()<4>();
+      break;
+    default:
+      throw std::invalid_argument("attention: query heads per KV head must be 1-4");
   }
   check_launch();
   attention_combine_kernel<<<dim3(static_cast<unsigned>(p.H), static_cast<unsigned>(p.T)), kAttnD,
-                             0, s>>>(p, n_split);
+                             0, s>>>(p, n_split, split_len);
   check_launch();
 }
 
@@ -649,6 +875,12 @@ void add(const float* a, const float* b, float* out, i64 n, cudaStream_t s) {
 
 void softcap(float* x, i64 n, float cap, cudaStream_t s) {
   softcap_kernel<<<blocks_for(n, 256), 256, 0, s>>>(x, n, cap);
+  check_launch();
+}
+
+void top_k_logprobs(const float* logits, i64 n, int k, int* ids, float* logprobs, cudaStream_t s) {
+  if (k < 1 || k > kMaxTopK) throw std::invalid_argument("top_k_logprobs: k");
+  top_k_kernel<<<1, 1024, 0, s>>>(logits, static_cast<int>(n), k, ids, logprobs);
   check_launch();
 }
 
