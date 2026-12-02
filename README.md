@@ -19,6 +19,8 @@ cmake --build --preset release
 ./build/release/bin/doli-info     # build info, CPU features, GPUs, per-card smoke kernel
 ./build/release/bin/doli-inventory ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf
 ./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf   # CPU reference vs llama.cpp
+./build/release/bin/doli-validate  ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --backend cuda --device 0
+./build/release/bin/doli-calibrate ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf --kv q8_0   # per-device cost table
 ```
 
 ## Tests
@@ -35,7 +37,13 @@ ctest --preset asan               # after: cmake --preset asan && cmake --build 
 
 ## Reference oracle
 
-llama.cpp build 12779 serves as the correctness and speed reference. See `bench/oracle/`, `docs/reports/m1.0-foundation.md` and, for how the CPU reference is validated against it, `docs/reports/m1.1-cpu-reference.md`.
+llama.cpp build 12779 serves as the correctness and speed reference. See:
+
+- `bench/oracle/` and `docs/reports/m1.0-foundation.md`;
+- `docs/reports/m1.1-cpu-reference.md`, for how the CPU reference is validated against it;
+- `docs/reports/m1.2-cuda-single-device.md`, for the CUDA engine on each card.
+
+Per-device cost tables are in `bench/calibration/`.
 
 ## Layout
 
@@ -43,14 +51,16 @@ llama.cpp build 12779 serves as the correctness and speed reference. See `bench/
 engine/        inference engine (Phase 1)
   common/      build info, logging, JSON
   backend/     cpu (AVX-512), cuda (sm_70 + sm_86)
-  sampler/ tensor/ kv/ mtp/ vision/ placement/ telemetry/ ipc/
+  kv/          KV cache layout (per-evaluation caches, local rings, FP16 / 8-bit)
+  sampler/ tensor/ mtp/ vision/ placement/ telemetry/ ipc/
   gguf/        GGUF loader
   tokenizer/   byte-level BPE and the Inkling chat format
-  graph/       inkling2_loop: model binding and CPU reference forward pass
-  tools/       doli-info, doli-inventory, doli-validate; later bench, replay
+  graph/       inkling2_loop: model binding, CPU reference and CUDA forward passes
+  tools/       doli-info, doli-inventory, doli-validate, doli-calibrate; later replay
   tests/
 cmake/         build helpers (doli_add_module, doli_add_tool, doli_add_test)
 bench/oracle/  llama.cpp reference server, capture and compare scripts
+bench/calibration/  per-device cost tables from doli-calibrate
 eval/          engine prompt set, tokenizer strings, captured oracle outputs (GPU and CPU llama.cpp)
 deploy/        toolchain pin, model files by phase; later systemd units
 docs/          spec, plan, inventory, milestone reports

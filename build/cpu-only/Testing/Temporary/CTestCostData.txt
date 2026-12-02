@@ -1,5 +1,0 @@
-BuildInfo.IsPopulated 1 0.000843319
-Log.SetLevel 1 0.000821808
-CpuFeatures.DetectionIsStable 1 0.000746838
-CpuFeatures.MeetsEngineBaseline 1 0.000754787
----

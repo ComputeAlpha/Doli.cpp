@@ -94,6 +94,16 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 **Exit:** every kernel matches CPU on both architectures; reduced model end to end on each card; Phase 2 kernel timings recorded → set the stretch TPS target (spec section 11).
 
+**Status (2026-12-02):** done; the stretch target awaits a decision (proposed: 60 tok/s at 64K).
+
+- Every kernel matches the CPU reference on both cards.
+- The full Q4_K_M model runs on each card alone, with experts that do not fit kept in pinned host RAM. Both cards pass the M1.1 gate on all 13 prompts (up to 32K) with identical numbers.
+- Scratch is 177 MiB at ubatch 256. Expert weights are copied only in the single-card configuration, which stages host-resident layers for prefill.
+- cuBLAS turned out to be unnecessary.
+- Tensor-core prefill and kernel fusion move to M1.3.
+- Calibration: `bench/calibration/`. Projected dual-GPU decode at 64K: 43 tok/s.
+- Report: `docs/reports/m1.2-cuda-single-device.md`.
+
 ### M1.3 Dual GPU (spec phase 3)
 
 - `placement` planner: inputs and tiers T0–T3 per spec 5.5; plan logged as JSON.
@@ -102,6 +112,11 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 - Context modes 32K / 64K / 128K; mode switch re-reads free memory.
 - KV spill to pinned host (T2) in fixed blocks; expert spill (T3) mechanism exercised with artificially reduced budgets.
 - Enforce the per-token rules (no device queries after init; KV never crosses cards).
+- Carried from M1.2:
+  - Prefill GEMMs on tensor cores (FP16 on both cards, INT8 on sm_86) and tiled prefill attention. Today's prefill is 533 tok/s at an empty context on the 3080 Ti, falling to 162 at 64K.
+  - Decode kernel fusion and NVFP4 mat-vec tuning toward the stretch target.
+  - T2 expert staging overlapped with compute.
+  - Sampling on the Titan V.
 
 **Exit:** 64K runs with zero spill; dual-GPU output matches the CPU reference under the M1.1 criterion (arg-max on decisive steps, banded log-prob bounds); decode ≥ 33.5 tok/s at 64K with filled-context slowdown ≤ ~12% to 32K; 128K functional; spill verified under reduced budgets.
 
@@ -253,7 +268,7 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P1-d | 1 (M1.3) | Embedding table in host RAM by default | Spec 13.4 |
 | P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
 | P1-f | 1 (before M1.5) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
-| P1-g | 1 (M1.2) | NVFP4 decode speed on sm_70; decides whether suffix layers stay on the Titan V | M1.0 inventory |
+| P1-g | 1 (M1.2) | ~~NVFP4 decode speed on sm_70~~ **Resolved 2026-12-02:** same bandwidth fraction as sm_86 (46% vs 48% of copy). Suffix costs 3.3 ms/token at 64K against 15.9 ms for the core; the suffix stays on the Titan V | M1.0 inventory |
 | P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
 | P2-b | 2 (M2.3) | Qwen3-Embedding instruction prefix | Spec 7.4 |
 | P2-c | 2 (M2.2) | Web search endpoint and limits | Spec 7.5 |

@@ -13,7 +13,18 @@ doli_add_tool(doli-inventory
   SOURCES doli_inventory.cpp
   DEPS doli::common doli::gguf)
 
+set(_doli_validate_deps doli::common doli::gguf doli::tokenizer doli::backend_cpu doli::graph_inkling2_loop)
+if(DOLI_ENABLE_CUDA)
+  list(APPEND _doli_validate_deps doli::backend_cuda)
+endif()
 doli_add_tool(doli-validate
   SOURCES doli_validate.cpp
-  DEPS doli::common doli::gguf doli::tokenizer doli::backend_cpu doli::graph_inkling2_loop)
+  DEPS ${_doli_validate_deps})
 target_compile_definitions(doli-validate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+if(DOLI_ENABLE_CUDA)
+  doli_add_tool(doli-calibrate
+    SOURCES doli_calibrate.cpp
+    DEPS doli::common doli::gguf doli::backend_cuda doli::graph_inkling2_loop)
+  target_compile_definitions(doli-calibrate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+endif()

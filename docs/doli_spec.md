@@ -123,7 +123,7 @@ Not in this file: the drafter and the vision tower. Both come as separate files 
 
 - One global-layer evaluation stores K and V for 8 heads × 128 dims = 2,048 values per token.
 - Global evaluations per token: layer 5 (×1), 11 (×3), 17 (×3), 23 (×1) = 8.
-- Local evaluations: 40, each capped at 1,024 positions.
+- Local evaluations: 40, each capped at 1,024 positions. The engine's rings hold 1,024 + ubatch rows, because a chunk stores its keys before attending (M1.2).
 
 | Context | Global KV, FP16 | Global KV, 8-bit | Local KV, FP16 |
 |---|---|---|---|
@@ -239,7 +239,10 @@ Measured weight sizes for `Inkling-2-Mini-UD-Q4_K_M.gguf` (llama.cpp build 12779
 
 By placement group (from `doli-inventory`, M1.0): prefix layers 0–5 3,452.6 MiB, core 6–17 7,013.7 MiB, suffix 18–23 4,424.6 MiB. An earlier reading had the two 12-layer halves equal; the inventory shows the suffix is heavier because of the Q5_K/Q8_0 experts in layers 20–23.
 
-Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the GGUF inventory or derived from measured values; scratch and local-KV rows are targets for this engine **[estimate]**. The vision and drafter rows are the sizes of the files named in `deploy/models.md`.
+Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the GGUF inventory or derived from measured values. The vision and drafter rows are the sizes of the files named in `deploy/models.md`.
+
+- **Local KV and convolution state** come from the engine's KV layout (M1.2). Each local ring holds `n_swa + ubatch` = 1,280 rows in FP16: a chunk stores its keys before attending. The earlier figures (80 / 30) assumed about 1,024 rows.
+- **Scratch** is the target. M1.2 measured 177 MiB at ubatch 256.
 
 | Item (MiB) | 3080 Ti | Titan V |
 |---|---|---|
@@ -250,11 +253,11 @@ Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the G
 | Vision encoder (mmproj F16) | 610 | — |
 | Drafter (DSpark Q8_0, optional) | — | 481 |
 | Global KV, 64K (128K) | 816 (1,632) | 272 (544) |
-| Local KV + convolution state | 80 | 30 |
-| Scratch target | 500 | 500 |
-| **Total, 64K** | **about 9,020** | **about 9,630** |
-| **Margin, 64K** | **about 2,155** | **about 895** (about 1,375 without the drafter) |
-| **Margin, 128K** | **about 1,340** | **about 620** (about 1,100 without the drafter) |
+| Local KV + convolution state | 153 (30 local evaluations) | 51 (10) |
+| Scratch target (measured 177) | 500 | 500 |
+| **Total, 64K** | **about 9,095** | **about 9,650** |
+| **Margin, 64K** | **about 2,080** | **about 875** (about 1,355 without the drafter) |
+| **Margin, 128K** | **about 1,265** | **about 600** (about 1,085 without the drafter) |
 
 The measured sizes move about 860 MiB of weight from the 3080 Ti side to the Titan V side compared with the earlier equal-halves estimate. The Titan V is now the tighter card. If its margin is too small at 128K, the levers in order are: run without the drafter at 128K (481 MiB), then move the LM head (469 MiB) to the 3080 Ti, which has room for it at both context sizes. The drafter must then follow the LM head.
 
@@ -591,7 +594,7 @@ A minimal chat page is brought up at the end of Phase 5 so the system is usable 
 
 | Metric | Target |
 |---|---|
-| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this; the stretch figure is set after the Phase 2 single-device kernel timings. Improved further by MTP (Phase 4) |
+| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this. Improved further by MTP (Phase 4). Phase 2 single-device timings (M1.2): <ul><li>Projected dual-GPU decode is 43 tok/s at 64K with the M1.2 kernels.</li><li>The weight-and-KV bandwidth bound is about 130 tok/s.</li><li>**Stretch figure: pending decision** (proposed 60 tok/s at 64K). See `docs/reports/m1.2-cuda-single-device.md`.</li></ul> |
 | Decode slowdown with filled context | No worse than llama.cpp's best placement (about 12% from empty to 32K) |
 | Telemetry overhead | ≤ 1% decode TPS with Tier A + B on |
 | Time to first token, warm prefix | Dominated by new tokens only |
@@ -611,10 +614,10 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 | Externally used memory on the 3080 Ti drifts by a few hundred MiB | Planner keeps a fixed reserve on that card and re-reads free memory before each context-mode switch |
 | Scratch memory exceeds the 500 MiB target | Chunked prefill; in-place expert application; margins in 5.4 absorb up to about 1 GB per card at 64K |
 | Global-layer set differs from the assumed 5/11/17/23 | Closed in M1.0: the GGUF metadata confirms 5/11/17/23 and the KV arithmetic stands |
-| NVFP4 experts (77% of weight bytes) have no hardware support on either card | Lookup-table decode fused into the mat-vec. Measure Titan V NVFP4 throughput early in M1.2; if the suffix becomes the bottleneck, shift suffix layers to the 3080 Ti (cost table, 5.5) |
+| NVFP4 experts (77% of weight bytes) have no hardware support on either card | Decode fused into the mat-vec, with exact FP16-bit construction of E2M1 values. Measured in M1.2: 48% (3080 Ti) and 46% (Titan V) of copy bandwidth on single-expert matrices. The suffix is not the bottleneck: 3.3 ms per token at 64K against 15.9 ms for the core |
 | Titan V margin at 128K is about 780 MiB after the measured layer sizes | Move the LM head to the 3080 Ti or host RAM; planner reserve per card |
 | Drafter and vision weights are separate files | Sources pinned in `deploy/models.md`; both features are optional. The drafter oracle is an unmerged llama.cpp PR whose format has changed before |
-| Volta kernels much slower than Ampere for the suffix layers | Cost table drives placement; option to shift layer 18+ onto the 3080 Ti at the price of an extra hop |
+| Volta kernels much slower than Ampere for the suffix layers | Cost table drives placement; option to shift layer 18+ onto the 3080 Ti at the price of an extra hop. M1.2 cost tables: Titan V layer evaluations take 1.3–1.4× as long as the 3080 Ti's, in line with bandwidth (`bench/calibration/`) |
 | 8-bit KV hurts quality at long context | A/B on the evaluation set; FP16 fallback for 32K/64K where memory allows |
 | MTP gains are small on this hardware | Auto-disable; no dependency from other features |
 | Toolchain frozen at CUDA 12.8 | Accepted; isolated in a container image or pinned apt sources |

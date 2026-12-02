@@ -1,4 +1,5 @@
-// doli-validate: runs the CPU reference against the captured llama.cpp oracle.
+// doli-validate: runs the CPU reference or the CUDA engine against the
+// captured llama.cpp oracle.
 //
 // For every case in <oracle>/generations:
 //   1. renders the prompt (chat format) and tokenizes it; both must match the
@@ -19,6 +20,10 @@
 // Usage:
 //   doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]
 //                 [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X] [--json FILE]
+//                 [--backend cpu|cuda] [--device N] [--kv f16|q8_0] [--ubatch N]
+//
+// The CUDA backend runs the whole model on one device; expert tensors that do
+// not fit stay in mapped host memory (plan M1.2, reduced configuration).
 
 #include <algorithm>
 #include <chrono>
@@ -27,9 +32,11 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -42,6 +49,12 @@
 #include "gguf/gguf.h"
 #include "graph/inkling2_loop/cpu_session.h"
 #include "graph/inkling2_loop/model.h"
+#include "graph/inkling2_loop/session.h"
+#ifdef DOLI_WITH_CUDA
+#include "backend/cuda/device.h"
+#include "graph/inkling2_loop/cuda_model.h"
+#include "graph/inkling2_loop/cuda_session.h"
+#endif
 #include "tokenizer/chat_template.h"
 #include "tokenizer/tokenizer.h"
 
@@ -62,14 +75,20 @@ struct Args {
   double min_margin = 1.0;     // oracle top-1 lead that makes an arg-max flip a failure
   fs::path json_out;
   std::string dump_layers;  // raw text: print per-layer stats instead of validating
+  std::string backend = "cpu";
+  int device = 0;
+  std::string kv = "f16";
+  int ubatch = 0;  // 0: backend default
 };
 
 [[noreturn]] void usage() {
-  std::cerr << "usage: doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]\n"
-               "                     [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X]\n"
-               "                     [--min-margin X] [--json FILE]\n"
-               "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
-               "as llama.cpp)\n";
+  std::cerr
+      << "usage: doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]\n"
+         "                     [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X]\n"
+         "                     [--min-margin X] [--json FILE]\n"
+         "                     [--backend cpu|cuda] [--device N] [--kv f16|q8_0] [--ubatch N]\n"
+         "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
+         "as llama.cpp)\n";
   std::exit(2);
 }
 
@@ -99,6 +118,14 @@ Args parse_args(int argc, char** argv) {
       a.tol_plausible = std::stod(next());
     } else if (s == "--json") {
       a.json_out = next();
+    } else if (s == "--backend") {
+      a.backend = next();
+    } else if (s == "--device") {
+      a.device = std::stoi(next());
+    } else if (s == "--kv") {
+      a.kv = next();
+    } else if (s == "--ubatch") {
+      a.ubatch = std::stoi(next());
     } else if (s == "--dump-layers") {
       a.dump_layers = next();
     } else if (!s.empty() && s[0] == '-') {
@@ -110,6 +137,8 @@ Args parse_args(int argc, char** argv) {
     }
   }
   if (a.model.empty()) usage();
+  if (a.backend != "cpu" && a.backend != "cuda") usage();
+  if (a.kv != "f16" && a.kv != "q8_0") usage();
   if (a.oracle.empty()) {
     a.oracle = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle" / "llamacpp-b12779";
   }
@@ -225,6 +254,66 @@ int main(int argc, char** argv) {
     files.push_back(e.path());
   std::sort(files.begin(), files.end());
 
+  // Session factory for the chosen backend.
+  std::function<std::unique_ptr<doli::inkling::Session>(std::int64_t)> make_session;
+#ifdef DOLI_WITH_CUDA
+  std::unique_ptr<doli::inkling::CudaModel> cuda_model;
+  doli::inkling::CudaSession::Options cuda_opt;
+#endif
+  if (args.backend == "cpu") {
+    make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
+      doli::inkling::CpuSession::Options so;
+      so.max_ctx = max_ctx;
+      if (args.ubatch > 0) so.ubatch = args.ubatch;
+      return std::make_unique<doli::inkling::CpuSession>(model, pool, so);
+    };
+  } else {
+#ifdef DOLI_WITH_CUDA
+    // Largest context any selected case needs decides the KV reservation.
+    std::int64_t ctx_needed = 1;
+    for (const auto& path : files) {
+      const auto g = json::parse(read_file(path));
+      const auto id = g.at("case").at("id").as_string();
+      if (!args.cases.empty() &&
+          std::find(args.cases.begin(), args.cases.end(), id) == args.cases.end())
+        continue;
+      const auto n = static_cast<std::int64_t>(g.at("prompt_tokens").as_array().size());
+      if (n <= args.max_prompt) ctx_needed = std::max(ctx_needed, n + args.steps + 1);
+    }
+    doli::cuda::pin_device_order();
+    const auto devs = doli::cuda::enumerate_devices();
+    if (args.device < 0 || args.device >= static_cast<int>(devs.size())) {
+      std::cerr << "no CUDA device " << args.device << "\n";
+      return 2;
+    }
+    const auto& dev = devs[static_cast<std::size_t>(args.device)];
+    cuda_opt.max_ctx = ctx_needed;
+    if (args.ubatch > 0) cuda_opt.ubatch = args.ubatch;
+    cuda_opt.global_kv = args.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
+    {
+      const std::size_t reserve = doli::inkling::CudaSession::device_reserve(model, cuda_opt);
+      const std::size_t budget = dev.free_bytes > reserve ? dev.free_bytes - reserve : 0;
+      doli::inkling::CudaModel::Options mo;
+      mo.device = dev.index;
+      mo.host_expert_layers = doli::inkling::CudaModel::choose_host_experts(model, budget);
+      cuda_model = std::make_unique<doli::inkling::CudaModel>(model, mo);
+      std::cerr << "device " << dev.index << ": " << dev.name << ", weights "
+                << (cuda_model->device_bytes >> 20) << " MiB on device, "
+                << (cuda_model->host_bytes >> 20) << " MiB in host memory (experts of layers";
+      for (int l : mo.host_expert_layers) std::cerr << " " << l;
+      std::cerr << "), kv " << args.kv << ", ubatch " << cuda_opt.ubatch << "\n";
+    }
+    make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
+      auto o = cuda_opt;
+      o.max_ctx = max_ctx;
+      return std::make_unique<doli::inkling::CudaSession>(*cuda_model, o);
+    };
+#else
+    std::cerr << "this build has no CUDA backend\n";
+    return 2;
+#endif
+  }
+
   std::vector<CaseResult> results;
   bool all_ok = true;
   for (const auto& path : files) {
@@ -260,9 +349,8 @@ int main(int argc, char** argv) {
     } else {
       const auto& steps = g.at("steps").as_array();
       const int n_steps = std::min<int>(args.steps, static_cast<int>(steps.size()));
-      doli::inkling::CpuSession::Options so;
-      so.max_ctx = r.n_prompt + n_steps + 1;
-      doli::inkling::CpuSession session(model, pool, so);
+      const auto session_ptr = make_session(r.n_prompt + n_steps + 1);
+      auto& session = *session_ptr;
 
       const auto t0 = std::chrono::steady_clock::now();
       auto logits = session.decode(prompt);
@@ -338,6 +426,11 @@ int main(int argc, char** argv) {
     w.begin_object();
     w.field("tool", "doli-validate");
     w.field("build", doli::build_info().git_revision);
+    w.field("backend", args.backend);
+    if (args.backend == "cuda") {
+      w.field("device", args.device);
+      w.field("kv", args.kv);
+    }
     w.field("tol_likely", args.tol);
     w.field("tol_plausible", args.tol_plausible);
     w.field("min_margin", args.min_margin);

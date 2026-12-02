@@ -13,10 +13,11 @@
 
 #include "backend/cpu/thread_pool.h"
 #include "graph/inkling2_loop/model.h"
+#include "graph/inkling2_loop/session.h"
 
 namespace doli::inkling {
 
-class CpuSession {
+class CpuSession final : public Session {
  public:
   struct Options {
     std::int64_t max_ctx = 8192;  // global-attention cache length
@@ -28,15 +29,15 @@ class CpuSession {
   using Trace = std::function<void(const char*, int, const float*, std::int64_t)>;
 
   CpuSession(const Model& model, cpu::ThreadPool& pool, Options options);
-  ~CpuSession();
+  ~CpuSession() override;
 
   // Appends tokens to the sequence and returns logits ([n_vocab] floats per
   // returned position, after soft-capping): for the last token only, or for
   // every token when all_logits is set.
-  std::vector<float> decode(std::span<const std::int32_t> tokens, bool all_logits = false);
+  std::vector<float> decode(std::span<const std::int32_t> tokens, bool all_logits = false) override;
 
-  std::int64_t n_past() const noexcept { return n_past_; }
-  void reset();
+  std::int64_t n_past() const noexcept override { return n_past_; }
+  void reset() override;
   void set_trace(Trace t) { trace_ = std::move(t); }
 
   const Model& model() const noexcept { return model_; }

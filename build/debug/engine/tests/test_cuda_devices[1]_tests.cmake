@@ -1,7 +1,0 @@
-add_test([=[CudaDevices.EnumerationReportsSaneValues]=]  /home/sunil/Doli.cpp/build/debug/tests/test_cuda_devices [==[--gtest_filter=CudaDevices.EnumerationReportsSaneValues]==] --gtest_also_run_disabled_tests)
-set_tests_properties([=[CudaDevices.EnumerationReportsSaneValues]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/debug/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS gpu)
-add_test([=[CudaDevices.SmokeKernelRunsMatchingArchitecture]=]  /home/sunil/Doli.cpp/build/debug/tests/test_cuda_devices [==[--gtest_filter=CudaDevices.SmokeKernelRunsMatchingArchitecture]==] --gtest_also_run_disabled_tests)
-set_tests_properties([=[CudaDevices.SmokeKernelRunsMatchingArchitecture]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/debug/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS gpu)
-add_test([=[CudaDevices.TargetMachineHasBothArchitectures]=]  /home/sunil/Doli.cpp/build/debug/tests/test_cuda_devices [==[--gtest_filter=CudaDevices.TargetMachineHasBothArchitectures]==] --gtest_also_run_disabled_tests)
-set_tests_properties([=[CudaDevices.TargetMachineHasBothArchitectures]=]  PROPERTIES WORKING_DIRECTORY /home/sunil/Doli.cpp/build/debug/engine/tests SKIP_REGULAR_EXPRESSION [==[\[  SKIPPED \]]==] LABELS gpu)
-set(  test_cuda_devices_TESTS CudaDevices.EnumerationReportsSaneValues CudaDevices.SmokeKernelRunsMatchingArchitecture CudaDevices.TargetMachineHasBothArchitectures)

@@ -16,6 +16,14 @@ if(DOLI_ENABLE_CUDA)
     SOURCES test_cuda_devices.cpp
     DEPS doli::backend_cuda
     LABELS gpu)
+  doli_add_test(test_cuda_kernels
+    SOURCES test_cuda_kernels.cpp
+    DEPS doli::backend_cuda doli::backend_cpu
+    LABELS gpu)
+  doli_add_test(test_inkling_cuda
+    SOURCES test_inkling_cuda.cpp
+    DEPS doli::graph_inkling2_loop
+    LABELS gpu)
 endif()
 
 doli_add_test(test_gguf
@@ -27,6 +35,11 @@ doli_add_test(test_gguf_model
   SOURCES test_gguf_model.cpp
   DEPS doli::gguf
   LABELS cpu-model)
+
+doli_add_test(test_kv
+  SOURCES test_kv.cpp
+  DEPS doli::kv
+  LABELS unit)
 
 doli_add_test(test_json
   SOURCES test_json.cpp
