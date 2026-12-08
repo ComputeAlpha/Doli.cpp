@@ -183,6 +183,8 @@ Carried from M1.2–M1.4; benchmarked before Phase 2 starts.
 - Fault behaviour: engine exits cleanly with a status the supervisor can act on; reload time measured.
 - Write and freeze `docs/contracts/ipc.md` and `docs/contracts/telemetry.md`.
 
+**Status (2026-12-08):** done; decisions open (vision placement, image-prompt tolerance, and M1.5's two). Vision encoder on the CPU, cosine ≥ 0.99987 per token against llama.cpp; a 640×488 photo encodes in 1.2 s. Aux: embedding cosine ≥ 0.9996 against llama.cpp, query embedding 20.7 ms, rerank of 30 candidates in 8.5 s (llama.cpp CPU: 23.2 s). IPC: cancel in 20 ms, chat turns reuse the held prefix, restart 3.6 s (LLM) / 0.31 s (aux). Contracts frozen. Report: `docs/reports/m1.6-vision-aux-ipc.md`.
+
 ### Phase 1 gate (merge to `main`)
 
 1. All `unit`, `cpu-model`, `gpu` tests pass.

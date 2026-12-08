@@ -37,6 +37,11 @@ class CpuSession final : public Session {
   std::vector<float> decode(std::span<const std::int32_t> tokens, bool all_logits = false) override;
 
   std::int64_t n_past() const noexcept override { return n_past_; }
+
+ protected:
+  std::int64_t n_embd_rows() const noexcept override { return model_.hp.n_embd; }
+
+ public:
   void reset() override;
   void set_trace(Trace t) { trace_ = std::move(t); }
 

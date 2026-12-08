@@ -115,7 +115,8 @@ std::vector<std::int32_t> Speculator::plain(std::int32_t last, const Pick& pick)
   return round_.out;
 }
 
-std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick, int n_draft,
+std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick,
+                                            const Final& final, int n_draft,
                                             const std::vector<std::int32_t>* given) {
   const auto t0 = Clock::now();
   const std::int64_t pos0 = s_.n_past();
@@ -134,6 +135,7 @@ std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick,
   for (std::size_t j = 0; j < rows.size(); ++j) {
     const std::int32_t t = pick(rows[j]);
     out.push_back(t);
+    if (final && final(t)) break;
     if (j < draft.size() && t == draft[j]) {
       ++accepted;
       continue;
@@ -174,16 +176,18 @@ std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick,
 }
 
 std::vector<std::int32_t> Speculator::replay(std::int32_t last, const Pick& pick,
-                                             const std::vector<std::int32_t>& draft) {
+                                             const std::vector<std::int32_t>& draft,
+                                             const Final& final) {
   if (draft.empty()) return plain(last, pick);
-  return round(last, pick, static_cast<int>(draft.size()), &draft);
+  return round(last, pick, final, static_cast<int>(draft.size()), &draft);
 }
 
-std::vector<std::int32_t> Speculator::next(std::int32_t last, const Pick& pick) {
+std::vector<std::int32_t> Speculator::next(std::int32_t last, const Pick& pick,
+                                           const Final& final) {
   // The block must fit the context; the first position needs a predecessor.
   const std::int64_t room = s_.n_past() >= 1 ? s_.max_ctx() - s_.n_past() - 1 : 0;
   const int n = d_ ? choose(static_cast<int>(std::min<std::int64_t>(room, kMaxDraft))) : 0;
-  auto out = n > 0 ? round(last, pick, n) : plain(last, pick);
+  auto out = n > 0 ? round(last, pick, final, n) : plain(last, pick);
   ++stats_.rounds;
   stats_.last_n = n;
   stats_.emitted += static_cast<std::int64_t>(out.size());

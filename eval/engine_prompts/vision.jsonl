@@ -1,0 +1,5 @@
+{"id": "v_photo_describe", "image": "photo", "text": "Describe this image in two sentences.", "n_predict": 48}
+{"id": "v_photo_small_read", "image": "photo_small", "text": "What is the main headline?", "n_predict": 32}
+{"id": "v_tall_ui", "image": "tall", "text": "What kind of image is this?", "n_predict": 32}
+{"id": "v_checker", "image": "checker", "text": "Describe the pattern and its colours.", "n_predict": 32}
+{"id": "v_rainbow", "image": "rainbow", "text": "What colours do you see?", "n_predict": 32}

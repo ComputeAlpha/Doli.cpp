@@ -249,6 +249,65 @@ class Splitter {
   std::size_t n_;
 };
 
+// ---------------------------------------------------------------------------
+// Qwen2 split matcher: a port of llama.cpp's unicode_regex_split_custom_qwen2
+// for the regex
+//   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}
+//   | ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
+// \p{L} is letters only (marks count as punctuation here).
+// ---------------------------------------------------------------------------
+
+std::size_t qwen2_match(const std::vector<Cpt>& c, std::size_t pos) {
+  const std::size_t n = c.size();
+  auto cls = [&](std::size_t i) { return i < n ? c[i].cls : static_cast<std::uint8_t>(0xFF); };
+  auto cp = [&](std::size_t i) { return i < n ? c[i].cp : 0xFFFFFFFFu; };
+  auto lower = [](std::uint32_t v) { return v >= 'A' && v <= 'Z' ? v + 32 : v; };
+  auto is_l = [&](std::size_t i) { return cls(i) == kLetter; };
+  auto is_n = [&](std::size_t i) { return cls(i) == kNumber; };
+  auto is_s = [&](std::size_t i) { return cls(i) == kSpace; };
+  auto in_range = [&](std::size_t i) { return i < n; };
+
+  const std::uint32_t c0 = cp(pos);
+  if (c0 == '\'' && pos + 1 < n) {
+    const std::uint32_t a = lower(cp(pos + 1));
+    if (a == 's' || a == 't' || a == 'm' || a == 'd') return 2;
+    if (pos + 2 < n) {
+      const std::uint32_t b = lower(cp(pos + 2));
+      if ((a == 'r' && b == 'e') || (a == 'v' && b == 'e') || (a == 'l' && b == 'l')) return 3;
+    }
+  }
+  // [^\r\n\p{L}\p{N}]?\p{L}+
+  if (!(c0 == '\r' || c0 == '\n' || is_n(pos))) {
+    if (is_l(pos) || is_l(pos + 1)) {
+      std::size_t j = pos + 1;
+      while (is_l(j)) ++j;
+      return j - pos;
+    }
+  }
+  if (is_n(pos)) return 1;
+  // <space>?[^\s\p{L}\p{N}]+[\r\n]*
+  {
+    const std::size_t s = c0 == ' ' ? pos + 1 : pos;
+    auto punct = [&](std::size_t i) { return in_range(i) && !is_s(i) && !is_l(i) && !is_n(i); };
+    if (punct(s)) {
+      std::size_t j = s;
+      while (punct(j)) ++j;
+      while (cp(j) == '\r' || cp(j) == '\n') ++j;
+      return j - pos;
+    }
+  }
+  std::size_t ws = 0;
+  std::size_t last_crlf = 0;
+  while (is_s(pos + ws)) {
+    if (cp(pos + ws) == '\r' || cp(pos + ws) == '\n') last_crlf = pos + ws + 1;
+    ++ws;
+  }
+  if (last_crlf > 0) return last_crlf - pos;              // \s*[\r\n]+
+  if (ws > 1 && in_range(pos + ws)) return ws - 1;        // \s+(?!\S)
+  if (ws > 0) return ws;                                  // \s+
+  return 1;
+}
+
 // GPT-2 bytes_to_unicode.
 struct ByteMap {
   std::array<std::uint32_t, 256> to_cp{};
@@ -290,14 +349,14 @@ void append_utf8(std::string& out, std::uint32_t cp) {
 
 }  // namespace
 
-std::vector<std::string_view> pre_split(std::string_view text) {
+std::vector<std::string_view> pre_split(std::string_view text, PreSplit kind) {
   std::vector<std::string_view> out;
   if (text.empty()) return out;
   const auto cpts = decode_utf8(text);
   const Splitter sp(cpts);
   std::size_t i = 0;
   while (i < cpts.size()) {
-    const std::size_t len = sp.match(i);
+    const std::size_t len = kind == PreSplit::kQwen2 ? qwen2_match(cpts, i) : sp.match(i);
     const std::size_t j = i + len;
     const std::size_t b0 = cpts[i].offset;
     const std::size_t b1 = j < cpts.size() ? cpts[j].offset : text.size();
@@ -357,7 +416,10 @@ Tokenizer Tokenizer::from_gguf(const gguf::GgufFile& file) {
     t.pieces_.emplace_back(tokens.strings[i]);
     t.types_.push_back(static_cast<Type>((*types)[i]));
     t.index_.emplace(t.pieces_.back(), static_cast<Token>(i));
-    if (t.types_.back() == Type::kControl) t.specials_.push_back(static_cast<Token>(i));
+    if (t.types_.back() == Type::kControl || t.types_.back() == Type::kUserDefined ||
+        t.types_.back() == Type::kUnknown) {
+      t.specials_.push_back(static_cast<Token>(i));
+    }
   }
   std::stable_sort(t.specials_.begin(), t.specials_.end(), [&](Token a, Token b) {
     return t.pieces_[static_cast<std::size_t>(a)].size() >
@@ -371,6 +433,19 @@ Tokenizer Tokenizer::from_gguf(const gguf::GgufFile& file) {
 
   const auto eos = file.get_int("tokenizer.ggml.eos_token_id");
   t.eos_ = eos ? static_cast<Token>(*eos) : -1;
+  const auto bos = file.get_int("tokenizer.ggml.bos_token_id");
+  t.bos_ = bos ? static_cast<Token>(*bos) : -1;
+  t.add_bos_ = file.get_bool("tokenizer.ggml.add_bos_token").value_or(false);
+  t.add_eos_ = file.get_bool("tokenizer.ggml.add_eos_token").value_or(false);
+
+  const std::string pre(file.get_string("tokenizer.ggml.pre").value_or("inkling2"));
+  if (pre == "inkling2") {
+    t.pre_ = PreSplit::kGpt4o;
+  } else if (pre == "qwen2") {
+    t.pre_ = PreSplit::kQwen2;
+  } else {
+    throw TokenizerError("unsupported pre-tokenizer '" + pre + "'");
+  }
   return t;
 }
 
@@ -494,12 +569,12 @@ void Tokenizer::bpe(std::string_view pre_token, std::vector<Token>& out) const {
 }
 
 void Tokenizer::encode_plain(std::string_view text, std::vector<Token>& out) const {
-  for (const auto piece : pre_split(text)) bpe(piece, out);
+  for (const auto piece : pre_split(text, pre_)) bpe(piece, out);
 }
 
 std::vector<Token> Tokenizer::encode(std::string_view text, bool parse_special) const {
   std::vector<Token> out;
-  if (!parse_special || specials_.empty()) {
+  if (specials_.empty()) {
     encode_plain(text, out);
     return out;
   }
@@ -513,6 +588,8 @@ std::vector<Token> Tokenizer::encode(std::string_view text, bool parse_special) 
   };
   std::vector<Frag> frags{{true, 0, text.size(), -1}};
   for (Token st : specials_) {
+    // Without parse_special only user-defined tokens are matched.
+    if (!parse_special && types_[static_cast<std::size_t>(st)] != Type::kUserDefined) continue;
     const std::string& s = pieces_[static_cast<std::size_t>(st)];
     if (s.empty()) continue;
     std::vector<Frag> next;

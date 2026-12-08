@@ -47,3 +47,25 @@ if(DOLI_ENABLE_CUDA)
     SOURCES doli_replay.cpp
     DEPS doli::common doli::gguf doli::runtime)
 endif()
+
+doli_add_tool(doli-aux-bench
+  SOURCES doli_aux_bench.cpp
+  DEPS doli::common doli::graph_qwen3)
+target_compile_definitions(doli-aux-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
+# The engine process (both roles); the llm role needs CUDA.
+set(_doli_engine_deps doli::common doli::ipc doli::tokenizer doli::graph_qwen3)
+if(DOLI_ENABLE_CUDA)
+  list(APPEND _doli_engine_deps doli::runtime doli::graph_inkling2_loop doli::mtp doli::sampler doli::telemetry doli::vision)
+endif()
+doli_add_tool(doli-engine
+  SOURCES doli_engine.cpp
+  DEPS ${_doli_engine_deps})
+
+doli_add_tool(doli-cli
+  SOURCES doli_cli.cpp
+  DEPS doli::common doli::ipc)
+
+doli_add_tool(doli-vision
+  SOURCES doli_vision.cpp
+  DEPS doli::vision)

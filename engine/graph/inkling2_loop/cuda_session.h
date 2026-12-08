@@ -126,6 +126,11 @@ class CudaSession final : public Session {
 
   void reset() override;
   std::int64_t n_past() const noexcept override { return n_past_; }
+
+ protected:
+  std::int64_t n_embd_rows() const noexcept override { return host_.hp.n_embd; }
+
+ public:
   std::int64_t max_ctx() const noexcept { return opt_.max_ctx; }
 
   // Memory held by the session, summed over devices.

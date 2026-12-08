@@ -178,9 +178,9 @@ doli-server            Drogon: API, queue, agent loop, RAG orchestration
 | `kv` | Per-evaluation caches, ring buffers for local layers, 8-bit storage |
 | `sampler` | Temperature, top-p, min-p, repetition controls, grammar/JSON constraint for tool calls |
 | `mtp` | Drafter execution and verification for speculative decoding |
-| `vision` | ViT encoder and projector |
+| `vision` | ViT encoder and projector. M1.6: on the CPU (FP32, F16 weights), images as raw RGB over IPC; GPU placement is open (M1.6 report) |
 | `telemetry` | GPU ring buffers, shared-memory export, replay capture |
-| `ipc` | Socket protocol, request lifecycle, cancellation |
+| `ipc` | Socket protocol, request lifecycle, cancellation. Contract: `docs/contracts/ipc.md` (frozen M1.6) |
 
 Shared between LLM and aux roles: `gguf`, `tensor`, `backend/cpu`, quantized matmul, normalisation, thread pool, `ipc`. Model graphs and tokenizers are separate.
 
@@ -252,7 +252,7 @@ Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the G
 | Layer weights | 7,014 (layers 6–17) | 7,877 (layers 0–5, 18–23) |
 | LM head | — | 469 (not tied to the embedding table) |
 | Embedding table | — | host RAM |
-| Vision encoder (mmproj F16) | 610 | — |
+| Vision encoder (mmproj F16; on the CPU since M1.6, see 5.1) | 610 | — |
 | Drafter (DSpark Q8_0, optional) | — | 481 |
 | Global KV, 64K (128K) | 816 (1,632) | 272 (544) |
 | Local KV + convolution state | 153 (30 local evaluations) | 51 (10) |
@@ -337,6 +337,7 @@ Measured in M1.4 (`docs/reports/m1.4-telemetry-mtp.md`):
 
 - Single active stream. The KV state of the most recent conversation stays resident.
 - Common prefix detection: a new request that shares a token prefix with resident state reuses it.
+- As built (M1.6): append-only. The session holds the last prompt and its output minus the final token; a prompt that extends exactly that is prefilled from where it ends, anything else is prefilled in full (the convolution and sliding-window state cannot be rewound). Image positions match only the same image content. Recipe and fields: `docs/contracts/ipc.md`.
 - **[decision]** KV snapshots to disk for fast chat switching are deferred until after Phase 6.
 
 ### 5.9 Correctness harness
@@ -345,6 +346,7 @@ Measured in M1.4 (`docs/reports/m1.4-telemetry-mtp.md`):
 - Every CUDA kernel has a unit test against the CPU kernel.
 - End-to-end: dual-GPU output matches the CPU reference under the same criterion.
 - Deterministic mode: fixed seed, fixed kernel selection, used by replay (section 6).
+- Vision (M1.6): the encoder matches llama.cpp's CPU encoder to cosine ≥ 0.99987 per token (mean 0.999997) on the fixed image set (`eval/vision/images`). Image prompts against the llama.cpp oracle: no decisive flips, worst 0.70 nats in the likely band; the FP32 CPU reference shows the same deviation at the same step, and the CUDA engine matches that reference within 0.05 nats.
 
 ### 5.10 Findings from the llama.cpp two-card investigation
 
@@ -621,8 +623,8 @@ A minimal chat page is brought up at the end of Phase 5 so the system is usable 
 | Decode slowdown with filled context | No worse than llama.cpp's best placement (about 12% from empty to 32K). **Open:** 13.6% in M1.4 (14.5% in M1.3); 2.1 ms, less than llama.cpp's 3.6 ms in absolute terms. Kept open for further attention work |
 | Telemetry overhead | ≤ 1% decode TPS with Tier A + B on. M1.4: +0.49% (empty context), +0.19% (65K) |
 | Time to first token, warm prefix | Dominated by new tokens only |
-| Rerank latency | Reported; candidate count tuned to keep retrieval under an agreed bound |
-| Engine recovery | Automatic restart and model reload after a fault |
+| Rerank latency | Reported; candidate count tuned to keep retrieval under an agreed bound. M1.6 (CPU, 6 threads, 512-token chunks): query embedding 20.7 ms; 30 candidates in 8.46 s (2,095 tok/s; llama.cpp CPU 23.2 s) |
+| Engine recovery | Automatic restart and model reload after a fault. M1.6: start to first `pong` 3.6 s (LLM role, also after `kill -9`), 0.31 s (aux role); exit statuses in `docs/contracts/ipc.md` |
 | Numerical agreement | Arg-max identical to reference on the validation set |
 
 Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.

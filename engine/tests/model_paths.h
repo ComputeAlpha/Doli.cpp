@@ -21,6 +21,17 @@ inline std::filesystem::path inkling_q4_path() {
   return model_dir() / "inkling-2-mini" / "Inkling-2-Mini-UD-Q4_K_M.gguf";
 }
 
+inline std::filesystem::path qwen3_embed_path() {
+  return model_dir() / "qwen3" / "Qwen3-Embedding-0.6B-Q8_0.gguf";
+}
+
+inline std::filesystem::path mmproj_path() {
+  return model_dir() / "inkling-2-mini" / "mmproj-F16.gguf";
+}
+inline std::filesystem::path qwen3_rerank_path() {
+  return model_dir() / "qwen3" / "qwen3-reranker-0.6b-q8_0.gguf";
+}
+
 // Checked-in fixtures (eval/oracle, eval/engine_prompts).
 inline std::filesystem::path source_dir() { return DOLI_SOURCE_DIR; }
 inline std::filesystem::path oracle_dir() {

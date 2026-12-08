@@ -859,6 +859,10 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
     }
     float* emb = first.embed.as<float>();
     for (i64 t = 0; t < T; ++t) {
+      if (const float* row = input_row(static_cast<i64>(off) + t)) {
+        std::memcpy(emb + t * E, row, sz(E) * sizeof(float));  // raw: no norm
+        continue;
+      }
       const auto id = tokens[off + sz(t)];
       cpu::dequantize_row(hm.token_embd.type, hm.token_embd.row(id), emb + t * E, E);
       cpu::rms_norm(emb + t * E, hm.token_embd_norm, emb + t * E, E, hp.rms_eps);

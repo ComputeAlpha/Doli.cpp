@@ -1,6 +1,6 @@
-# Telemetry wire format (draft)
+# Telemetry wire format (version 1)
 
-Status: **draft from M1.4**; frozen in M1.6 together with `ipc.md`. Producer: `doli-engine` (`engine/telemetry/`). Consumer: `doli-server` (Phase 2). Spec: 6.1–6.3.
+Status: **frozen 2026-12-08 (M1.6)**, together with `ipc.md`; drafted in M1.4. Producer: `doli-engine` (`engine/telemetry/`). Consumer: `doli-server` (Phase 2). Spec: 6.1–6.3. Changes after the freeze are additive only (new run-record fields, new metadata keys); the frame and ring layouts change only with a new `version`.
 
 All integers and floats are little-endian. Structures have no padding. FP16 fields are IEEE half precision.
 
@@ -43,7 +43,7 @@ Notes:
 
 ## Trace file
 
-Each `doli-run` writes `frames.trace` next to its run record (`run.json`). Layout:
+`doli-engine --runs DIR` writes one directory per `generate` job, `DIR/<run_id>/`, holding `run.json` and `frames.trace`. The `run_id` is reported in the job's `done` event (`ipc.md`). `doli-run` writes the same pair. The metadata JSON holds `engine_build`, `mode` and `prompt_tokens`. Layout:
 
 | Offset | Field | Type |
 |---|---|---|
@@ -77,7 +77,7 @@ RingSlot[capacity]:
 - **Producer, frame i:** set `slots[i % capacity].seq = 0`, write the frame, set `seq = i + 1` (release), then `head = i + 1` (release).
 - **Consumer, frame i:** read `seq` (acquire). If it is not `i + 1`, the frame was overwritten or not yet written. Otherwise copy the frame and read `seq` again; if it changed, the copy is torn and is discarded.
 
-Reference reader: `telemetry::ShmRing::read`.
+Reference reader: `telemetry::ShmRing::read`. `doli-engine --shm NAME` publishes the ring; frames go to the ring and to the run's trace file.
 
 ## Run record (`run.json`, version 1)
 
@@ -92,5 +92,27 @@ The run record lets `doli-replay` reproduce a run token for token. Fields:
 | `mode`, `global_kv`, `ubatch` | engine shape |
 | `engine_build`, `model`, `drafter` | provenance |
 | `stop_reason`, `prefill_ms`, `generate_ms` | outcome |
+| `version`, `id` | record version (1) and run id |
+| `reused` | prompt tokens taken from the session (prefix reuse); optional, default 0 |
+| `images` | `[{"pos", "rows", "key"}]`: image rows in the prompt; optional |
 
-Replay is exact only with the same engine build.
+Replay is exact only with the same engine build, for records with `reused` 0. A record with `images` cannot be replayed from the record alone (`doli-replay` refuses it).
+
+## Placement plan (JSON)
+
+Reported by `doli-engine` in `status.plan` and in the JSON output of `doli-bench`:
+
+```
+{ "mode": "64k", "feasible": true, ["reason": "…" when not feasible,]
+  "head": "edge" | "core",
+  "core": DEVICE, "edge": DEVICE,
+  "t2": { "kv_mib", "experts_mib", "pcie_mib_per_token", "kv_host_blocks": [layer, …] },
+  "t3": "unused" }
+
+DEVICE = { "index", "name", "sm", "free_mib", "reserved_mib",
+           "weights_mib", "head_mib", "kv_mib", "scratch_mib", "staging_mib",
+           "total_mib", "margin_mib",
+           "layers": [layer, …], "t2_expert_layers": [layer, …] }
+```
+
+All sizes are MiB (rounded down). On a single device, `core` and `edge` name the same card.

@@ -128,6 +128,10 @@ class Recorder {
   explicit Recorder(const Options& o);
   void push(std::span<const TokenFrame> frames);
   void flush();
+  // Starts a new trace file (closing the current one); the ring is kept.
+  // Used by the engine process, which writes one trace per run.
+  void begin_trace(const std::filesystem::path& path, std::string_view meta_json);
+  void end_trace();
   std::uint64_t frames() const noexcept { return n_; }
 
  private:

@@ -254,3 +254,76 @@ TEST_F(Spec, ReplayReproducesSampledRun) {
   doli::runtime::Generator replayer(s, nullptr);
   EXPECT_EQ(replayer.replay(again), rec.output);
 }
+
+// Prefix reuse (spec 5.8): after a run the session holds the prompt and the
+// output minus its last token, also when a speculative round stops early
+// (length limit inside a round); a follow-up prompt that extends it
+// prefills only the new tokens and continues like a fresh prefill.
+TEST_F(Spec, PrefixReuseContinuesLikeAFreshPrefill) {
+  ink::Engine engine(*target_, engine_options());
+  auto& s = engine.session();
+  mtp::CudaDrafter::Options dopt;
+  dopt.max_ctx = s.max_ctx();
+  mtp::CudaDrafter d(*dm_, engine.head_model(), dopt);
+  doli::runtime::Generator gen(s, &d);
+
+  doli::runtime::GenerateOptions go;
+  go.sampling.temperature = 0.0f;
+  for (int max : {7, 13, 29}) {  // lengths that end inside rounds
+    gen.forget();
+    go.max_tokens = max;
+    const auto rec = gen.generate(prompt_, go);
+    ASSERT_EQ(static_cast<int>(rec.output.size()), max);
+    EXPECT_EQ(rec.reused, 0);
+    std::vector<std::int32_t> held = prompt_;
+    held.insert(held.end(), rec.output.begin(), rec.output.end() - 1);
+    EXPECT_EQ(gen.resident(), held) << max;
+    EXPECT_EQ(s.n_past(), static_cast<std::int64_t>(held.size())) << max;
+  }
+
+  // Follow-up: a run on the first part of the oracle prompt (one output
+  // token, so the session holds exactly that part), then the whole prompt.
+  const std::vector<std::int32_t> head(prompt_.begin(), prompt_.end() - 12);
+  go.max_tokens = 1;
+  gen.generate(head, go);
+  ASSERT_EQ(gen.resident(), head);
+  go.max_tokens = 24;
+  const auto reused = gen.generate(prompt_, go);
+  EXPECT_EQ(reused.reused, static_cast<std::int64_t>(head.size()));
+
+  go.reuse_prefix = false;
+  const auto fresh = gen.generate(prompt_, go);
+  EXPECT_EQ(fresh.reused, 0);
+  // Different chunk shapes round differently; greedy picks agree here, and
+  // with the oracle's.
+  EXPECT_EQ(reused.output, fresh.output);
+  const std::vector<std::int32_t> want(oracle_.begin(), oracle_.begin() + 24);
+  EXPECT_EQ(reused.output, want);
+
+  // A prompt that diverges from what the session holds is prefilled in full.
+  go.reuse_prefix = true;
+  auto other = prompt_;
+  other[other.size() / 2] ^= 1;
+  const auto diverged = gen.generate(other, go);
+  EXPECT_EQ(diverged.reused, 0);
+}
+
+// Cancellation polled before each pick ends the run within the round.
+TEST_F(Spec, CancellationStopsWithinARound) {
+  ink::Engine engine(*target_, engine_options());
+  auto& s = engine.session();
+  mtp::CudaDrafter::Options dopt;
+  dopt.max_ctx = s.max_ctx();
+  mtp::CudaDrafter d(*dm_, engine.head_model(), dopt);
+  doli::runtime::Generator gen(s, &d);
+  doli::runtime::GenerateOptions go;
+  go.sampling.temperature = 0.0f;
+  go.max_tokens = 200;
+  int picks = 0;
+  go.accept = [&](std::int32_t) { ++picks; };
+  go.cancelled = [&] { return picks >= 10; };
+  const auto rec = gen.generate(prompt_, go);
+  EXPECT_EQ(rec.stop_reason, "cancelled");
+  EXPECT_EQ(rec.output.size(), 10u);
+  EXPECT_EQ(s.n_past(), static_cast<std::int64_t>(prompt_.size() + 9));
+}

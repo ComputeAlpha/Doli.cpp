@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <numeric>
@@ -215,6 +216,10 @@ std::vector<float> CpuSession::decode(std::span<const std::int32_t> tokens, bool
     // --- Embedding -------------------------------------------------------
     Buf cur(sz(c.T * E));
     for (i64 t = 0; t < c.T; ++t) {
+      if (const float* row = input_row(static_cast<i64>(off) + t)) {
+        std::memcpy(cur.data() + t * E, row, sz(E) * sizeof(float));  // raw: no norm
+        continue;
+      }
       const auto id = tokens[off + sz(t)];
       cpu::dequantize_row(model_.token_embd.type, model_.token_embd.row(id), cur.data() + t * E, E);
       cpu::rms_norm(cur.data() + t * E, model_.token_embd_norm, cur.data() + t * E, E, hp.rms_eps);

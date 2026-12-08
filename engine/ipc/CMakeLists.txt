@@ -1,7 +1,10 @@
-# Unix-socket protocol between doli-server and doli-engine: requests, token streams, cancellation.
-# Planned module (docs/doli_plan.md); interface-only until it has sources.
+# Unix-socket protocol between doli-server and doli-engine: framing, sockets,
+# connection threads. Contract: docs/contracts/ipc.md.
 
 doli_add_module(ipc
+  SOURCES
+    ipc.cpp
   DEPS
     doli::common
+    Threads::Threads
 )

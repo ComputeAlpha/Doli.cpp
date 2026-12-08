@@ -67,6 +67,10 @@ class Speculator {
  public:
   // Picks the next token from the target's top-k of one position.
   using Pick = std::function<std::int32_t(const inkling::CudaSession::TopK&)>;
+  // Whether a picked token ends the run (stop token, length, cancellation).
+  // A round stops picking after it and keeps no draft beyond it, so the
+  // session then holds exactly the tokens before the final one.
+  using Final = std::function<bool(std::int32_t)>;
 
   // Installs the feature sink on the session; the session must have been
   // built with the drafter's feature visits and verify_max >= n_max + 1.
@@ -81,7 +85,7 @@ class Speculator {
 
   // Emits at least one token after `last` (which must not have been run
   // yet); the last returned token is the new `last`.
-  std::vector<std::int32_t> next(std::int32_t last, const Pick& pick);
+  std::vector<std::int32_t> next(std::int32_t last, const Pick& pick, const Final& final = {});
 
   // The round next() just ran (for run records and telemetry).
   struct Round {
@@ -96,7 +100,7 @@ class Speculator {
   // plain step) instead of asking the drafter. Same forward-pass shapes, so
   // the same picks.
   std::vector<std::int32_t> replay(std::int32_t last, const Pick& pick,
-                                   const std::vector<std::int32_t>& draft);
+                                   const std::vector<std::int32_t>& draft, const Final& final = {});
 
   // Starts a new sequence. Cost estimates carry over; acceptance restarts.
   void reset();
@@ -105,8 +109,8 @@ class Speculator {
   int best_length() const;
 
  private:
-  std::vector<std::int32_t> round(std::int32_t last, const Pick& pick, int n_draft,
-                                  const std::vector<std::int32_t>* given = nullptr);
+  std::vector<std::int32_t> round(std::int32_t last, const Pick& pick, const Final& final,
+                                  int n_draft, const std::vector<std::int32_t>* given = nullptr);
   std::vector<std::int32_t> plain(std::int32_t last, const Pick& pick);
   int choose(int room);
 

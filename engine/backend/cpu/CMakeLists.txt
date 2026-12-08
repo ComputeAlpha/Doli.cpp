@@ -5,6 +5,7 @@ doli_add_module(backend_cpu
   SOURCES
     cpu_features.cpp
     ops.cpp
+    q8_gemm.cpp
     quant.cpp
     thread_pool.cpp
   DEPS

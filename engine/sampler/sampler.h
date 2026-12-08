@@ -4,8 +4,8 @@
 // penalties -> top-k -> top-p -> min-p -> temperature -> draw.
 // Temperature <= 0 means greedy (arg-max, lowest id on ties).
 //
-// Grammar / JSON constraints for tool calls are not implemented yet
-// (docs/doli_plan.md, M1.1 status).
+// The tool-call constraint is in grammar.h; it filters the candidates
+// before they reach the sampler.
 
 #include <cstdint>
 #include <random>

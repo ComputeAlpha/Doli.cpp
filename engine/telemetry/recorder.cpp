@@ -234,4 +234,10 @@ void Recorder::push(std::span<const TokenFrame> frames) {
 
 void Recorder::flush() { trace_.flush(); }
 
+void Recorder::begin_trace(const std::filesystem::path& path, std::string_view meta_json) {
+  trace_ = TraceWriter(path, meta_json);
+}
+
+void Recorder::end_trace() { trace_.close(); }
+
 }  // namespace doli::telemetry

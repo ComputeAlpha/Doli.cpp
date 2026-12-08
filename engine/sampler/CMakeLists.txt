@@ -1,8 +1,9 @@
-# Temperature, top-k, top-p, min-p and repetition penalties.
-# Grammar / JSON constraints for tool calls: not yet (docs/doli_plan.md, M1.1).
+# Temperature, top-k, top-p, min-p and repetition penalties; the tool-call
+# grammar constraint (grammar.h).
 
 doli_add_module(sampler
   SOURCES
+    grammar.cpp
     sampler.cpp
   DEPS
     doli::common
