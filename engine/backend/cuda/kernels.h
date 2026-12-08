@@ -76,6 +76,19 @@ void depth_mix(const MixStates& states, i64 T, i64 E, const float* query, int n_
 void control_update(float* cur, i64 cur_stride, const float* msg, i64 msg_stride, const float* gain,
                     const float* forget, i64 T, i64 E, cudaStream_t s);
 
+// The whole loop controller for a few tokens in two kernels:
+// g = [rms(cur), rms(msg)], d = down g, then control_update with
+// gain = gain_w d and forget = forget_w d. dctl: [T][down.n_out] scratch.
+// Needs F32 weights, T <= kCtlMaxTokens, rank <= 128 and 16-byte aligned
+// rows (loop_control_fusable).
+inline constexpr i64 kCtlMaxTokens = 8;
+bool loop_control_fusable(const Weight& down, const Weight& gain, const Weight& forget, i64 T,
+                          i64 E, const float* cur, i64 cur_stride, const float* msg,
+                          i64 msg_stride);
+void loop_control(float* cur, i64 cur_stride, const float* msg, i64 msg_stride, const Weight& down,
+                  const Weight& gain, const Weight& forget, i64 T, i64 E, float eps, float* dctl,
+                  cudaStream_t s);
+
 // Causal short convolution with residual, in place on x [T][C]; `state` is
 // [C][K-1] (oldest first) and is updated. `dyn` ([T][n_heads][K]) adds taps.
 // With `hist` ([C][hist_len], hist_len >= K-1+T), the whole input window

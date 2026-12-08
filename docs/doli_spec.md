@@ -225,7 +225,7 @@ Rules for the per-token path, taken from the llama.cpp investigation (section 5.
 1. No device-property, NVML or memory-info queries after initialisation. One `cudaGetDeviceProperties` call costs 0.8–1.9 ms on the 3080 Ti.
 2. Every loop pass's KV cache and convolution state lives on the same card as that layer's weights. No KV data ever crosses between cards.
 3. Each layer evaluation runs entirely on one card.
-- **[decision]** Sampling runs on the Titan V with only the chosen token id and the top-k logprobs copied to host.
+- **[decision]** Sampling runs on the Titan V with only the chosen token id and the top-k logprobs copied to host. **[decision 2026-12-08]** The sampler draws from the top 32 candidates (temperature, top-p, min-p applied within them); full-vocabulary sampling is not planned.
 
 ### 5.4 Device budget
 
@@ -323,6 +323,7 @@ KV spill design: global KV is stored in fixed-size blocks. When a device budget 
 - Drafter placement: Titan V, next to the LM head, whose weights it shares.
 - Reference: llama.cpp PR #32218, merged into the b12779 oracle. Unsloth measured about 1.1–1.2× over no drafter with greedy decoding there, so the auto-disable rule below matters.
 - Acceptance rate and net speed-up are reported in telemetry. The feature is switchable per request and disabled automatically when measured speed-up falls below 1.0.
+- **[decision 2026-12-08]** On by default in 32K mode; off by default in 64K mode (enabling it drops global KV to 8-bit); not available at 128K.
 
 Measured in M1.4 (`docs/reports/m1.4-telemetry-mtp.md`):
 
@@ -395,7 +396,7 @@ Requirement: capture must not reduce decode throughput by more than 1%, verified
 
 Implemented in M1.4:
 
-- **Frames** are a fixed 2,000 bytes, with Tier A and B fields. They cover generated tokens; prompt tokens have none. Wire format: `docs/contracts/telemetry.md`.
+- **Frames** are a fixed 2,000 bytes, with Tier A and B fields. They cover generated tokens; prompt tokens have none **[decision 2026-12-08]**. Wire format: `docs/contracts/telemetry.md`.
 - **Stage times** come from GPU global-timer stamps, which keep working inside replayed CUDA graphs.
 - **Tier C** is `doli-replay --tierc`. The logit lens applies the output norm and LM head to each visit's residual, not to the depth-mixed output state.
 

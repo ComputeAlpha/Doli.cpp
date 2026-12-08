@@ -5,8 +5,8 @@
 // of the weights and builds the pipelined CudaSession for a context mode.
 //
 // Context modes (spec 5.6):
-//   32k   FP16 global KV
-//   64k   FP16 global KV (default); 8-bit when the drafter is enabled, to
+//   32k   FP16 global KV; drafter on by default
+//   64k   FP16 global KV; 8-bit when the drafter is enabled (opt-in), to
 //         leave room for it on the edge device
 //   128k  8-bit global KV
 // A mode switch re-reads free memory and re-plans; weights are reloaded only
@@ -33,6 +33,9 @@ struct ModeSpec {
   kv::Storage global_kv = kv::Storage::F16;
   // Global KV precision when the drafter is loaded.
   kv::Storage global_kv_drafter = kv::Storage::F16;
+  // Whether the drafter loads unless the request says otherwise
+  // [decision 2026-12-08: on at 32k only; per request at 64k].
+  bool drafter_default = false;
 };
 
 class Engine {
@@ -49,7 +52,10 @@ class Engine {
     // Telemetry capture (spec 6.1).
     bool telemetry = false;
     int tier_b_every = 16;
-    int ubatch = 256;
+    // Prefill chunk size. 0: the largest of kAutoUbatch whose placement
+    // needs no spill (larger chunks read each expert's weights once for more
+    // tokens; scratch grows about 0.55 MiB per token and device).
+    int ubatch = 0;
     int kv_block_rows = 4096;
     bool cuda_graphs = true;
     int core_device = -1;  // -1: the sm_86 card
@@ -68,6 +74,9 @@ class Engine {
   // The model holding the LM head (the drafter's device).
   const CudaModel& head_model() const { return plan_.head_on_core ? *core_ : *edge_; }
   const placement::Plan& plan() const noexcept { return plan_; }
+  // The prefill chunk size in use (chosen at each (re)build when automatic).
+  int ubatch() const noexcept { return ubatch_; }
+  static constexpr int kAutoUbatch[] = {1024, 512, 256};
   const ModeSpec& mode() const noexcept { return mode_; }
   // Rebuilds the session for another context mode (the sequence is lost).
   void set_mode(const std::string& mode);
@@ -77,7 +86,7 @@ class Engine {
   static ModeSpec mode_spec(const std::string& name);
 
  private:
-  placement::Plan make_plan(const ModeSpec& m);
+  placement::Plan make_plan(const ModeSpec& m, int ubatch);
   void build(const ModeSpec& m);
 
   const Model& model_;
@@ -90,6 +99,7 @@ class Engine {
   std::unique_ptr<CudaModel> edge_, core_;
   std::unique_ptr<CudaSession> session_;
   double load_s_ = 0;
+  int ubatch_ = 0;
 };
 
 }  // namespace doli::inkling

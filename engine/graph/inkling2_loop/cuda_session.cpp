@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <coroutine>
 #include <cstring>
+#include <exception>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -24,12 +26,61 @@ using cuda::Arena;
 
 constexpr float kMixEps = 1e-6f;  // as in the CPU reference (llama.cpp's mix/control)
 constexpr int kBlockPool = 12;    // normalised blocks alive per stage within one chunk
-constexpr int kMaxHopBlocks = 6;  // blocks carried by one hand-off (at most 3 needed)
+// Blocks carried by one hand-off: at most 3 in the sequential schedule; the
+// pipelined prefill also hands back the blocks the receiving device held
+// before (it does not keep them between its two groups).
+constexpr int kMaxHopBlocks = kBlockPool;
 constexpr i64 kLogitRows = 16;    // LM-head rows computed per batch
 constexpr int kMaxStages = 2;
 constexpr std::size_t kReserveMargin = std::size_t{400} << 20;
 
 inline std::size_t sz(i64 v) { return static_cast<std::size_t>(v); }
+
+// One prefill chunk as a coroutine that suspends after enqueueing each device
+// group, so the pipelined prefill can interleave the groups of two chunks.
+class ChunkTask {
+ public:
+  struct promise_type {
+    std::exception_ptr error;
+    ChunkTask get_return_object() {
+      return ChunkTask(std::coroutine_handle<promise_type>::from_promise(*this));
+    }
+    std::suspend_always initial_suspend() noexcept { return {}; }
+    std::suspend_always final_suspend() noexcept { return {}; }
+    std::suspend_always yield_value(int) noexcept { return {}; }
+    void return_void() noexcept {}
+    void unhandled_exception() noexcept { error = std::current_exception(); }
+  };
+  ChunkTask() = default;
+  explicit ChunkTask(std::coroutine_handle<promise_type> h) : h_(h) {}
+  ChunkTask(ChunkTask&& o) noexcept : h_(std::exchange(o.h_, {})) {}
+  ChunkTask& operator=(ChunkTask&& o) noexcept {
+    if (this != &o) {
+      if (h_) h_.destroy();
+      h_ = std::exchange(o.h_, {});
+    }
+    return *this;
+  }
+  ChunkTask(const ChunkTask&) = delete;
+  ChunkTask& operator=(const ChunkTask&) = delete;
+  ~ChunkTask() {
+    if (h_) h_.destroy();
+  }
+  // Runs to the next group boundary (or the end); false once finished.
+  bool step() {
+    if (!h_ || h_.done()) return false;
+    h_.resume();
+    if (h_.promise().error) std::rethrow_exception(h_.promise().error);
+    return !h_.done();
+  }
+  void finish() {
+    while (step()) {
+    }
+  }
+
+ private:
+  std::coroutine_handle<promise_type> h_;
+};
 
 cuda::KvType kv_type(kv::Storage s) {
   return s == kv::Storage::F16 ? cuda::KvType::F16 : cuda::KvType::Q8_0;
@@ -205,6 +256,7 @@ struct Stage {
   cuda::DeviceBuffer conv_hist;      // convolution input windows (verify chunks)
   cuda::PinnedBuffer hop_out;        // outgoing hand-off staging
   cuda::Event hop_ready;             // recorded after the outgoing hand-off is in hop_out
+  cuda::Event in_done;               // pipelined prefill: incoming hand-off read from the sender
   cuda::Event done;                  // recorded after this stage's last group of a chunk
 
   std::vector<cuda::Event> ev_start, ev_end;  // per visit, for profiling
@@ -534,6 +586,7 @@ void CudaSession::init(std::vector<const CudaModel*> seg_models) {
       st.hop_out = cuda::PinnedBuffer(sz(i64{opt_.ubatch} * hp.n_embd) *
                                       (1 + kMaxHopBlocks + n_feat) * sizeof(float));
       st.hop_ready = cuda::Event(st.device);
+      st.in_done = cuda::Event(st.device);
     }
   }
   set_profile_layers(opt_.profile_layers);
@@ -761,14 +814,29 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
     }
   };
 
-  for (std::size_t off = 0; off < tokens.size(); off += sz(opt_.ubatch)) {
+  // Pipelined prefill (two devices, prefix/suffix on one, core on the other):
+  // the edge device runs chunk k+1's prefix before chunk k's suffix, so the
+  // core device goes from one chunk to the next without waiting for the
+  // suffix and the next prefix. Each group starts from an empty block pool
+  // on its device (blocks and drafter features it held before come back
+  // with the hand-off), and a sender's hand-off buffer is rewritten only
+  // after the receiver read it.
+  // Results are identical to the sequential schedule.
+  const std::size_t n_chunks = (tokens.size() + sz(opt_.ubatch) - 1) / sz(opt_.ubatch);
+  const bool pipe = n_chunks > 1 && !verifying_ && !prof && !visit_hook_ && I.groups.size() == 3 &&
+                    I.seg_stage[kPrefix] == I.seg_stage[kSuffix] &&
+                    I.seg_stage[kPrefix] != I.seg_stage[kCore] &&
+                    I.seg_stage[kHead] == I.seg_stage[kSuffix];
+  const i64 past0 = n_past_;
+
+  auto chunk = [&](std::size_t off) -> ChunkTask {
     const i64 T = static_cast<i64>(std::min(tokens.size() - off, sz(opt_.ubatch)));
-    const i64 p0 = n_past_;
+    const i64 p0 = past0 + static_cast<i64>(off);
     const bool last_chunk = off + sz(T) == tokens.size();
     // A single-token step reads its position from device memory and splits
     // attention for max_ctx keys, so its launches do not depend on the
     // position and each group can be replayed as a graph.
-    const bool step = T == 1 && !verifying_;
+    const bool step = T == 1 && !verifying_ && !pipe;
     // Fixed-shape chunks (single steps, verify chunks) read their position
     // from device memory and split attention for max_ctx keys, so their
     // launches do not depend on the position and can be replayed as graphs.
@@ -795,11 +863,14 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       cpu::dequantize_row(hm.token_embd.type, hm.token_embd.row(id), emb + t * E, E);
       cpu::rms_norm(emb + t * E, hm.token_embd_norm, emb + t * E, E, hp.rms_eps);
     }
-    // Each stage's previous chunk must have read its pos_host before it changes.
-    for (auto& st : I.stages) {
-      cuda::DeviceGuard guard(st->device);
-      DOLI_CUDA_CHECK(cudaEventSynchronize(st->done.get()));
-      *st->pos_host.as<i64>() = p0;
+    // Each stage's previous chunk must have read its pos_host before it
+    // changes. Prefill chunks do not read it (pipelined: not written).
+    if (!pipe) {
+      for (auto& st : I.stages) {
+        cuda::DeviceGuard guard(st->device);
+        DOLI_CUDA_CHECK(cudaEventSynchronize(st->done.get()));
+        *st->pos_host.as<i64>() = p0;
+      }
     }
 
     // --- Flow state across groups (host-side bookkeeping) -----------------------
@@ -814,7 +885,9 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       std::vector<int> feats;           // drafter features after the blocks
     } hop;
     int visit = 0;
-    for (auto& st : I.stages) st->pool_next = 0;
+    if (!pipe) {
+      for (auto& st : I.stages) st->pool_next = 0;
+    }
     const int n_feat = static_cast<int>(opt_.feature_visits.size());
     std::vector<int> feat_stage(sz(n_feat), -1);  // stage holding each feature this chunk
     auto feature_of = [&](int v) {
@@ -884,6 +957,12 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       Bufs& b = S().b;
       const cudaStream_t s = S().stream.get();
       const auto ci = sz(c);
+      if (cuda::loop_control_fusable(lw.ctrl_down[ci], lw.ctrl_gain[ci], lw.ctrl_forget[ci], T, E,
+                                     cur_x, cur_stride, msg, 4 * E)) {
+        cuda::loop_control(cur_x, cur_stride, msg, 4 * E, lw.ctrl_down[ci], lw.ctrl_gain[ci],
+                           lw.ctrl_forget[ci], T, E, kMixEps, b.dctl, s);
+        return;
+      }
       cuda::rms_norm(cur_x, cur_stride, nullptr, b.g, 2 * E, T, E, kMixEps, s);
       cuda::rms_norm(msg, 4 * E, nullptr, b.g + E, 2 * E, T, E, kMixEps, s);
       cuda::mat_mul(lw.ctrl_down[ci], b.g, T, 2 * E, b.dctl, hp.gate_rank, s);
@@ -1234,6 +1313,7 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
                                           sz(E) * 4, sz(T), cudaMemcpyHostToDevice, s));
         feat_stage[sz(f)] = cur;
       }
+      if (pipe) st.in_done.record(s);
     };
     // Puts x and the live blocks stage `to` lacks into this stage's hop_out.
     auto hop_out = [&](int to) {
@@ -1242,6 +1322,8 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       float* h = st.hop_out.as<float>();
       hop = {};
       hop.from = cur;
+      // Pipelined: the receiver must have read this buffer's previous contents.
+      if (pipe) DOLI_CUDA_CHECK(cudaStreamWaitEvent(s, I.stages[sz(to)]->in_done.get(), 0));
       DOLI_CUDA_CHECK(cudaMemcpyAsync(h, x, sz(T * E) * 4, cudaMemcpyDeviceToHost, s));
       for (const std::size_t i : ids) {  // blocks still in use downstream
         if (blocks[i].on[sz(to)]) continue;
@@ -1252,8 +1334,10 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
                                         cudaMemcpyDeviceToHost, s));
         hop.blocks.push_back(i);
       }
-      // Drafter features travel towards the head device.
-      if (cur != head_idx) {
+      // Drafter features travel towards the head device. Pipelined, they
+      // also leave it: the next chunk's prefix reuses its feature buffer
+      // before this chunk's suffix, so they come back with the core's hand-off.
+      if (cur != head_idx || pipe) {
         for (int f = 0; f < n_feat; ++f) {
           if (feat_stage[sz(f)] != cur) continue;
           const std::size_t at = sz(T * E) * (1 + hop.blocks.size() + hop.feats.size());
@@ -1272,8 +1356,12 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       const auto [s0, s1] = I.groups[g];
       cur = I.seg_stage[sz(s0)];
       Stage& st = S();
-      DOLI_CUDA_CHECK(cudaMemcpyAsync(st.pos_dev.data(), st.pos_host.data(), sizeof(i64),
-                                      cudaMemcpyHostToDevice, st.stream.get()));
+      if (pipe) {
+        st.pool_next = 0;
+      } else {
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(st.pos_dev.data(), st.pos_host.data(), sizeof(i64),
+                                        cudaMemcpyHostToDevice, st.stream.get()));
+      }
       if (g == 0) {
         x = st.b.x;
         attn_out = st.b.attn_out;
@@ -1282,6 +1370,11 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       }
       for (int sgm = s0; sgm < s1; ++sgm) segment(sgm);
       if (g + 1 < I.groups.size()) hop_out(I.seg_stage[sz(I.groups[g + 1].first)]);
+      // Pipelined: this device's pool is reused by its next group (of either
+      // chunk); blocks still needed travel with the hand-offs.
+      if (pipe) {
+        for (auto& lb : blocks) lb.on[sz(cur)] = nullptr;
+      }
       if (tel_on) {
         DOLI_CUDA_CHECK(cudaMemcpyAsync(st.tel_host.data(), st.tel.data(), I.tl.total,
                                         cudaMemcpyDeviceToHost, st.stream.get()));
@@ -1290,6 +1383,7 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
 
     // --- Run the groups in order, each on its device ----------------------------------
     for (std::size_t g = 0; g < I.groups.size(); ++g) {
+     {
       Stage& st = *I.stages[sz(I.seg_stage[sz(I.groups[g].first)])];
       cuda::DeviceGuard guard(st.device);
       const cudaStream_t s = st.stream.get();
@@ -1335,6 +1429,8 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       if (g == 0) st.embed_free.record(s);
       if (g + 1 < I.groups.size()) st.hop_ready.record(s);
       st.done.record(s);
+     }
+      co_yield static_cast<int>(g);
     }
     n_past_ += T;
     tel_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - chunk_t0)
@@ -1386,6 +1482,25 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
         Stage& st = *I.stages[sz(I.seg_stage[sz(sgm)])];
         I.visit_ms[sz(v)] = cuda::Event::elapsed_ms(st.ev_start[sz(v)], st.ev_end[sz(v)]);
       }
+    }
+  };
+
+  if (!pipe) {
+    for (std::size_t off = 0; off < tokens.size(); off += sz(opt_.ubatch)) chunk(off).finish();
+  } else {
+    // Group order: P0 C0 | P1 S0 C1 | P2 S1 C2 | ... | S(n-1).
+    ChunkTask now = chunk(0);
+    now.step();  // prefix 0
+    now.step();  // core 0
+    for (std::size_t k = 0; k < n_chunks; ++k) {
+      ChunkTask next;
+      if (k + 1 < n_chunks) {
+        next = chunk((k + 1) * sz(opt_.ubatch));
+        next.step();  // prefix k+1
+      }
+      now.finish();  // suffix and head k, then its results
+      if (k + 1 < n_chunks) next.step();  // core k+1
+      now = std::move(next);
     }
   }
   // The forward pass is done when every stage's last group is; work queued

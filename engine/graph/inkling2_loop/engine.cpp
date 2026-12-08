@@ -23,9 +23,9 @@ cuda::DeviceInfo pick(const std::vector<cuda::DeviceInfo>& devs, int index, int 
 
 ModeSpec Engine::mode_spec(const std::string& name) {
   using kv::Storage;
-  if (name == "32k") return {name, 32768, Storage::F16, Storage::F16};
-  if (name == "64k") return {name, 65536, Storage::F16, Storage::Q8_0};
-  if (name == "128k") return {name, 131072, Storage::Q8_0, Storage::Q8_0};
+  if (name == "32k") return {name, 32768, Storage::F16, Storage::F16, true};
+  if (name == "64k") return {name, 65536, Storage::F16, Storage::Q8_0, false};
+  if (name == "128k") return {name, 131072, Storage::Q8_0, Storage::Q8_0, false};
   throw std::invalid_argument("unknown context mode '" + name + "' (32k, 64k, 128k)");
 }
 
@@ -56,11 +56,11 @@ Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::m
 
 Engine::~Engine() = default;
 
-placement::Plan Engine::make_plan(const ModeSpec& m) {
+placement::Plan Engine::make_plan(const ModeSpec& m, int ubatch) {
   const auto& hp = model_.hp;
   CudaSession::Options so;
   so.max_ctx = m.max_ctx;
-  so.ubatch = opt_.ubatch;
+  so.ubatch = ubatch;
   so.global_kv = m.global_kv;
   so.feature_visits = opt_.feature_visits;
   so.verify_max = opt_.verify_max;
@@ -85,7 +85,7 @@ placement::Plan Engine::make_plan(const ModeSpec& m) {
   lp.n_values = hp.n_embd_kv();
   lp.max_ctx = m.max_ctx;
   lp.n_swa = hp.n_swa;
-  lp.ubatch = opt_.ubatch;
+  lp.ubatch = ubatch;
   lp.global = m.global_kv;
   lp.local = so.local_kv;
   const auto layout = kv::make_layout(lp);
@@ -138,7 +138,17 @@ void Engine::build(const ModeSpec& spec) {
   if (opt_.drafter) m.global_kv = m.global_kv_drafter;
   if (opt_.global_kv) m.global_kv = *opt_.global_kv;
   session_.reset();
-  auto plan = make_plan(m);
+  // Largest prefill chunk that places without spill; the smallest candidate
+  // is taken as it comes (it may spill, as before automatic sizing).
+  std::vector<int> sizes(std::begin(kAutoUbatch), std::end(kAutoUbatch));
+  if (opt_.ubatch > 0) sizes = {opt_.ubatch};
+  placement::Plan plan;
+  int ubatch = sizes.back();
+  for (int u : sizes) {
+    plan = make_plan(m, u);
+    ubatch = u;
+    if (plan.feasible && !plan.spills()) break;
+  }
   if (!plan.feasible) throw ModelError("placement for " + m.name + ": " + plan.reason);
 
   const bool reload = !edge_ || plan.head_on_core != plan_.head_on_core ||
@@ -165,7 +175,7 @@ void Engine::build(const ModeSpec& spec) {
 
   CudaSession::Options so;
   so.max_ctx = m.max_ctx;
-  so.ubatch = opt_.ubatch;
+  so.ubatch = ubatch;
   so.global_kv = m.global_kv;
   so.cuda_graphs = opt_.cuda_graphs;
   so.kv_block_rows = opt_.kv_block_rows;
@@ -177,6 +187,7 @@ void Engine::build(const ModeSpec& spec) {
   session_ = std::make_unique<CudaSession>(*edge_, *core_, so, plan.head_on_core);
   plan_ = std::move(plan);
   mode_ = m;
+  ubatch_ = ubatch;
 }
 
 void Engine::set_mode(const std::string& mode) { build(mode_spec(mode)); }

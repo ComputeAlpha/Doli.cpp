@@ -1,6 +1,6 @@
 # Telemetry wire format (draft)
 
-Status: **draft from M1.4**; frozen in M1.5 together with `ipc.md`. Producer: `doli-engine` (`engine/telemetry/`). Consumer: `doli-server` (Phase 2). Spec: 6.1–6.3.
+Status: **draft from M1.4**; frozen in M1.6 together with `ipc.md`. Producer: `doli-engine` (`engine/telemetry/`). Consumer: `doli-server` (Phase 2). Spec: 6.1–6.3.
 
 All integers and floats are little-endian. Structures have no padding. FP16 fields are IEEE half precision.
 

@@ -184,8 +184,10 @@ TEST(CudaKernels, MatMulMatchesCpu) {
   for (const auto& d : devices()) {
     cu::DeviceGuard g(d.index);
     std::mt19937 rng(2);
-    for (GgmlType t : kTypes) {
-      const i64 n_in = 768, n_out = 200;  // n_out not a multiple of the tile
+    // n_out not a multiple of the tile; 24: the narrow-output kernel (float weights).
+    for (GgmlType t : kTypes)
+    for (const i64 n_out : {i64{200}, i64{24}}) {
+      const i64 n_in = 768;
       const auto w = random_weights(rng, t, n_in, n_out);
       const auto dw = upload(d.index, w);
       for (i64 n_tok : {i64{1}, i64{3}, i64{8}, i64{9}, i64{70}}) {
@@ -198,9 +200,13 @@ TEST(CudaKernels, MatMulMatchesCpu) {
         DOLI_CUDA_CHECK(cudaMemset(dy.data(), 0, ref.size() * 4));
         cu::mat_mul(gpu_weight(t, n_in, n_out, dw), dx.as<float>(), n_tok, xs, dy.as<float>(), ys,
                     nullptr);
-        expect_close(download<float>(dy, ref.size()), ref, 1e-5,
+        // Quantized weights with more than 8 tokens run on the tensor cores
+        // (FP16 operands, FP32 accumulate).
+        const bool tc = n_tok > 8 && (t == GgmlType::Q8_0 || t == GgmlType::Q5_K ||
+                                      t == GgmlType::NVFP4);
+        expect_close(download<float>(dy, ref.size()), ref, tc ? 1e-3 : 1e-5,
                      d.name + " " + std::string(doli::gguf::type_traits(t).name) + " n_tok " +
-                         std::to_string(n_tok));
+                         std::to_string(n_tok) + " n_out " + std::to_string(n_out));
       }
     }
   }
@@ -292,7 +298,8 @@ TEST(CudaKernels, MoeBlockMatchesCpu) {
                 y[static_cast<std::size_t>(i)] * wk * dn_scale[e];
         }
       }
-      expect_close(got, ref, 2e-5, d.name + " MoE T " + std::to_string(T));
+      // 320 rows: tensor-core GEMM (FP16 operands).
+      expect_close(got, ref, P > 256 ? 2e-3 : 2e-5, d.name + " MoE T " + std::to_string(T));
     }
   }
 }
@@ -363,6 +370,44 @@ TEST(CudaKernels, NormsMixAndControlMatchCpu) {
       }
     }
     expect_close(download<float>(dcur, cur.size()), cur, 1e-6, d.name + " control_update");
+
+    // Fused controller (decode path) against the unfused kernels.
+    const i64 R = 64;
+    const auto wdn = randn(rng, static_cast<std::size_t>(R * 2 * E), 0.02f);
+    const auto wgn = randn(rng, static_cast<std::size_t>(E * R), 0.1f);
+    const auto wfg = randn(rng, static_cast<std::size_t>(E * R), 0.1f);
+    const auto ddn = upload(d.index, wdn), dgn = upload(d.index, wgn), dfg = upload(d.index, wfg);
+    auto weight = [](const cu::DeviceBuffer& b, i64 n_in, i64 n_out) {
+      cu::Weight cw;
+      cw.type = doli::gguf::GgmlType::F32;
+      cw.n_in = n_in;
+      cw.n_out = n_out;
+      cw.row_stride = static_cast<std::size_t>(n_in) * 4;
+      cw.data = b.data();
+      return cw;
+    };
+    const auto Wd = weight(ddn, 2 * E, R), Wg = weight(dgn, R, E), Wf = weight(dfg, R, E);
+    const auto c0 = randn(rng, static_cast<std::size_t>(T * E));
+    auto fused = upload(d.index, c0), plain = upload(d.index, c0);
+    cu::DeviceBuffer gbuf(d.index, static_cast<std::size_t>(T * 2 * E) * 4),
+        dctl(d.index, static_cast<std::size_t>(T * R) * 4),
+        gn(d.index, static_cast<std::size_t>(T * E) * 4),
+        fg(d.index, static_cast<std::size_t>(T * E) * 4);
+    const float* m1 = dmsg.as<float>() + E;
+    cu::rms_norm(plain.as<float>(), E, nullptr, gbuf.as<float>(), 2 * E, T, E, 1e-6f, nullptr);
+    cu::rms_norm(m1, 4 * E, nullptr, gbuf.as<float>() + E, 2 * E, T, E, 1e-6f, nullptr);
+    cu::mat_mul(Wd, gbuf.as<float>(), T, 2 * E, dctl.as<float>(), R, nullptr);
+    cu::mat_mul(Wg, dctl.as<float>(), T, R, gn.as<float>(), E, nullptr);
+    cu::mat_mul(Wf, dctl.as<float>(), T, R, fg.as<float>(), E, nullptr);
+    cu::control_update(plain.as<float>(), E, m1, 4 * E, gn.as<float>(), fg.as<float>(), T, E,
+                       nullptr);
+    ASSERT_TRUE(cu::loop_control_fusable(Wd, Wg, Wf, T, E, fused.as<float>(), E, m1, 4 * E));
+    EXPECT_FALSE(cu::loop_control_fusable(Wd, Wg, Wf, cu::kCtlMaxTokens + 1, E,
+                                          fused.as<float>(), E, m1, 4 * E));
+    cu::loop_control(fused.as<float>(), E, m1, 4 * E, Wd, Wg, Wf, T, E, 1e-6f, dctl.as<float>(),
+                     nullptr);
+    expect_close(download<float>(fused, c0.size()), download<float>(plain, c0.size()), 2e-5,
+                 d.name + " loop_control");
   }
 }
 
@@ -378,7 +423,7 @@ TEST(CudaKernels, ShortConvMatchesCpu) {
       auto dstate = upload(d.index, state);
       const auto dw = upload(d.index, w);
       // Two chunks, so the state carries over.
-      for (i64 T : {i64{7}, i64{1}}) {
+      for (i64 T : {i64{7}, i64{1}, i64{9}, i64{150}}) {  // 9+: tiled kernel
         auto x = randn(rng, static_cast<std::size_t>(T * C));
         const auto taps = randn(rng, static_cast<std::size_t>(T * heads * K), 0.5f);
         auto dx = upload(d.index, x);
@@ -474,14 +519,23 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       cu::KvType kv;
       i64 p0, T;
       int host_blocks;  // leading 64-row blocks kept in pinned host memory (KV spill)
+      bool dev_pos = false;  // position from device memory, splits for max_keys (graphs)
     };
     for (const Case c :
          {Case{true, cu::KvType::F16, 300, 6, 0}, Case{false, cu::KvType::F16, 300, 6, 0},
           Case{false, cu::KvType::Q8_0, 700, 1, 0}, Case{true, cu::KvType::F16, 0, 9, 0},
           Case{false, cu::KvType::F16, 5000, 1, 0}, Case{false, cu::KvType::Q8_0, 1000, 5, 9},
-          Case{false, cu::KvType::F16, 500, 1, 3}}) {
+          Case{false, cu::KvType::F16, 500, 1, 3},
+          // 16+ rows: the tiled tensor-core kernel (prefill chunks).
+          Case{true, cu::KvType::F16, 100, 40, 0}, Case{true, cu::KvType::F16, 0, 50, 0},
+          Case{false, cu::KvType::F16, 300, 70, 0}, Case{false, cu::KvType::Q8_0, 1000, 33, 9},
+          Case{true, cu::KvType::Q8_0, 200, 16, 0}, Case{false, cu::KvType::F16, 2000, 64, 0, true},
+          Case{true, cu::KvType::F16, 150, 48, 0, true},
+          // 128+ rows: one key split, output written by the tiled kernel.
+          Case{false, cu::KvType::F16, 400, 150, 0}, Case{true, cu::KvType::F16, 100, 200, 0, true},
+          Case{false, cu::KvType::Q8_0, 300, 130, 2}, Case{true, cu::KvType::F16, 0, 129, 0}}) {
       const i64 n_swa = 64, extent = c.swa ? n_swa : 40;
-      const i64 cap = c.swa ? n_swa + 16 : c.p0 + c.T;
+      const i64 cap = c.swa ? n_swa + std::max<i64>(16, c.T) : c.p0 + c.T;
       const int block_rows = 64;
       const std::size_t rb = cu::kv_row_bytes(c.kv, n_kv);
       const std::size_t block_bytes = rb * block_rows;
@@ -569,7 +623,11 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       const auto rel = randn(rng, static_cast<std::size_t>(extent * n_rel), 0.3f);
       const auto dq = upload(d.index, q), dr = upload(d.index, r), ds = upload(d.index, sinks),
                  drel = upload(d.index, rel);
-      const std::size_t pf = cu::attention_scratch_floats(c.T, H, D, c.p0 + c.T);
+      const i64 max_keys = c.dev_pos ? c.p0 + c.T + 3000 : 0;
+      const std::size_t pf =
+          cu::attention_scratch_floats(c.T, H, D, c.dev_pos ? max_keys : c.p0 + c.T);
+      const std::vector<i64> pos_host{c.p0};
+      const auto dpos = upload(d.index, pos_host);
       cu::DeviceBuffer part(d.index, pf * 4),
           out(d.index, static_cast<std::size_t>(c.T * H * D) * 4);
       cu::AttnParams ap;
@@ -590,10 +648,15 @@ TEST(CudaKernels, KvStoreAndAttentionMatchCpu) {
       ap.out = out.as<float>();
       ap.partial = part.as<float>();
       ap.partial_floats = pf;
+      if (c.dev_pos) {
+        ap.p0_dev = dpos.as<i64>();
+        ap.max_keys = max_keys;
+      }
       cu::attention(ap, nullptr);
       const auto ref = ref_attention(q, r, sinks, kf, vf, rel, c.T, c.p0, H, Hkv, D, n_rel, cap,
                                      c.swa, n_swa, extent);
-      expect_close(download<float>(out, ref.size()), ref, 2e-5,
+      // 16+ rows: FP16 Q and probabilities on the tensor cores.
+      expect_close(download<float>(out, ref.size()), ref, c.T >= 16 ? 1e-3 : 2e-5,
                    d.name + (c.swa ? " swa" : " global") + " p0 " + std::to_string(c.p0) +
                        " host blocks " + std::to_string(n_host));
     }

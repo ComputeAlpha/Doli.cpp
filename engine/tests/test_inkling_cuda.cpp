@@ -10,6 +10,7 @@
 #include <gtest/gtest.h>
 
 #include "backend/cpu/thread_pool.h"
+#include "backend/cuda/cuda_check.h"
 #include "backend/cuda/device.h"
 #include "common/json.h"
 #include "gguf/gguf.h"
@@ -219,6 +220,54 @@ TEST_F(InklingDual, MatchesOracleWithGraphReplay) {
   EXPECT_EQ(session.decode(p), first);
 }
 
+// Pipelined prefill (next chunk's prefix before this chunk's suffix) gives
+// exactly the logits of the sequential schedule (forced by layer profiling).
+TEST_F(InklingDual, PipelinedPrefillIsExact) {
+  const auto p = prompt();
+  ink::CudaSession::Options so;
+  so.max_ctx = static_cast<std::int64_t>(p.size()) + 4;
+  so.ubatch = 16;
+  ink::CudaSession piped(*edge_, *core_, so);
+  so.profile_layers = true;
+  ink::CudaSession seq(*edge_, *core_, so);
+  const auto a = piped.decode(p, true);
+  const auto b = seq.decode(p, true);
+  ASSERT_EQ(a.size(), p.size() * static_cast<std::size_t>(model_->hp.n_vocab));
+  EXPECT_EQ(a, b);
+  const std::int32_t next = static_cast<std::int32_t>(argmax(std::vector<float>(
+      a.end() - model_->hp.n_vocab, a.end())));
+  EXPECT_EQ(piped.decode(std::span<const std::int32_t>(&next, 1)),
+            seq.decode(std::span<const std::int32_t>(&next, 1)));
+}
+
+// Drafter features of a pipelined prefill (they leave the head device and
+// come back with the core's hand-off) equal the sequential schedule's.
+TEST_F(InklingDual, PipelinedPrefillFeaturesAreExact) {
+  const auto p = prompt();
+  const auto& hp = model_->hp;
+  ink::CudaSession::Options so;
+  so.max_ctx = static_cast<std::int64_t>(p.size()) + 4;
+  so.ubatch = 16;
+  so.feature_visits = {5, 23, 41, hp.n_slots()};
+  const std::size_t nf = so.feature_visits.size();
+  auto run = [&](bool sequential) {
+    so.profile_layers = sequential;
+    ink::CudaSession session(*edge_, *core_, so);
+    std::vector<float> all;
+    session.set_feature_sink([&](std::int64_t, std::int64_t T, const float* f, cudaStream_t s) {
+      std::vector<float> h(static_cast<std::size_t>(T) * nf * static_cast<std::size_t>(hp.n_embd));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(h.data(), f, h.size() * 4, cudaMemcpyDeviceToHost, s));
+      DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+      all.insert(all.end(), h.begin(), h.end());
+    });
+    session.decode(p);
+    return all;
+  };
+  const auto piped = run(false);
+  ASSERT_EQ(piped.size(), p.size() * nf * static_cast<std::size_t>(hp.n_embd));
+  EXPECT_EQ(piped, run(true));
+}
+
 // KV blocks in pinned host memory change where bytes live, not the result.
 TEST_F(InklingDual, KvSpillIsExact) {
   const auto p = prompt();
@@ -283,6 +332,9 @@ TEST_F(InklingEngine, ModeSwitchReplansAndKeepsWorking) {
   EXPECT_EQ(e.mode().global_kv, doli::kv::Storage::F16);
   EXPECT_EQ(ink::Engine::mode_spec("64k").global_kv_drafter, doli::kv::Storage::Q8_0);
   EXPECT_EQ(ink::Engine::mode_spec("128k").global_kv, doli::kv::Storage::Q8_0);
+  EXPECT_TRUE(ink::Engine::mode_spec("32k").drafter_default);
+  EXPECT_FALSE(ink::Engine::mode_spec("64k").drafter_default);
+  EXPECT_FALSE(ink::Engine::mode_spec("128k").drafter_default);
   EXPECT_EQ(e.last_load_seconds(), 0.0) << "weights should stay where they are";
   EXPECT_EQ(argmax(e.session().decode(p)), oracle);
   EXPECT_NE(e.plan().to_json().find("\"64k\""), std::string::npos);
@@ -290,10 +342,29 @@ TEST_F(InklingEngine, ModeSwitchReplansAndKeepsWorking) {
 
 // Reduced budgets push global KV, then experts, to pinned host memory (T2).
 // Placement changes where bytes live, never the result.
+// Automatic chunk size: the largest candidate without spill; a smaller
+// budget picks a smaller chunk rather than moving KV to host memory.
+TEST_F(InklingEngine, AutomaticUbatchAvoidsSpill) {
+  ink::Engine::Options o;
+  o.mode = "32k";
+  std::size_t core_need = 0;
+  {
+    ink::Engine e(*model_, o);
+    EXPECT_EQ(e.ubatch(), ink::Engine::kAutoUbatch[0]);
+    EXPECT_FALSE(e.plan().spills());
+    core_need = e.plan().core_use.total() + e.plan().core.reserved_bytes;
+  }
+  o.core_budget = core_need - (std::size_t{200} << 20);
+  ink::Engine e(*model_, o);
+  EXPECT_LT(e.ubatch(), ink::Engine::kAutoUbatch[0]);
+  EXPECT_FALSE(e.plan().spills());
+}
+
 TEST_F(InklingEngine, SpillUnderReducedBudgetsIsExact) {
   const auto p = prompt();
   ink::Engine::Options o;
   o.mode = "32k";
+  o.ubatch = 256;  // fixed: automatic sizing would shrink chunks instead of spilling
   std::vector<float> ref;
   std::size_t core_need = 0;
   {

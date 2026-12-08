@@ -6,7 +6,7 @@ The spec's delivery table (section 10) lists nine phases (0–8). This plan grou
 
 | Major phase | Branch | Spec phases absorbed | Ends with |
 |---|---|---|---|
-| **1. LLM backend** | `phase-1/llm-engine` | 0, 1, 2, 3, 4, engine parts of 8 | `doli-engine --role=llm` running Inkling 2 Mini on both GPUs, verified against llama.cpp, frozen IPC + telemetry contract |
+| **1. LLM backend** | `phase-1/llm-engine` | 0, 1, 2, 3, 4, engine parts of 6 and 8 | `doli-engine --role=llm` and `--role=aux` running Inkling 2 Mini on both GPUs, verified against llama.cpp, frozen IPC + telemetry contract |
 | **2. Platform backend** | `phase-2/platform` | 5, 6 (incl. aux engine role), server parts of 8 | `doli-server` with full API, RAG, agent loop and tools, tested end to end against the real engine; frozen HTTP/SSE contract |
 | **3. Frontend** | `phase-3/frontend` | 7, rest of 8 | React/TS app feature-complete against spec section 9; whole-system soak and packaging |
 
@@ -51,7 +51,7 @@ GPU and model tests cannot run in hosted CI, so every test is labelled and run l
 
 ## Phase 1 — LLM backend build and verification
 
-**Branch:** `phase-1/llm-engine` · **Spec phases:** 0, 1, 2, 3, 4 · **Directories:** `engine/`, `deploy/` (toolchain only), `bench/`
+**Branch:** `phase-1/llm-engine` · **Spec phases:** 0, 1, 2, 3, 4 · **Directories:** `engine/` (both roles), `deploy/` (toolchain only), `bench/`
 
 Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M.gguf`, places it across both GPUs as in spec 5.3, decodes faster than the 33.5 tok/s floor at 64K, emits telemetry at ≤ 1% cost, and is proven numerically correct against llama.cpp.
 
@@ -151,13 +151,32 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 - **Drafter:** 1.07× at 64K and 1.05× at 32K over 13 prompts. The draft length adapts per round, falling to plain steps where drafting does not pay. The output always equals plain decoding. Acceptance matches llama.cpp's on the same prompts.
 - **Decode:** 64.0 / 56.3 / 50.8 tok/s at 0 / 32K / 65K. The empty-to-32K slowdown is 13.6% (M1.3: 14.5%).
 - **Not done (carried from M1.3):** tensor-core prefill, tiled prefill attention, prefill overlap of the two cards, decode fusion.
-- **Pending decisions:** drafter default per mode, sampling candidates, prompt-token telemetry, where the carried performance work goes.
+- **Decisions (2026-12-08):**
+  - Drafter on by default at 32K only; per request at 64K (where it forces 8-bit global KV); never at 128K.
+  - Sampling keeps the top-32 candidate set (same trade-off as llama.cpp's GPU sampling).
+  - Prompt tokens get no telemetry frames.
+  - The carried performance work becomes M1.5, benchmarked before Phase 2.
+  - The aux engine role (Qwen3 embedding and reranker) moves from M2.3 into Phase 1 (M1.6).
 - Report: `docs/reports/m1.4-telemetry-mtp.md`. Draft wire format: `docs/contracts/telemetry.md`.
 
-### M1.5 Vision, IPC and hand-off
+### M1.5 Performance (added 2026-12-08)
+
+Carried from M1.2–M1.4; benchmarked before Phase 2 starts.
+
+- Prefill GEMMs on tensor cores (FP16 MMA on both cards, INT8 on sm_86 where the quant allows).
+- Tiled (flash-style) prefill attention for local and global layers.
+- Prefill overlap of the two cards: the next ubatch's prefix runs on the Titan V while the core works on the current one.
+- Decode kernel fusion and mat-vec tuning toward the 60 tok/s stretch target at 64K; keep working the empty-to-32K slowdown target (≤ ~12%).
+
+**Exit:** prefill rate and TTFT at 8K/32K/64K measured against M1.4 and llama.cpp b12779; decode at 0/8K/32K/64K measured back to back against M1.4; outputs still pass the M1.1 criterion and replay stays exact.
+
+**Status (2026-12-08):** done; two decisions open (validation plausible band, slowdown target). Prefill 1,870–2,440 tok/s (M1.4: 270–420; llama.cpp: 190–540), TTFT 14.9 s at 32K. Decode 62.4 tok/s at 65K and 77.6 empty (M1.4: 51.6 / 64.9). INT8 on sm_86 not needed. Report: `docs/reports/m1.5-performance.md`.
+
+### M1.6 Vision, aux engine, IPC and hand-off
 
 - **Before starting:** fetch `mmproj-F16.gguf` (`deploy/models.md`).
 - `vision`: ViT encoder + projector, validated against the oracle on a fixed image set.
+- `graph/qwen3` dense graph on the CPU backend; `doli-engine --role=aux` serving Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, validated against reference embeddings and scores (closes P2-b). Moved from M2.3 on 2026-12-08; fetch both GGUFs first (`deploy/models.md`).
 - `ipc`: Unix-socket length-prefixed protocol, request lifecycle, cancellation within one token, health ping, prefix reuse (spec 5.8).
 - Sampler grammar/JSON constraint for tool calls (moved from M1.1).
 - Test client `engine/tools/doli-cli` that drives the engine purely over IPC (chat, stream, cancel, mode switch) — this is what Phase 2 replaces.
@@ -168,7 +187,7 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 1. All `unit`, `cpu-model`, `gpu` tests pass.
 2. Validation report: tokenizer, logits tolerance, greedy agreement (CPU, single GPU, dual GPU, with/without 8-bit KV).
-3. Bench report: decode TPS at 0/8K/32K/64K, prefill rate, TTFT, per-device time share, telemetry A/B, MTP speed-up, VRAM peaks per card.
+3. Bench report: decode TPS at 0/8K/32K/64K, prefill rate, TTFT, aux embed/rerank latency, per-device time share, telemetry A/B, MTP speed-up, VRAM peaks per card.
 4. Contracts frozen.
 5. 1-hour engine soak over IPC with no leak (full 8-hour soak is in Phase 3).
 
@@ -176,7 +195,7 @@ Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M
 
 ## Phase 2 — Platform backend build and testing
 
-**Branch:** `phase-2/platform` (cut from `main` after Phase 1 merges) · **Spec phases:** 5, 6 · **Directories:** `server/`, `engine/graph/qwen3`, `eval/`, `deploy/` (systemd, DB)
+**Branch:** `phase-2/platform` (cut from `main` after Phase 1 merges) · **Spec phases:** 5, 6 · **Directories:** `server/`, `eval/`, `deploy/` (systemd, DB)
 
 Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full API in spec 7.3, runs RAG and the agent loop, and is tested end to end against the real engine.
 
@@ -208,8 +227,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 
 ### M2.3 Aux engine role and retrieval (spec phase 6)
 
-- **Before starting:** fetch the Qwen3 embedding and reranker GGUFs (`deploy/models.md`).
-- `graph/qwen3` dense graph on the CPU backend; `doli-engine --role=aux` serving Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B. Validate against reference embeddings/scores (close the instruction-prefix [verify]).
+- The aux engine role (`graph/qwen3`, `--role=aux`) is built in Phase 1 (M1.6); this milestone uses it over IPC.
 - Ingest: `.md`/`.mdx` (MDX stripping), cmark-gfm heading tree, front matter, chunking (512 / 64 overlap, no mid-block splits), content-hash incremental re-index, single-transaction writes.
 - Query: dense HNSW top 40 + full-text top 40 → RRF keep 30 → rerank keep 8 → citation ids. Retrieval runs before the generation slot is taken.
 - Project scoping strategy for HNSW/GIN indexes (spec 7.7, decided here).
@@ -291,10 +309,10 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P1-c | 1 (M1.3) | ~~Hop payload size core → suffix~~ **Resolved 2026-12-02:** 27,648 bytes per token core → suffix (hidden state and the two core blocks), 18,432 prefix → core | Spec 5.3 |
 | P1-d | 1 (M1.3) | ~~Embedding table in host RAM by default~~ **Resolved 2026-12-02:** yes; rows are gathered on the CPU (about 2 µs per token) | Spec 13.4 |
 | P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
-| P1-f | 1 (before M1.5) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
+| P1-f | 1 (before M1.6) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
 | P1-g | 1 (M1.2) | ~~NVFP4 decode speed on sm_70~~ **Resolved 2026-12-02:** same bandwidth fraction as sm_86 (46% vs 48% of copy). Suffix costs 3.3 ms/token at 64K against 15.9 ms for the core; the suffix stays on the Titan V | M1.0 inventory |
 | P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
-| P2-b | 2 (M2.3) | Qwen3-Embedding instruction prefix | Spec 7.4 |
+| P2-b | 1 (M1.6) | Qwen3-Embedding instruction prefix | Spec 7.4 |
 | P2-c | 2 (M2.2) | Web search endpoint and limits | Spec 7.5 |
 | P2-d | 2 (M2.3) | Project-scoped index strategy | Spec 7.7 |
 | P3-a | 3 (M3.4) | WebGL library: regl or three.js | Spec 13.3 |
@@ -303,7 +321,7 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 
 ## Placement decisions made in this plan
 
-- **Aux engine role (Qwen3 embedding/reranker) is in Phase 2**, not Phase 1. It reuses the Phase 1 engine infrastructure but exists only to serve RAG, and Phase 1's gate stays focused on Inkling. If you prefer all engine code done in Phase 1, move M2.3's first bullet to M1.5.
+- **Aux engine role (Qwen3 embedding/reranker) is in Phase 1** (M1.6) [decision 2026-12-08], so all engine code is done before Phase 2. Originally planned for M2.3.
 - **Telemetry is split:** capture, shared memory and trace files are Phase 1 (they affect decode speed); aggregation, analytics endpoints and replay orchestration are Phase 2.
 - **Vision encoder is Phase 1** (engine), vision input handling in the API is Phase 2.
 - **The minimal chat page lives in Phase 2** as a throw-away static file, so the system is usable daily before the React app exists without pulling frontend work forward.

@@ -3,7 +3,10 @@
 //
 //   doli-run <model.gguf> (--prompt TEXT | --case ID) [--effort LEVEL] [--mode 32k|64k|128k]
 //            [--max N] [--temp T] [--top-p P] [--top-k K] [--min-p P] [--seed S]
-//            [--no-drafter] [--out DIR] [--shm NAME]
+//            [--drafter-on | --no-drafter] [--out DIR] [--shm NAME]
+//
+// The drafter follows the mode's default (on at 32k, off at 64k/128k) unless
+// --drafter-on or --no-drafter is given.
 //
 // --case takes the prompt tokens of eval/oracle/llamacpp-b12779/generations/<ID>.json.
 // The run directory holds run.json (the run record) and frames.trace
@@ -16,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -43,14 +47,15 @@ struct Args {
   std::string prompt, case_id, effort = "none", mode = "64k", shm;
   int max_tokens = 256;
   doli::sampler::Params sampling;
-  bool use_drafter = true;
+  std::optional<bool> use_drafter;  // unset: the mode's default
 };
 
 [[noreturn]] void usage() {
   std::cerr
       << "usage: doli-run <model.gguf> (--prompt TEXT | --case ID) [--effort LEVEL]\n"
          "                [--mode 32k|64k|128k] [--max N] [--temp T] [--top-p P] [--top-k K]\n"
-         "                [--min-p P] [--seed S] [--no-drafter] [--out DIR] [--shm NAME]\n";
+         "                [--min-p P] [--seed S] [--drafter-on | --no-drafter] [--out DIR]\n"
+         "                [--shm NAME]\n";
   std::exit(2);
 }
 
@@ -85,6 +90,8 @@ Args parse(int argc, char** argv) {
       a.sampling.seed = std::stoull(next());
     else if (s == "--no-drafter")
       a.use_drafter = false;
+    else if (s == "--drafter-on")
+      a.use_drafter = true;
     else if (s == "--drafter")
       a.drafter = next();
     else if (s == "--out")
@@ -148,7 +155,11 @@ int main(int argc, char** argv) {
   eo.telemetry = true;
   mtp::CudaDrafter::Options dopt;
   dopt.max_ctx = ink::Engine::mode_spec(args.mode).max_ctx;
-  if (args.use_drafter && fs::exists(args.drafter)) {
+  const bool want_drafter =
+      args.use_drafter.value_or(ink::Engine::mode_spec(args.mode).drafter_default);
+  if (want_drafter && !fs::exists(args.drafter))
+    std::cerr << "drafter " << args.drafter << " not found; running without it\n";
+  if (want_drafter && fs::exists(args.drafter)) {
     df = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(args.drafter));
     dm = std::make_unique<mtp::DraftModel>(mtp::DraftModel::load(*df, target));
     eo.drafter = true;
@@ -202,7 +213,7 @@ int main(int argc, char** argv) {
   rec.drafter = drafter ? args.drafter.filename().string() : "";
   rec.mode = args.mode;
   rec.global_kv = doli::kv::name(engine->mode().global_kv);
-  rec.ubatch = eo.ubatch;
+  rec.ubatch = engine->ubatch();
   std::ofstream(args.out / "run.json") << rec.to_json() << "\n";
 
   const auto& st = gen.speculator().stats();

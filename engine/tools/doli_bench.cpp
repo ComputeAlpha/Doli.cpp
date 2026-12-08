@@ -61,6 +61,7 @@ struct Args {
   std::vector<int> chunks;  // verify-style chunk sizes to time at each fill
   bool graphs = true;
   int telemetry_ab = 0;  // A/B pairs of telemetry on/off blocks; 0: off
+  int ubatch = 0;        // prefill chunk size; 0: the engine default
 };
 
 [[noreturn]] void usage() {
@@ -68,7 +69,7 @@ struct Args {
                "                  [--fill 0,32768,65000] [--tokens N] [--prefill N]\n"
                "                  [--core-budget-mib N] [--edge-budget-mib N] [--json FILE]\n"
                "                  [--no-history] [--profile] [--passkey REPEAT]\n"
-               "                  [--chunks 1,2,4,8] [--telemetry-ab PAIRS]\n";
+               "                  [--chunks 1,2,4,8] [--telemetry-ab PAIRS] [--ubatch N]\n";
   std::exit(2);
 }
 
@@ -109,6 +110,8 @@ Args parse(int argc, char** argv) {
       a.telemetry_ab = std::stoi(next());
     } else if (s == "--no-graphs") {
       a.graphs = false;
+    } else if (s == "--ubatch") {
+      a.ubatch = std::stoi(next());
     } else if (s == "--profile") {
       a.profile = true;
     } else if (s == "--no-history") {
@@ -142,6 +145,7 @@ int main(int argc, char** argv) {
   eo.core_budget = static_cast<std::size_t>(args.core_budget_mib) << 20;
   eo.edge_budget = static_cast<std::size_t>(args.edge_budget_mib) << 20;
   eo.telemetry = args.telemetry_ab > 0;
+  if (args.ubatch > 0) eo.ubatch = args.ubatch;
   ink::Engine engine(model, eo);
   const std::string kv_name = doli::kv::name(engine.mode().global_kv);
   std::cerr << "plan: " << engine.plan().to_json() << "\nloaded in " << engine.last_load_seconds()
@@ -296,7 +300,8 @@ int main(int argc, char** argv) {
     session.decode(prompt);
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     prefill_tps = args.prefill / s;
-    std::printf("prefill %d tokens  %.1f s  %.0f tok/s\n", args.prefill, s, prefill_tps);
+    std::printf("prefill %d tokens  %.1f s  %.0f tok/s  (chunks of %d)\n", args.prefill, s,
+                prefill_tps, engine.ubatch());
   }
   struct Passkey {
     long tokens = 0;
@@ -372,6 +377,7 @@ int main(int argc, char** argv) {
     }
     w.end_array();
     w.field("prefill_tokens", args.prefill);
+    w.field("ubatch", engine.ubatch());
     w.field("prefill_tokens_per_s", prefill_tps);
     w.field("hop_bytes_to_core", static_cast<std::uint64_t>(session.hop_bytes_per_token(0)));
     w.field("hop_bytes_to_edge", static_cast<std::uint64_t>(session.hop_bytes_per_token(1)));
