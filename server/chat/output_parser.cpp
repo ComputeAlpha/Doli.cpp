@@ -121,7 +121,7 @@ void OutputParser::text(const std::string& t) {
 
 void OutputParser::close_tool_call() {
   ToolCall call;
-  call.id = "call_" + std::to_string(calls_.size() + 1);
+  call.id = id_prefix_ + std::to_string(calls_.size() + 1);
   call.name = tool_name_;
   call.raw = tool_json_;
   try {

@@ -8,7 +8,8 @@
 //   DELETE /api/chats/{id}             409 while the chat has a turn queued or running
 //   GET    /api/chats/{id}/messages    ?after_id=&limit=
 //   POST   /api/chats/{id}/messages    -> SSE (gen/chat_turn.h); JSON {content, images?: [base64 | data URL],
-//                                         reasoning_effort?, max_tokens?, sampling?} or multipart (field
+//                                         reasoning_effort?, think_harder?, max_tokens?, sampling?} or
+//                                         multipart (field
 //                                         "content", optional "options" JSON, image files)
 //   GET    /api/images/{id}            the uploaded image file
 //   POST   /api/generation/cancel      {job_id?} | {chat_id?} | {} (the running job)

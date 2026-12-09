@@ -39,6 +39,8 @@ class PgResult {
   std::optional<std::string> get(int row, int col) const;
   // The value, or throws when it is NULL.
   std::string at(int row, int col) const;
+  std::string column_name(int col) const;
+  unsigned column_type(int col) const;  // the type OID
 
  private:
   pg_result* r_;

@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 
 #include <fstream>
+#include <atomic>
 #include <map>
 #include <sstream>
 #include <thread>
@@ -554,6 +555,140 @@ TEST_F(ServerApi, EngineKilledMidTurnThenRecovers) {
   const auto msgs = s.get("/api/chats/" + std::to_string(chat) + "/messages").at("messages");
   ASSERT_EQ(msgs.size(), 4u);
   EXPECT_EQ(msgs.at(1).at("status").as_string(), "error");
+}
+
+// --- M2.2: projects, tables, the agent loop over SSE -------------------------------------
+
+// A stand-in for Ollama's web search API: answers every POST until destroyed.
+class StubSearch {
+ public:
+  StubSearch() {
+    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    socklen_t len = sizeof a;
+    ::getsockname(fd_, reinterpret_cast<sockaddr*>(&a), &len);
+    port_ = ntohs(a.sin_port);
+    ::listen(fd_, 8);
+    th_ = std::thread([this] {
+      for (;;) {
+        const int c = ::accept(fd_, nullptr, nullptr);
+        if (c < 0) return;
+        std::string req;
+        char buf[4096];
+        while (req.find("\r\n\r\n") == std::string::npos) {
+          const auto n = ::recv(c, buf, sizeof buf, 0);
+          if (n <= 0) break;
+          req.append(buf, static_cast<std::size_t>(n));
+        }
+        ++requests;
+        if (req.find("Authorization: Bearer stub-key") != std::string::npos) ++authorized;
+        const std::string body =
+            R"({"results": [{"title": "Doli docs", "url": "https://docs.test", "content": "Doli runs locally."}]})";
+        const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+                                 std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        ::send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
+        ::close(c);
+      }
+    });
+  }
+  ~StubSearch() {
+    ::shutdown(fd_, SHUT_RDWR);
+    ::close(fd_);
+    th_.join();
+  }
+  std::string url() const { return "http://127.0.0.1:" + std::to_string(port_); }
+  std::atomic<int> requests{0}, authorized{0};
+
+ private:
+  int fd_ = -1, port_ = 0;
+  std::thread th_;
+};
+
+TEST_F(ServerApi, ProjectsCrudAndTables) {
+  Server s;
+  auto c = request(s.port, "POST", "/api/projects", R"({"name": "Accounts", "description": "Q1 numbers"})");
+  ASSERT_EQ(c.status, 201) << c.body;
+  const auto pid = J(c).at("id").as_int();
+  const std::string base = "/api/projects/" + std::to_string(pid);
+  EXPECT_EQ(J(c).at("table_count").as_int(), 0);
+  EXPECT_EQ(request(s.port, "POST", "/api/projects", R"({"description": "no name"})").status, 400);
+  auto p = request(s.port, "PATCH", base, R"({"name": "Accounts 2024"})");
+  ASSERT_EQ(p.status, 200) << p.body;
+  EXPECT_EQ(J(p).at("name").as_string(), "Accounts 2024");
+  EXPECT_EQ(s.get("/api/projects").at("projects").size(), 1u);
+
+  const bool sandbox = s.get(base + "/tables").at("sandbox").as_bool();
+  const auto up = request(s.port, "POST", base + "/tables",
+                          R"({"file_name": "sales.csv", "csv": "region,amount
+North,10
+South,4
+"})");
+  if (sandbox) {
+    ASSERT_EQ(up.status, 201) << up.body;
+    EXPECT_EQ(J(up).at("tables").at(0).at("name").as_string(), "sales");
+    const auto t = s.get(base + "/tables/sales");
+    EXPECT_EQ(t.at("row_count").as_int(), 2);
+    EXPECT_EQ(t.at("preview").size(), 2u);
+    EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"file_name": "sales.csv", "csv": "a
+1
+"})").status, 409);
+    EXPECT_EQ(request(s.port, "DELETE", base + "/tables/sales").status, 204);
+    EXPECT_EQ(request(s.port, "GET", base + "/tables/sales").status, 404);
+  } else {
+    EXPECT_EQ(up.status, 503) << up.body;
+  }
+  EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"csv": "a
+1
+"})").status, 400);
+
+  // A project chat; deleting the project deletes it.
+  const auto chat = s.new_chat("{\"project_id\": " + std::to_string(pid) + "}");
+  EXPECT_EQ(s.get(base).at("chat_count").as_int(), 1);
+  EXPECT_EQ(request(s.port, "DELETE", base).status, 204);
+  EXPECT_EQ(request(s.port, "GET", "/api/chats/" + std::to_string(chat)).status, 404);
+  EXPECT_EQ(request(s.port, "DELETE", base).status, 404);
+}
+
+TEST_F(ServerApi, ToolRoundOverSse) {
+  Server s;
+  StubSearch stub;
+  ASSERT_EQ(request(s.port, "PUT", "/api/settings",
+                    R"({"web_search": {"api_key": "stub-key", "base_url": ")" + stub.url() + R"("}})")
+                .status,
+            200);
+  const auto chat = s.new_chat(R"({"web_search_enabled": true})");
+  const auto r = s.say(chat, R"(look it up [call web_search {"query":"doli"}])");
+  ASSERT_EQ(r.events.back().event, "done") << r.body;
+  const auto done = r.events.back().data;
+  EXPECT_EQ(done.at("rounds").as_int(), 2);
+  ASSERT_NE(find_event(r, "tool_call"), nullptr);
+  const auto* res = find_event(r, "tool_result");
+  ASSERT_NE(res, nullptr);
+  EXPECT_TRUE(res->data.at("ok").as_bool());
+  EXPECT_EQ(res->data.at("data").at("results").at(0).at("url").as_string(), "https://docs.test");
+  EXPECT_EQ(stub.authorized.load(), 1);
+  EXPECT_NE(last_text(r, "token").find("Doli docs"), std::string::npos);
+  const auto msgs = s.get("/api/chats/" + std::to_string(chat) + "/messages").at("messages");
+  ASSERT_EQ(msgs.size(), 4u);
+  EXPECT_EQ(msgs.at(2).at("role").as_string(), "tool");
+  EXPECT_EQ(msgs.at(2).at("tool_name").as_string(), "web_search");
+  EXPECT_TRUE(msgs.at(2).at("tool_result").at("ok").as_bool());
+  EXPECT_EQ(msgs.at(3).at("round").as_int(), 2);
+  EXPECT_EQ(s.get("/api/runs?chat_id=" + std::to_string(chat)).at("runs").size(), 2u);
+
+  // Think harder for one message.
+  json::Value b = json::Object{};
+  b.set("content", "again, carefully");
+  b.set("think_harder", true);
+  const auto r2 = request(s.port, "POST", "/api/chats/" + std::to_string(chat) + "/messages", json::dump(b));
+  ASSERT_EQ(r2.events.back().event, "done") << r2.body;
+  EXPECT_EQ(find_event(r2, "stats")->data.at("effort").at("value").as_string(), "high");
+  EXPECT_EQ(request(s.port, "POST", "/api/prompts", R"({"name": "tools", "body": "not json"})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", "/api/prompts", R"({"name": "tools", "body": "{\"web_search\": \"Search.\"}"})").status,
+            201);
 }
 
 }  // namespace

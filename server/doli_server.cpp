@@ -27,12 +27,15 @@
 #include "api/chats.h"
 #include "api/health.h"
 #include "api/http.h"
+#include "api/projects.h"
 #include "api/runs.h"
 #include "api/system.h"
 #include "common/build_info.h"
 #include "config/config.h"
 #include "common/log.h"
 #include "db/migrate.h"
+#include "agent/tables.h"
+#include "agent/web.h"
 #include "db/pg.h"
 #include "gen/queue.h"
 #include "gen/serving.h"
@@ -202,6 +205,15 @@ int main(int argc, char** argv) {
   serving.settings = &settings;
   serving.queue = &queue;
   serving.aggregator = &aggregator;
+  serving.web = srv::make_curl_client();
+  try {
+    // Sandboxes of projects deleted while the server was down.
+    srv::db::PgConnection c(cfg.db_conninfo);
+    if (srv::sandbox_supported(c)) srv::gc_sandboxes(c);
+    else log::info("tables: the database user lacks CREATEROLE; table_query is unavailable (deploy/postgres.md)");
+  } catch (const srv::db::PgError& e) {
+    log::warn("tables: sandbox cleanup: {}", e.what());
+  }
   trantor::ConcurrentTaskQueue blocking(4, "doli-blocking");
 
   srv::AppContext ctx;
@@ -224,6 +236,7 @@ int main(int argc, char** argv) {
   srv::register_chat_routes(ctx);
   srv::register_system_routes(ctx);
   srv::register_run_routes(ctx);
+  srv::register_project_routes(ctx);
   srv::start_sse_keepalive();
 
   auto& app = drogon::app();

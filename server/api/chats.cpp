@@ -172,6 +172,9 @@ std::optional<NewMessage> parse_new_message(AppContext& ctx, const HttpRequestPt
     } else if (k == "reasoning_effort") {
       if (!v.is_null() && !valid_effort(v)) return bad("reasoning_effort: not a valid effort");
       m.turn.reasoning_effort = v;
+    } else if (k == "think_harder") {
+      if (!v.is_bool()) return bad("think_harder: true or false");
+      m.turn.think_harder = v.as_bool();
     } else if (k == "max_tokens") {
       if (!v.is_int() || v.as_int() < 16 || v.as_int() > 131072) return bad("max_tokens: an integer in [16, 131072]");
       m.turn.max_tokens = static_cast<int>(v.as_int());
@@ -425,6 +428,7 @@ void register_chat_routes(AppContext& ctx) {
                  "SELECT CASE WHEN EXISTS (SELECT 1 FROM chats WHERE id = $1::bigint) THEN json_build_object("
                  "'messages', coalesce((SELECT json_agg(x ORDER BY x.id) FROM (SELECT m.id, m.role, m.content, "
                  "m.reasoning, m.tool_calls, m.citations, m.status, m.error, m.pinned, m.run_id, m.created_at, "
+                 "m.turn_of, m.round, m.tool_call_id, m.tool_name, m.tool_result, m.summary_through, "
                  "(SELECT coalesce(json_agg(json_build_object('id', i.id, 'mime', i.mime, 'width', i.width, "
                  "'height', i.height, 'tokens', i.tokens, 'bytes', i.bytes, 'url', '/api/images/' || i.id) "
                  "ORDER BY i.ordinal), '[]'::json) FROM images i WHERE i.message_id = m.id) AS images "

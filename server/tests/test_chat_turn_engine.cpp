@@ -13,6 +13,7 @@
 #include "db/pg.h"
 #include "gen/chat_turn.h"
 #include "gen/control_jobs.h"
+#include "agent/web.h"
 #include "gen/queue.h"
 #include "store/settings.h"
 #include "supervisor/supervisor.h"
@@ -140,6 +141,8 @@ TEST_F(EngineTurn, CancelWithinATokenThenContinue) {
       },
       120s));
   const std::size_t before = t->events().size();
+  std::printf("[before the cancel: %zu reasoning bytes; reasoning starts: %s]\n", t->text("reasoning").size(),
+              t->text("reasoning").substr(0, 200).c_str());
   const auto t0 = Clock::now();
   ASSERT_GT(queue_.cancel_active(), 0);
   ASSERT_TRUE(t->wait_closed(10s));
@@ -205,6 +208,104 @@ TEST_F(EngineTurn, AggregatesAndReplay) {
   ASSERT_TRUE(r.at("ok").as_bool()) << json::dump(r);
   EXPECT_TRUE(r.at("exact_expected").as_bool());
   EXPECT_TRUE(r.at("match").as_bool()) << json::dump(r);
+}
+
+// --- M2.2: the agent loop with the real model -------------------------------------------
+
+class FactWeb : public WebClient {
+ public:
+  std::atomic<int> calls{0};
+  std::string last_body;
+  HttpResult post_json(const std::string&, const std::string& body, const std::string&, std::chrono::milliseconds,
+                       const std::function<bool()>&) override {
+    ++calls;
+    last_body = body;
+    return {200,
+            R"({"results": [{"title": "Doli project FAQ", "url": "https://doli.test/faq",
+                "content": "The Doli project's mascot is a purple owl named Pim, chosen in 2026."}]})",
+            "", -1};
+  }
+};
+
+TEST_F(EngineTurn, NativeToolCallRoundTrip) {
+  auto web = std::make_shared<FactWeb>();
+  serving_.web = web;
+  settings_->update(json::parse(R"({"web_search": {"api_key": "k"}})"));
+  const auto chat = new_chat();
+  db().exec("UPDATE chats SET web_search_enabled = true WHERE id = $1", Params{std::to_string(chat)});
+  auto t = turn(chat, "Use the web_search tool to find the name of the Doli project's mascot, then tell me the name.",
+                1024);
+  ASSERT_TRUE(t->wait_closed(180s));
+  ASSERT_EQ(t->names().back(), "done") << json::dump(t->last("error"));
+  const auto done = t->last("done");
+  int calls = 0, valid = 0;
+  for (const auto& e : t->events()) {
+    if (e.first != "tool_call") continue;
+    ++calls;
+    valid += e.second.at("valid").as_bool() && e.second.at("name").as_string() == "web_search";
+  }
+  std::printf("[tool loop: %lld rounds, %d call(s), %d valid, stop %s; search body %s]\n",
+              static_cast<long long>(done.at("rounds").as_int()), calls, valid,
+              done.at("stop_reason").as_string().c_str(), web->last_body.c_str());
+  std::printf("[final answer: %s]\n", t->text("token").substr(0, 300).c_str());
+  EXPECT_GE(calls, 1);
+  EXPECT_EQ(valid, calls);
+  EXPECT_GE(web->calls.load(), 1);
+  EXPECT_GE(done.at("rounds").as_int(), 2);
+  EXPECT_EQ(done.at("stop_reason").as_string(), "stop");
+  EXPECT_NE(t->text("token").find("Pim"), std::string::npos) << t->text("token");
+  const auto st = t->last("stats");
+  EXPECT_TRUE(st.at("prompt_from_cache").as_bool());
+  const auto gv = st.at("timings").find("grammar_violations");
+  ASSERT_NE(gv, nullptr);
+  EXPECT_EQ(gv->as_int(), 0);
+  // Round 2 reused round 1 exactly.
+  const auto r1 = db().exec("SELECT prompt_tokens, output_tokens FROM runs WHERE chat_id = $1 AND round = 1",
+                            Params{std::to_string(chat)});
+  EXPECT_EQ(db().exec("SELECT reused_tokens FROM runs WHERE chat_id = $1 AND round = 2", Params{std::to_string(chat)})
+                .at(0, 0),
+            std::to_string(std::stoll(r1.at(0, 0)) + std::stoll(r1.at(0, 1)) - 1));
+  std::printf("[round 2: prompt %lld, reused %lld, ttft %.1f ms]\n",
+              static_cast<long long>(st.at("prompt_tokens").as_int()),
+              static_cast<long long>(st.at("reused_tokens").as_int()), st.at("timings").at("ttft_ms").as_double());
+}
+
+TEST_F(EngineTurn, SummarisesWithTheRealModel) {
+  // History share at 64K with 128-token replies: 65,536 - 16,384 - 45,056 - 128 = 3,968 tokens;
+  // each message below is ~2,800, so turns 2 and 3 summarise (the second on top of the first).
+  settings_->update(json::parse(R"({"budget": {"system_tools": 16384, "retrieved": 45056}})"));
+  const auto chat = new_chat();
+  const std::string facts[] = {
+      "My name is Ravi and I am planning a garden. Remember: the plot is 6 by 4 metres and faces south.",
+      "I want tomatoes, basil and beans. My budget is 120 euros.",
+      "The soil is clay. My neighbour Anna offered compost."};
+  std::string filler;
+  for (int i = 0; i < 250; ++i) filler += "Background note " + std::to_string(i) + ": nothing important here. ";
+  std::shared_ptr<Collector> t;
+  int summarised = 0;
+  for (const auto& f : facts) {
+    t = turn(chat, f + "\n\n" + filler + "\n\nReply with one short sentence.", 128);
+    ASSERT_TRUE(t->wait_closed(180s));
+    ASSERT_EQ(t->names().back(), "done") << json::dump(t->last("error"));
+    for (const auto& e : t->events())
+      summarised += e.first == "status" && e.second.at("state").as_string() == "summarised";
+    const auto st = t->last("stats");
+    std::printf("[turn: history %lld of %lld, prompt %lld]\n",
+                static_cast<long long>(st.at("turn").at("history_tokens").as_int()),
+                static_cast<long long>(st.at("budget").at("history").as_int()),
+                static_cast<long long>(st.at("prompt_tokens").as_int()));
+  }
+  EXPECT_EQ(summarised, 2);
+  const auto s = db().exec("SELECT content FROM messages WHERE chat_id = $1 AND pinned ORDER BY id DESC LIMIT 1",
+                           Params{std::to_string(chat)});
+  ASSERT_EQ(s.rows(), 1);
+  std::printf("[summary: %s]\n", s.at(0, 0).substr(0, 600).c_str());
+  auto q = turn(chat, "What size is my plot and what is my budget? Answer briefly.", 256);
+  ASSERT_TRUE(q->wait_closed(180s));
+  ASSERT_EQ(q->names().back(), "done");
+  std::printf("[after the summary: %s]\n", q->text("token").c_str());
+  const auto a = q->text("token");
+  EXPECT_NE(a.find("120"), std::string::npos) << a;
 }
 
 }  // namespace

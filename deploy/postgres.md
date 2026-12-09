@@ -21,6 +21,25 @@ sudo -u postgres psql -d doli      -c 'CREATE EXTENSION IF NOT EXISTS vector'
 
 Check: `psql -d doli -Atc "select extversion from pg_extension where extname='vector'"` prints `0.6.0`.
 
+## table_query sandbox (M2.2)
+
+`table_query` (spec 7.5) runs model-written SQL over a project's tables as a
+separate login role per project (`doli_tq_<db hash>_p<project>`) that can read
+only that project's schema (`tq_p<project>`). The server creates these roles,
+so its user needs CREATEROLE:
+
+```bash
+sudo -u postgres psql -c "ALTER ROLE \"$USER\" CREATEROLE"
+```
+
+The sandbox roles log in with a server-generated password over TCP to
+`127.0.0.1` (Ubuntu's default `pg_hba.conf` allows `scram-sha-256` there; the
+Unix socket's peer authentication would not accept them). Without
+CREATEROLE the server logs that tables are unavailable, CSV upload answers
+503, and the tool is not offered; nothing else changes. Roles and schemas of
+deleted projects are dropped at start-up and on project deletion; the `db`
+tests drop theirs before dropping their database.
+
 ## Schema
 
 The server applies its migrations (`server/migrations/NNNN_*.sql`, compiled

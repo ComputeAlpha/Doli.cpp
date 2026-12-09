@@ -50,13 +50,29 @@ void check_leaf(const std::string& path, const json::Value& v) {
   else if (path == "context_mode") {
     const auto& s = v.as_string();
     if (s != "32k" && s != "64k" && s != "128k") throw SettingsError(path + ": must be 32k, 64k or 128k");
-  } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project") {
+  } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project" ||
+             path == "reasoning_effort.think_harder") {
     if (!is_effort(v)) {
       throw SettingsError(path + ": must be none, minimal, low, medium, high, xhigh, max or a number in [0, 0.99]");
     }
   } else if (path == "telemetry.tier_b_every") { integer(); range(0, 4096); }
   else if (path == "telemetry.live_fps") { integer(); range(1, 120); }
   else if (path == "vision.max_image_tokens") { integer(); range(1, 4096); }
+  else if (path == "agent.max_tool_rounds") { integer(); range(0, 32); }
+  else if (path == "agent.tool_result_tokens") { integer(); range(256, 32768); }
+  else if (path == "agent.summary_tokens") { integer(); range(128, 8192); }
+  else if (path == "budget.system_tools") { integer(); range(512, 16384); }
+  else if (path == "budget.retrieved") { integer(); range(1024, 65536); }
+  else if (path == "web_search.base_url") {
+    const auto& s = v.as_string();
+    if (s.rfind("https://", 0) != 0 && s.rfind("http://127.0.0.1", 0) != 0 && s.rfind("http://localhost", 0) != 0)
+      throw SettingsError(path + ": must be an https:// URL (or http://127.0.0.1 for tests)");
+  }
+  else if (path == "web_search.max_results") { integer(); range(1, 10); }
+  else if (path == "web_search.timeout_ms") { integer(); range(1000, 120000); }
+  else if (path == "web_search.fetch_max_chars") { integer(); range(1000, 200000); }
+  else if (path == "table_query.statement_timeout_ms") { integer(); range(100, 60000); }
+  else if (path == "table_query.max_rows") { integer(); range(1, 1000); }
 }
 
 bool same_kind(const json::Value& a, const json::Value& b) {
@@ -117,8 +133,20 @@ json::Value defaults() {
       {"max_tokens", 8192},  // spec 7.6: 8K output reserve
       {"context_mode", "64k"},
       {"drafter", json::Value()},
-      {"reasoning_effort", obj({{"adhoc", "low"}, {"project", "medium"}})},  // spec 8.3
-      {"web_search", obj({{"api_key", ""}})},
+      // spec 8.3; think_harder is the per-message toggle.
+      {"reasoning_effort", obj({{"adhoc", "low"}, {"project", "medium"}, {"think_harder", "high"}})},
+      // spec 7.6: tool rounds per turn; one tool result's cap; the summary's length.
+      {"agent", obj({{"max_tool_rounds", 8}, {"tool_result_tokens", 4096}, {"summary_tokens", 1024}})},
+      // spec 7.6 at 64K: system + tools, retrieved context (tool results; RAG in M2.3).
+      // The output reserve is max_tokens; history gets the rest.
+      {"budget", obj({{"system_tools", 3072}, {"retrieved", 12288}})},
+      // spec 7.5, P2-c: Ollama's web search API.
+      {"web_search", obj({{"api_key", ""},
+                          {"base_url", "https://ollama.com"},
+                          {"max_results", 5},
+                          {"timeout_ms", 15000},
+                          {"fetch_max_chars", 24000}})},
+      {"table_query", obj({{"statement_timeout_ms", 5000}, {"max_rows", 100}})},
       {"telemetry", obj({{"tier_b_every", 16}, {"live_fps", 20}})},
       {"vision", obj({{"max_image_tokens", 1024}})},
   });

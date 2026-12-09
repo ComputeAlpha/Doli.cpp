@@ -258,6 +258,21 @@ void register_system_routes(AppContext& ctx) {
                         "expected {name: non-empty string, body: string, note?: string, activate?: bool}"));
           return;
         }
+        if (name->as_string() == "tools") {
+          // {tool name: description}, over the built-in descriptions (agent/policy.h).
+          bool ok = false;
+          try {
+            const auto d = json::parse(text->as_string());
+            ok = d.is_object();
+            for (const auto& [k, v] : ok ? d.as_object() : json::Object{}) ok = ok && v.is_string();
+          } catch (const std::exception&) {
+          }
+          if (!ok) {
+            cb(json_error(drogon::k400BadRequest, "bad_request",
+                          "a 'tools' prompt body is a JSON object of tool name to description"));
+            return;
+          }
+        }
         const bool activate = act && act->as_bool();
         sql_json(ctx, std::move(cb),
                  "WITH off AS (UPDATE prompt_versions SET active = false WHERE $4::boolean AND name = $1 AND active "

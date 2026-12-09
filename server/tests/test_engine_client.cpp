@@ -169,7 +169,8 @@ TEST(EngineClient, RoutesInterleavedRequestsById) {
   g.set("max_tokens", 5);
   c->submit(g, a.handler());
   c->submit(g, b.handler());  // queued behind a in the engine
-  // Control ops are answered while a job runs.
+  // Control ops are answered while a job runs (once the engine has taken a up).
+  ASSERT_TRUE(test::eventually([&] { return a.count("started") == 1; }, 2s));
   const auto pong = c->call(msg("ping"), 1000ms);
   EXPECT_EQ(pong.at("state").as_string(), "busy");
   EXPECT_EQ(pong.at("queued").as_int(), 1);

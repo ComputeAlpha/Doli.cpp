@@ -24,6 +24,12 @@
 //   * generate: replies to the last user text with a reasoning message and
 //     an answer "Echo: <text>". Markers in the user text:
 //       [tool]   the reply is a tool call lookup {"q": "x"}
+//       [call NAME {args}]   the reply calls NAME with {args} (several allowed);
+//                once the prompt ends with tool results, the reply is
+//                "Tool results: <each result>" instead
+//       [loop NAME {args}]   calls NAME every round, results or not
+//     A summariser prompt (its user message starts with "Summary so far:" or
+//     "Conversation:") gets "Summary: <n> lines; first: <first line>".
 //       [long]   the answer never ends (runs to max_tokens)
 //       [crash]  the process exits with status 4 after 3 tokens
 //     Prefix reuse, images (one placeholder each), context limits, cancel
@@ -194,10 +200,13 @@ std::string render(const json::Value& msgs, const json::Value& effort) {
       out += effort_text(effort);
       effort_done = true;
     }
-    const std::string head = role == "user"        ? "<|message_user|>"
-                             : role == "assistant" ? "<|message_model|>"
-                             : role == "tool"      ? "<|message_tool|>"
-                                                   : "<|message_system|>";
+    std::string head = role == "user"        ? "<|message_user|>"
+                       : role == "assistant" ? "<|message_model|>"
+                       : role == "tool"      ? "<|message_tool|>"
+                                             : "<|message_system|>";
+    if (role == "tool") {
+      if (const auto* n = m.find("name"); n && n->is_string()) head += n->as_string();
+    }
     if (role == "assistant") {
       if (const auto* r = m.find("reasoning_content"); r && r->is_string() && !r->as_string().empty())
         out += head + "<|content_thinking|>" + r->as_string() + "<|end_message|>";
@@ -239,6 +248,46 @@ std::string last_user_text(const std::vector<std::int32_t>& prompt) {
   const auto b = p + open.size();
   const auto e = s.find("<|end_message|>", b);
   return s.substr(b, e == std::string::npos ? std::string::npos : e - b);
+}
+
+// Tool results after the last user message, in order.
+std::vector<std::string> trailing_tool_results(const std::vector<std::int32_t>& prompt) {
+  const std::string s = detokenize(prompt);
+  std::vector<std::string> out;
+  auto p = s.rfind("<|message_user|>");
+  if (p == std::string::npos) p = 0;
+  const std::string open = "<|message_tool|>", text = "<|content_text|>", end = "<|end_message|>";
+  for (;;) {
+    p = s.find(open, p);
+    if (p == std::string::npos) break;
+    const auto b = s.find(text, p);
+    if (b == std::string::npos) break;
+    const auto e = s.find(end, b);
+    out.push_back(s.substr(b + text.size(), e == std::string::npos ? std::string::npos : e - b - text.size()));
+    p = b;
+  }
+  return out;
+}
+
+// [call NAME {json}] / [loop NAME {json}] markers: (name, args JSON text).
+std::vector<std::pair<std::string, std::string>> markers(const std::string& user, const std::string& kind) {
+  std::vector<std::pair<std::string, std::string>> out;
+  const std::string open = "[" + kind + " ";
+  for (std::size_t p = user.find(open); p != std::string::npos; p = user.find(open, p + 1)) {
+    const auto name_b = p + open.size();
+    const auto sp = user.find(' ', name_b);
+    if (sp == std::string::npos) break;
+    // The JSON object: balanced braces.
+    int depth = 0;
+    std::size_t e = sp + 1;
+    for (; e < user.size(); ++e) {
+      if (user[e] == '{') ++depth;
+      if (user[e] == '}' && --depth == 0) break;
+    }
+    if (e >= user.size()) break;
+    out.emplace_back(user.substr(name_b, sp - name_b), user.substr(sp + 1, e - sp));
+  }
+  return out;
 }
 
 // --- Synthetic frames --------------------------------------------------------------
@@ -354,7 +403,33 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
     const auto t = tokenize(s, true);
     reply.insert(reply.end(), t.begin(), t.end());
   };
-  if (user.find("[tool]") != std::string::npos) {
+  const auto results = trailing_tool_results(prompt);
+  const auto calls = markers(user, "call");
+  const auto loops = markers(user, "loop");
+  auto add_calls = [&](const std::vector<std::pair<std::string, std::string>>& cs) {
+    add("<|message_model|><|content_thinking|>Calling " + std::to_string(cs.size()) + " tool(s).<|end_message|>");
+    for (const auto& [name, args] : cs) {
+      add("<|message_model|>" + name + "<|content_invoke_tool_json|>{\"name\":\"" + name + "\",\"args\":" + args +
+          "}<|end_message|>");
+    }
+    add("<|content_model_end_sampling|>");
+  };
+  if (user.rfind("Summary so far:", 0) == 0 || user.rfind("Conversation:", 0) == 0) {
+    std::size_t lines = 0;
+    for (char c : user) lines += c == '\n';
+    const auto first = user.find("User: ");
+    std::string head = first == std::string::npos ? "" : user.substr(first, user.find('\n', first) - first);
+    add("<|message_model|><|content_text|>Summary: " + std::to_string(lines) + " lines; first: " + head +
+        "<|end_message|><|content_model_end_sampling|>");
+  } else if (!loops.empty()) {
+    add_calls(loops);
+  } else if (!calls.empty() && results.empty()) {
+    add_calls(calls);
+  } else if (!calls.empty()) {
+    std::string text = "Tool results:";
+    for (const auto& r : results) text += " <" + r.substr(0, 120) + ">";
+    add("<|message_model|><|content_text|>" + text + "<|end_message|><|content_model_end_sampling|>");
+  } else if (user.find("[tool]") != std::string::npos) {
     add("<|message_model|><|content_thinking|>Need a lookup.<|end_message|>");
     add("<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"q\":\"x\"}}<|end_message|>");
     add("<|content_model_end_sampling|>");

@@ -28,7 +28,7 @@ enum class TokenClass : std::uint8_t { kControl, kReasoning, kAnswer, kToolCall 
 const char* to_string(TokenClass c) noexcept;
 
 struct ToolCall {
-  std::string id;    // "call_<n>" within the turn
+  std::string id;    // id_prefix + <n>, n counting from 1 within this output
   std::string name;
   json::Value arguments;  // the parsed `args` object, or null when unparsable
   std::string raw;        // the JSON text as generated
@@ -44,7 +44,8 @@ class OutputParser {
     std::function<void(const ToolCall& call)> tool_call;     // a closed tool call
   };
 
-  explicit OutputParser(Callbacks cb = {}) : cb_(std::move(cb)) {}
+  explicit OutputParser(Callbacks cb = {}, std::string id_prefix = "call_")
+      : cb_(std::move(cb)), id_prefix_(std::move(id_prefix)) {}
 
   // One `token` event: the token id and its text.
   void feed(std::int32_t token, const std::string& text);
@@ -68,6 +69,7 @@ class OutputParser {
   void close_tool_call();
 
   Callbacks cb_;
+  std::string id_prefix_;
   State state_ = State::kOutside;
   std::string header_;  // text between <|message_model|> and the content marker
   std::string tool_name_, tool_json_;

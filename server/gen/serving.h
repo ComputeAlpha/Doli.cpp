@@ -16,6 +16,8 @@
 
 namespace doli::server {
 
+class WebClient;
+
 class Supervisor;
 class SettingsStore;
 class GenerationQueue;
@@ -39,6 +41,7 @@ struct Serving {
   SettingsStore* settings = nullptr;
   GenerationQueue* queue = nullptr;
   Aggregator* aggregator = nullptr;  // may be null (tests)
+  std::shared_ptr<WebClient> web;    // web_search / web_fetch (agent/web.h); null: no web tools
   TokenCache tokens;
   ImageCache images;
   BusyChats busy;

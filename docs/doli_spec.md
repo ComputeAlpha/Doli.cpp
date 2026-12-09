@@ -481,9 +481,9 @@ Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and docum
 
 | Tool | Notes |
 |---|---|
-| `web_search(query)` | Ollama web search API. Enabled per chat; the model decides when to call it. Needs an API key in settings. The only outbound network call. **[verify]** endpoint and limits at implementation |
+| `web_search(query)` | Ollama web search API. Enabled per chat; the model decides when to call it. Needs an API key in settings. The only outbound network call. **[decision 2026-12-09]** `POST https://ollama.com/api/web_search` `{query, max_results ≤ 10}`, Bearer key; no published limits, so Doli caps result size and retries one 429 |
 | `web_fetch(url)` | Optional, same provider, same toggle |
-| `table_query(sql)` | **[decision, open]** Data analysis over CSV files and Markdown tables loaded into a per-project PostgreSQL schema, executed with a read-only role and statement timeout |
+| `table_query(sql)` | **[decision 2026-12-09]** Data analysis over CSV files and Markdown tables loaded into a per-project PostgreSQL schema, executed with a read-only role and statement timeout. CSV in M2.2, Markdown tables with ingest in M2.3. The role is a separate login per project (not `SET ROLE`), so SQL cannot switch back to the server's role |
 
 ### 7.6 Agent loop
 
@@ -652,7 +652,7 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 
 ## 13. Open decisions
 
-1. Data analysis scope for `table_query`: CSV + Markdown tables via PostgreSQL as proposed, or something broader.
+1. ~~Data analysis scope for `table_query`~~: closed 2026-12-09, as proposed (7.5).
 2. KV snapshot to disk for instant chat switching: after Phase 6 or never.
 3. WebGL library: regl or three.js.
 4. Whether the embedding table lives in host RAM by default.

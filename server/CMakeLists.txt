@@ -14,6 +14,7 @@ add_custom_command(
   COMMENT "Embedding server migrations"
   VERBATIM)
 
+find_package(CURL REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(PNG REQUIRED)
 
@@ -38,12 +39,17 @@ add_library(doli_server_base STATIC
   telemetry/analytics.cpp
   telemetry/aggregator.cpp
   telemetry/devices.cpp
-  telemetry/live.cpp)
+  telemetry/live.cpp
+  agent/schema.cpp
+  agent/tools.cpp
+  agent/web.cpp
+  agent/tables.cpp
+  agent/policy.cpp)
 add_library(doli::server_base ALIAS doli_server_base)
 target_include_directories(doli_server_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(doli_server_base
   PUBLIC  doli::common doli::ipc doli::telemetry PostgreSQL::PostgreSQL
-  PRIVATE doli_options JPEG::JPEG PNG::PNG ${CMAKE_DL_LIBS})
+  PRIVATE doli_options JPEG::JPEG PNG::PNG CURL::libcurl ${CMAKE_DL_LIBS})
 
 if(NOT DOLI_HAVE_DROGON)
   if(DOLI_BUILD_TESTS)
@@ -58,7 +64,8 @@ add_library(doli_server_core STATIC
   api/health.cpp
   api/chats.cpp
   api/system.cpp
-  api/runs.cpp)
+  api/runs.cpp
+  api/projects.cpp)
 add_library(doli::server_core ALIAS doli_server_core)
 target_link_libraries(doli_server_core
   PUBLIC  doli::server_base doli::drogon

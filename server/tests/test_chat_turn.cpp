@@ -30,102 +30,7 @@ namespace {
 using namespace std::chrono_literals;
 using Params = std::vector<std::optional<std::string>>;
 
-TurnRequest max_tokens(int n) {
-  TurnRequest r;
-  r.max_tokens = n;
-  return r;
-}
-
-TurnRequest request(std::int64_t chat, std::int64_t message) {
-  TurnRequest r;
-  r.chat_id = chat;
-  r.user_message_id = message;
-  return r;
-}
-
-class ChatTurnTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    DOLI_REQUIRE_DB();
-    tdb_ = std::make_unique<test::TempDatabase>();
-    {
-      db::PgConnection c(tdb_->conninfo());
-      db::migrate(c, db::builtin_migrations());
-    }
-    cfg_.db_conninfo = tdb_->conninfo();
-    cfg_.engines.binary = test::fake_engine_bin();
-    cfg_.engines.socket_dir = dir_.path();
-    cfg_.engines.log_dir = dir_.path() / "logs";
-    cfg_.engines.runs_dir = dir_.path() / "runs";
-    cfg_.engines.ping_interval = 200ms;
-    cfg_.engines.ping_timeout = 100ms;
-    cfg_.engines.restart.backoff_initial = 50ms;
-    cfg_.engines.restart.backoff_max = 200ms;
-    cfg_.engines.llm.args = {"--token-ms", "1"};
-    cfg_.engines.llm.startup_timeout = 5s;
-    cfg_.engines.aux.enabled = false;
-  }
-
-  void start(std::vector<std::string> extra = {}) {
-    for (auto& a : extra) cfg_.engines.llm.args.push_back(a);
-    settings_ = std::make_unique<SettingsStore>(cfg_.db_conninfo);
-    settings_->load();
-    supervisor_ = std::make_unique<Supervisor>(cfg_.engines);
-    aggregator_ = std::make_unique<Aggregator>(cfg_.db_conninfo);
-    serving_ = std::make_unique<Serving>();
-    serving_->config = cfg_;
-    serving_->supervisor = supervisor_.get();
-    serving_->settings = settings_.get();
-    serving_->queue = &queue_;
-    serving_->aggregator = aggregator_.get();
-    supervisor_->start();
-    aggregator_->start();
-    queue_.start();
-    ASSERT_TRUE(supervisor_->get("llm")->wait_ready(5s));
-  }
-
-  void TearDown() override {
-    queue_.stop();
-    if (aggregator_) aggregator_->stop();
-    if (supervisor_) supervisor_->stop();
-  }
-
-  db::PgConnection& db() {
-    if (!conn_) conn_ = std::make_unique<db::PgConnection>(cfg_.db_conninfo);
-    return *conn_;
-  }
-  std::int64_t new_chat(const std::string& mode = "64k") {
-    return std::stoll(db().exec("INSERT INTO chats (title, context_mode) VALUES ('t', $1) RETURNING id",
-                                Params{mode})
-                          .at(0, 0));
-  }
-  std::int64_t user_message(std::int64_t chat, const std::string& text) {
-    return std::stoll(db().exec("INSERT INTO messages (chat_id, role, content) VALUES ($1, 'user', $2) RETURNING id",
-                                Params{std::to_string(chat), text})
-                          .at(0, 0));
-  }
-  std::shared_ptr<Collector> turn(std::int64_t chat, const std::string& text, TurnRequest extra = {}) {
-    extra.chat_id = chat;
-    extra.user_message_id = user_message(chat, text);
-    return submit(extra);
-  }
-  std::shared_ptr<Collector> submit(const TurnRequest& r) {
-    auto out = std::make_shared<Collector>();
-    EXPECT_TRUE(serving_->busy.claim(r.chat_id));
-    queue_.submit(std::make_shared<ChatTurnJob>(*serving_, r, out));
-    return out;
-  }
-
-  test::TempDir dir_;
-  std::unique_ptr<test::TempDatabase> tdb_;
-  Config cfg_ = default_config();
-  std::unique_ptr<db::PgConnection> conn_;
-  std::unique_ptr<SettingsStore> settings_;
-  std::unique_ptr<Supervisor> supervisor_;
-  std::unique_ptr<Aggregator> aggregator_;
-  GenerationQueue queue_;
-  std::unique_ptr<Serving> serving_;
-};
+class ChatTurnTest : public ChatFixture {};
 
 TEST_F(ChatTurnTest, StreamsStoresAndReusesThePrefix) {
   start();
@@ -335,16 +240,18 @@ TEST_F(ChatTurnTest, EngineCrashMidTurnIsAnErrorAndTheNextTurnWorks) {
 }
 
 TEST_F(ChatTurnTest, ContextLimits) {
-  start({"--max-ctx", "400"});
+  // The toy tokenizer counts bytes: the default persona alone is ~600 tokens.
+  start({"--max-ctx", "1200"});
   const auto chat = new_chat();
   // Room is clamped: the prompt fits, max_tokens shrinks.
   auto t = turn(chat, "short", max_tokens(1000));
   ASSERT_TRUE(t->wait_closed(10s));
   const auto st = t->last("stats");
+  ASSERT_EQ(t->names().back(), "done") << json::dump(t->last("error"));
   EXPECT_TRUE(st.at("max_tokens_clamped").as_bool());
-  EXPECT_EQ(st.at("max_ctx").as_int(), 400);
+  EXPECT_EQ(st.at("max_ctx").as_int(), 1200);
   // A prompt that leaves less than 256 tokens is refused.
-  auto t2 = turn(chat, std::string(300, 'x'));
+  auto t2 = turn(chat, std::string(700, 'x'));
   ASSERT_TRUE(t2->wait_closed(10s));
   EXPECT_EQ(t2->last("error").at("code").as_string(), "context_overflow");
 }

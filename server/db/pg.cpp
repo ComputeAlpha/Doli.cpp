@@ -25,6 +25,10 @@ std::string PgResult::at(int row, int col) const {
   return *v;
 }
 
+std::string PgResult::column_name(int col) const { return PQfname(r_, col); }
+
+unsigned PgResult::column_type(int col) const { return PQftype(r_, col); }
+
 PgConnection::PgConnection(const std::string& conninfo) : c_(PQconnectdb(conninfo.c_str())) {
   if (c_ == nullptr) throw PgError("libpq: out of memory");
   if (PQstatus(c_) != CONNECTION_OK) {

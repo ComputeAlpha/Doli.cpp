@@ -223,7 +223,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 
 **Exit:** all non-RAG endpoints in 7.3 implemented and covered by integration tests; cancellation and restart tests pass with the real engine.
 
-**Status (2026-12-09):** in progress. Serving core, telemetry consumer and control jobs are done and tested (22 unit, 15 db, 4 gpu tests; clean under ASan/UBSan). With the real engine, a cancel closes in 33 ms with ≤ 2 tokens after it, `kill -9` mid-turn to the next answer takes 4.9 s, and replay is token-exact. The HTTP layer (`server/api/`) and `test_server_api` are written but not yet compiled: they wait for Drogon 1.9.14 (`deploy/build-drogon.sh`).
+**Status (2026-12-09):** in progress; the eight decisions previewed (cancel on disconnect, mode switch only upward, 1024 image tokens / 8 per chat, GGUF sampler defaults, 409 busy chat, Tier C deferred, `/api/images/{id}`, `--tier-b`) accepted [decision 2026-12-09]. Serving core, telemetry consumer and control jobs are done and tested (22 unit, 15 db, 4 gpu tests; clean under ASan/UBSan). With the real engine, a cancel closes in 33 ms with ≤ 2 tokens after it, `kill -9` mid-turn to the next answer takes 4.9 s, and replay is token-exact. The HTTP layer (`server/api/`) and `test_server_api` are written but not yet compiled: they wait for Drogon 1.9.14 (`deploy/build-drogon.sh`).
 
 ### M2.2 Agent loop and tools
 
@@ -231,7 +231,10 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Context budgeting at 64K (system+tools ≤ 3K, retrieved ≤ 12K, output 8K) and history summarisation into a pinned message.
 - Reasoning-effort policy per spec 8.3.
 - `web_search` / `web_fetch` behind a thin provider interface (close the endpoint/limits [verify]); disabled without a key.
-- `table_query` — scope per open item P2-a.
+- `table_query` — scope per open item P2-a. **[decision 2026-12-09]** Spec plan, split: CSV and Markdown tables in a per-project PostgreSQL schema, read-only role, statement timeout. M2.2 builds the sandbox, the tool and CSV upload; M2.3 adds Markdown tables from ingest.
+- P2-c closed **[decision 2026-12-09]**: Ollama `POST https://ollama.com/api/web_search` `{query, max_results ≤ 10}` → `results[{title,url,content}]`; `POST /api/web_fetch` `{url}` → `{title,content,links}`; Bearer key. No published rate limits: Doli caps result size and backs off on 429.
+
+**Status (2026-12-09):** built; the HTTP part waits for Drogon like M2.1. Agent loop with native tool calls on the reused prefix, server-side argument validation, 8-round limit, tool results and every round streamed and stored; budget and pinned-summary history; effort policy; `web_search`/`web_fetch` (libcurl); `table_query` sandbox and CSV upload; projects CRUD (missed in M2.1). 15 unit, 10 db (3 skip until the database user has CREATEROLE), 2 new gpu tests; clean under ASan/UBSan. Real model: one valid native tool call, 0 grammar violations, round 2 reuses all of round 1 (TTFT 172 ms), two rolling summaries keep the facts. Report: `docs/reports/m2.2-agent-loop.md`.
 
 ### M2.3 Aux engine role and retrieval (spec phase 6)
 
@@ -319,9 +322,9 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
 | P1-f | 1 (before M1.6) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
 | P1-g | 1 (M1.2) | ~~NVFP4 decode speed on sm_70~~ **Resolved 2026-12-02:** same bandwidth fraction as sm_86 (46% vs 48% of copy). Suffix costs 3.3 ms/token at 64K against 15.9 ms for the core; the suffix stays on the Titan V | M1.0 inventory |
-| P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
+| P2-a | 2 (M2.2) | `table_query` scope — closed 2026-12-09 | Spec 13.1 |
 | P2-b | 1 (M1.6) | Qwen3-Embedding instruction prefix | Spec 7.4 |
-| P2-c | 2 (M2.2) | Web search endpoint and limits | Spec 7.5 |
+| P2-c | 2 (M2.2) | Web search endpoint and limits — closed 2026-12-09 | Spec 7.5 |
 | P2-d | 2 (M2.3) | Project-scoped index strategy | Spec 7.7 |
 | P3-a | 3 (M3.4) | WebGL library: regl or three.js | Spec 13.3 |
 | P3-b | 3 (M3.0) | Product name on the interface | Spec 13.5 |

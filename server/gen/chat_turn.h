@@ -1,25 +1,36 @@
 #pragma once
-// One assistant turn of a chat (spec 7.2, 7.3 Generation): the job behind
-// POST /api/chats/{id}/messages. The user message is already stored; the
-// job builds the prompt, runs `generate` on the LLM engine, streams the
-// events, and stores the assistant message and the run.
+// One assistant turn of a chat (spec 7.2, 7.3 Generation, 7.6 agent loop):
+// the job behind POST /api/chats/{id}/messages. The user message is
+// already stored. The job summarises old history when it outgrows its
+// budget, then runs rounds: each round is one `generate` on the LLM
+// engine; when the model calls tools, the loop validates the arguments,
+// runs the tools, stores their results and starts the next round on the
+// reused prefix. At most agent.max_tool_rounds rounds run tools; a model
+// that still calls tools after that ends the turn with stop_reason
+// `tool_limit`. Every round's assistant message, every tool result and
+// every run is stored.
 //
 // Events (SSE `event:` names; data is JSON):
 //
 //   queue       {job_id, position, waiting}    while waiting (position 1 = next)
 //   status      {state, ...}                   waiting_for_engine, switching_mode,
-//                                              prompt, prefill, generating, saving
+//                                              summarising, summarised, prompt,
+//                                              prefill, generating, round {round},
+//                                              tool {round, id, name}, saving
 //   reasoning   {text}                         reasoning delta
 //   token       {text}                         answer delta
-//   tool_call   {id, name, arguments, valid}   a complete tool call
-//   tool_result, citation                      reserved for the agent loop (M2.2) and RAG (M2.3)
-//   stats       {...}                          token counts and timings, before done
-//   done        {message_id, run_id, stop_reason, ...}
+//   tool_call   {id, name, arguments, valid, round}   a complete tool call
+//   tool_result {id, name, round, ok, content, data, error, ms, tokens, message_id}
+//   citation                                   reserved for RAG (M2.3)
+//   stats       {...}                          the last round's counts, the
+//                                              turn's totals, effort and budget
+//   done        {message_id, run_id, run_ids, rounds, stop_reason, ...}
 //   error       {code, message, message_id?}   instead of done
 //
 // The stream ends with exactly one `done` or `error`. Cancellation (the
 // cancel endpoint, or the client going away) stops the engine within a
-// token; what was generated is stored with status `cancelled`.
+// token, or a tool at its next check; what was generated is stored with
+// status `cancelled`.
 
 #include <cstdint>
 #include <memory>
@@ -40,6 +51,7 @@ struct TurnRequest {
   json::Value sampling;          // validated overrides, or null
   std::optional<int> max_tokens;
   json::Value reasoning_effort;  // override, or null
+  bool think_harder = false;     // spec 8.3 toggle (settings reasoning_effort.think_harder)
 };
 
 class ChatTurnJob : public Job {
@@ -56,10 +68,13 @@ class ChatTurnJob : public Job {
 
  private:
   struct Prompt;
+  struct Turn;
   bool emit(const std::string& event, const json::Value& data);
   void fail(const std::string& code, const std::string& message, std::int64_t message_id = 0);
   void release();
   void run_turn();
+  bool summarise(Turn& t);
+  void build_prompt(Turn& t, Prompt& p);
 
   Serving& s_;
   const TurnRequest req_;
