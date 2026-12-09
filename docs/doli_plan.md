@@ -210,6 +210,8 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Supervisor: start, health-check and restart `doli-engine` roles; systemd units for server and PostgreSQL.
 - IPC client implementing `docs/contracts/ipc.md`; contract tests against the real engine.
 
+**Status (2026-12-09):** done, awaiting your decisions. `doli-server` on `127.0.0.1:8420` with `/api/health`; all 11 tables of spec 7.7 from compiled-in, checksummed migrations (indexes wait for P2-d in M2.3); supervisor with restart policy on the contract's exit statuses; IPC client. 61 new tests (35 unit, 14 db, 6 cpu-model, 6 gpu), all pass, clean under ASan/UBSan. Through the server: LLM load 3.56 s, `kill -9` to ready 3.75 s (aux 0.50 s), cancel 6–13 ms. Report: `docs/reports/m2.0-server-skeleton.md`.
+
 ### M2.1 Serving core (spec phase 5)
 
 - FIFO generation queue (one active generation); queue position streamed.

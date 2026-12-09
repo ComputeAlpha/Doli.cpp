@@ -1,0 +1,178 @@
+// doli-server: HTTP API, engine supervision and data layer (spec 4, 7).
+//
+//   doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]
+//               [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR]
+//               [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]
+//               [--print-config] [--migrate-only]
+//
+// Start-up order: configuration, database migrations, engine supervisor,
+// HTTP listener on 127.0.0.1. SIGTERM / SIGINT stop the listener, then the
+// engines (shutdown op, SIGTERM, SIGKILL).
+//
+// Exit status: 0 clean, 1 configuration error, 2 bad command line,
+// 3 database unavailable or migration failure.
+
+#include <drogon/drogon.h>
+#include <trantor/utils/Logger.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <iostream>
+#include <optional>
+#include <string>
+
+#include "api/health.h"
+#include "api/http.h"
+#include "common/build_info.h"
+#include "config/config.h"
+#include "common/log.h"
+#include "db/migrate.h"
+#include "db/pg.h"
+#include "supervisor/supervisor.h"
+
+namespace {
+
+namespace srv = doli::server;
+namespace log = doli::log;
+
+[[noreturn]] void usage(const std::string& why = {}) {
+  if (!why.empty()) std::cerr << "doli-server: " << why << "\n";
+  std::cerr << "usage: doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]\n"
+               "                   [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR]\n"
+               "                   [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]\n"
+               "                   [--print-config] [--migrate-only]\n";
+  std::exit(2);
+}
+
+struct Args {
+  std::optional<std::string> config_file;
+  std::optional<int> port;
+  std::optional<std::string> db, engine_bin, socket_dir, log_dir, runs_dir, log_level;
+  bool no_llm = false, no_aux = false, print_config = false, migrate_only = false;
+};
+
+Args parse_args(int argc, char** argv) {
+  Args a;
+  for (int i = 1; i < argc; ++i) {
+    const std::string arg = argv[i];
+    auto value = [&]() -> std::string {
+      if (i + 1 >= argc) usage(arg + " needs a value");
+      return argv[++i];
+    };
+    if (arg == "--config") a.config_file = value();
+    else if (arg == "--port") {
+      const std::string v = value();
+      try {
+        a.port = std::stoi(v);
+      } catch (...) {
+        usage("--port: not a number: " + v);
+      }
+    } else if (arg == "--db") a.db = value();
+    else if (arg == "--engine-bin") a.engine_bin = value();
+    else if (arg == "--socket-dir") a.socket_dir = value();
+    else if (arg == "--log-dir") a.log_dir = value();
+    else if (arg == "--runs-dir") a.runs_dir = value();
+    else if (arg == "--log-level") a.log_level = value();
+    else if (arg == "--no-engines") a.no_llm = a.no_aux = true;
+    else if (arg == "--no-llm") a.no_llm = true;
+    else if (arg == "--no-aux") a.no_aux = true;
+    else if (arg == "--print-config") a.print_config = true;
+    else if (arg == "--migrate-only") a.migrate_only = true;
+    else if (arg == "-h" || arg == "--help") usage();
+    else usage("unknown argument " + arg);
+  }
+  return a;
+}
+
+srv::Config load_config(const Args& a) {
+  auto cfg = srv::default_config();
+  if (a.config_file) srv::apply_file(cfg, *a.config_file);
+  if (a.port) cfg.port = *a.port;
+  if (a.db) cfg.db_conninfo = *a.db;
+  if (a.engine_bin) cfg.engines.binary = *a.engine_bin;
+  if (a.socket_dir) cfg.engines.socket_dir = *a.socket_dir;
+  if (a.log_dir) cfg.engines.log_dir = *a.log_dir;
+  if (a.runs_dir) cfg.engines.runs_dir = *a.runs_dir;
+  if (a.log_level) cfg.log_level = *a.log_level;
+  if (a.no_llm) cfg.engines.llm.enabled = false;
+  if (a.no_aux) cfg.engines.aux.enabled = false;
+  srv::validate(cfg);
+  return cfg;
+}
+
+// Drogon logs through trantor; send those lines to the server's log.
+void route_drogon_logs() {
+  trantor::Logger::setLogLevel(trantor::Logger::kWarn);
+  trantor::Logger::setOutputFunction(
+      [](const char* msg, std::uint64_t len) {
+        std::string line(msg, static_cast<std::size_t>(len));
+        while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
+        log::warn("drogon: {}", line);
+      },
+      [] {});
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const Args args = parse_args(argc, argv);
+  srv::Config cfg;
+  try {
+    cfg = load_config(args);
+  } catch (const srv::ConfigError& e) {
+    std::cerr << "doli-server: " << e.what() << "\n";
+    return 1;
+  }
+  if (!log::set_level(cfg.log_level)) {
+    std::cerr << "doli-server: unknown log level " << cfg.log_level << "\n";
+    return 1;
+  }
+  if (args.print_config) {
+    std::cout << doli::json::dump(srv::to_json(cfg), {.sort_keys = false, .compact = false}) << "\n";
+    return 0;
+  }
+  std::signal(SIGPIPE, SIG_IGN);
+
+  const auto& bi = doli::build_info();
+  log::info("doli-server {} ({}) starting", bi.version, bi.git_revision);
+
+  try {
+    srv::db::PgConnection pg(cfg.db_conninfo);
+    const auto r = srv::db::migrate(pg, srv::db::builtin_migrations());
+    log::info("db: schema version {} ({} migration(s) applied now)", r.schema_version, r.applied.size());
+  } catch (const srv::db::PgError& e) {
+    log::error("db: {}", e.what());
+    return 3;
+  }
+  if (args.migrate_only) return 0;
+
+  srv::AppContext ctx;
+  ctx.config = cfg;
+  srv::Supervisor supervisor(cfg.engines);
+  ctx.supervisor = &supervisor;
+  ctx.db = drogon::orm::DbClient::newPgClient(cfg.db_conninfo, static_cast<std::size_t>(cfg.db_connections));
+
+  supervisor.start();
+
+  route_drogon_logs();
+  srv::register_health_routes(ctx);
+
+  auto& app = drogon::app();
+  const auto quit = [] {
+    log::info("doli-server: stopping");
+    drogon::app().quit();
+  };
+  app.setTermSignalHandler(quit);
+  app.setIntSignalHandler(quit);
+  app.addListener(cfg.host, static_cast<std::uint16_t>(cfg.port))
+      .setThreadNum(static_cast<std::size_t>(cfg.http_threads))
+      .setServerHeaderField("doli-server")
+      .disableSession()
+      .setClientMaxBodySize(64 * 1024 * 1024)
+      .registerBeginningAdvice([&cfg] { log::info("http: listening on {}:{}", cfg.host, cfg.port); });
+  app.run();
+
+  supervisor.stop();
+  log::info("doli-server: stopped");
+  return 0;
+}

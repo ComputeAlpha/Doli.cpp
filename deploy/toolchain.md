@@ -19,6 +19,9 @@ Volta. CMake refuses any toolkit other than 12.8 unless
 | spdlog | 1.12.0 | `libspdlog-dev` |
 | ccache | 4.9.1 | Optional |
 | clang-format | 18.1.3 | Optional |
+| Drogon | 1.8.7 | `libdrogon-dev`; doli-server. Its CMake package is bypassed (`cmake/DoliDrogon.cmake`) |
+| PostgreSQL | 16.16 | `postgresql-16`; client `libpq-dev` |
+| pgvector | 0.6.0 | `postgresql-16-pgvector`; HNSW needs ≥ 0.5 |
 
 ## Build targets
 
@@ -37,6 +40,9 @@ PCI bus order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`) so they match `nvidia-smi`.
 ```bash
 sudo apt install build-essential g++-13 cmake ninja-build git \
   libgtest-dev libspdlog-dev ccache clang-format
+# doli-server (Phase 2): Drogon, PostgreSQL 16 + pgvector, Markdown parser
+sudo apt install libdrogon-dev nlohmann-json3-dev libcmark-gfm-dev \
+  postgresql-16 postgresql-16-pgvector        # then deploy/postgres.md
 # CUDA 12.8 from NVIDIA's repository, pinned:
 sudo apt install cuda-toolkit-12-8
 sudo apt-mark hold cuda-toolkit-12-8 nvidia-driver-580

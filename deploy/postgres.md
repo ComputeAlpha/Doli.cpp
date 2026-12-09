@@ -1,0 +1,46 @@
+# PostgreSQL for doli-server
+
+doli-server keeps chats, documents, chunks, runs and settings in PostgreSQL 16
+with pgvector (spec 7.7). It connects over the local Unix socket with peer
+authentication, as the Unix user that runs it, so no password is stored
+anywhere.
+
+## One-time setup
+
+```bash
+sudo apt install postgresql-16 postgresql-16-pgvector
+# A role for your user that may create databases (the `db` tests make
+# throw-away ones), and the application database.
+sudo -u postgres createuser --createdb "$USER"
+sudo -u postgres createdb -O "$USER" doli
+# pgvector in template1 (every new database, including test ones, gets it)
+# and in doli. Creating the extension needs a superuser, hence postgres.
+sudo -u postgres psql -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
+sudo -u postgres psql -d doli      -c 'CREATE EXTENSION IF NOT EXISTS vector'
+```
+
+Check: `psql -d doli -Atc "select extversion from pg_extension where extname='vector'"` prints `0.6.0`.
+
+## Schema
+
+The server applies its migrations (`server/migrations/NNNN_*.sql`, compiled
+into the binary) at start-up, each in one transaction, under an advisory
+lock. `doli-server --migrate-only` applies them and exits. Applied versions
+and checksums are in `schema_migrations`; the server refuses to start on a
+database whose schema is newer than the build, or whose applied migration
+text changed. Migrations are append-only: fix a mistake with a new file.
+
+## Tests
+
+The `db` tests (`ctest --preset db`) create `doli_test_<pid>_<n>` databases
+through the `postgres` maintenance database and drop them afterwards
+(`DROP DATABASE … WITH (FORCE)`). Override the admin connection with
+`DOLI_TEST_PG`, e.g. `DOLI_TEST_PG='host=/var/run/postgresql dbname=postgres'`.
+Without a reachable server the tests are skipped, not failed.
+
+## Service
+
+PostgreSQL runs under Ubuntu's own unit (`postgresql@16-main.service`);
+`deploy/systemd/doli-server@.service` orders itself after it. Nothing
+Doli-specific is changed in the PostgreSQL configuration yet; HNSW build
+memory (`maintenance_work_mem`) is revisited with the indexes in M2.3.

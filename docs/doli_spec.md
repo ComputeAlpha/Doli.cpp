@@ -671,7 +671,7 @@ doli/
     tools/        # bench, validate, inventory, replay CLI
     tests/
   server/
-    api/  queue/  agent/  rag/  tools/  db/  supervisor/
+    api/  queue/  agent/  rag/  tools/  db/  supervisor/  config/
     migrations/
     tests/
   web/

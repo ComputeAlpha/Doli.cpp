@@ -131,6 +131,19 @@
       }
     },
     {
+      "name": "db",
+      "displayName": "Tests that use a throw-away PostgreSQL database",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^db$"
+        }
+      }
+    },
+    {
       "name": "all",
       "displayName": "Every test except benchmarks",
       "configurePreset": "release",

@@ -33,7 +33,10 @@ function(doli_add_tool name)
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
 endfunction()
 
-# doli_add_test(<name> SOURCES ... [DEPS ...] LABELS ...)
+# doli_add_test(<name> SOURCES ... [DEPS ...] LABELS ... [PROPERTIES <prop> <value> ...])
+#
+# PROPERTIES are extra CTest properties for every discovered case, e.g.
+# RESOURCE_LOCK gpu so cases that load the LLM never run side by side.
 #
 # Labels (see docs/doli_plan.md, "Test tiers"):
 #   unit       no hardware or model files needed
@@ -44,7 +47,7 @@ function(doli_add_test name)
   if(NOT DOLI_BUILD_TESTS)
     return()
   endif()
-  cmake_parse_arguments(T "" "" "SOURCES;DEPS;LABELS" ${ARGN})
+  cmake_parse_arguments(T "" "" "SOURCES;DEPS;LABELS;PROPERTIES" ${ARGN})
   if(NOT T_LABELS)
     message(FATAL_ERROR "doli_add_test(${name}): LABELS is required")
   endif()
@@ -54,6 +57,6 @@ function(doli_add_test name)
   target_compile_definitions(${name} PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/tests")
   gtest_discover_tests(${name}
-    PROPERTIES LABELS "${T_LABELS}"
+    PROPERTIES LABELS "${T_LABELS}" ${T_PROPERTIES}
     DISCOVERY_MODE PRE_TEST)
 endfunction()

@@ -1,0 +1,21 @@
+{
+  "port": 8420,
+  "http_threads": 4,
+  "log_level": "info",
+  "database": {"conninfo": "dbname=doli", "connections": 4},
+  "engines": {
+    "binary": "/opt/doli/bin/doli-engine",
+    "ping_interval_ms": 5000,
+    "ping_timeout_ms": 2000,
+    "ping_failures": 3,
+    "stop_timeout_ms": 10000,
+    "restart": {
+      "backoff_initial_ms": 500,
+      "backoff_max_ms": 30000,
+      "stable_after_ms": 60000,
+      "max_consecutive_failures": 5
+    },
+    "llm": {"enabled": true, "args": ["--mode", "64k"], "startup_timeout_ms": 180000},
+    "aux": {"enabled": true, "args": [], "startup_timeout_ms": 60000}
+  }
+}
