@@ -6,6 +6,7 @@
 #include <gtest/gtest.h>
 #include <sys/socket.h>
 
+#include <cstring>
 #include <fstream>
 #include <atomic>
 #include <map>
@@ -93,21 +94,30 @@ class Conn {
       r.headers[k] = line.substr(line.find_first_not_of(' ', c + 1));
     }
     raw.erase(0, sep + 4);
+    if (r.status == 204 || r.status == 304) return r;  // never a body
+    if (const auto cl = r.headers.find("content-length"); cl != r.headers.end()) {
+      const std::size_t want = std::stoul(cl->second);
+      while (raw.size() < want && fill(raw)) {
+      }
+      r.body = raw.substr(0, want);
+      return r;
+    }
     const bool chunked = r.headers["transfer-encoding"] == "chunked";
     const bool sse = r.headers["content-type"].rfind("text/event-stream", 0) == 0;
     std::string text;  // decoded body not yet parsed as SSE
+    bool ended = false;
     for (;;) {
       if (chunked) {
-        // Decode whole chunks from raw.
+        // Decode whole chunks from raw; the zero-length chunk ends the body.
         for (;;) {
           const auto nl = raw.find("\r\n");
           if (nl == std::string::npos) break;
           const std::size_t len = std::stoul(raw.substr(0, nl), nullptr, 16);
-          if (raw.size() < nl + 2 + len + 2) break;
           if (len == 0) {
-            r.body += text;
-            return finish(r, text, sse, on_event, true);
+            ended = true;
+            break;
           }
+          if (raw.size() < nl + 2 + len + 2) break;
           text += raw.substr(nl + 2, len);
           raw.erase(0, nl + 2 + len + 2);
         }
@@ -116,7 +126,6 @@ class Conn {
         raw.clear();
       }
       if (sse) {
-        bool stop = false;
         for (;;) {
           const auto end = text.find("\n\n");
           if (end == std::string::npos) break;
@@ -136,12 +145,10 @@ class Conn {
           }
           if (!has) continue;  // a comment
           r.events.push_back(ev);
-          if ((on_event && !on_event(ev)) || ev.event == "done" || ev.event == "error") stop = true;
-          if (stop) break;
+          if ((on_event && !on_event(ev)) || ev.event == "done" || ev.event == "error") return r;
         }
-        if (stop) return r;
       }
-      if (!fill(raw)) {
+      if (ended || !fill(raw)) {
         r.body += text;
         return r;
       }
@@ -149,10 +156,6 @@ class Conn {
   }
 
  private:
-  static Response finish(Response& r, std::string& text, bool, const std::function<bool(const SseEvent&)>&, bool) {
-    (void)text;
-    return r;
-  }
   bool fill(std::string& raw) {
     char buf[8192];
     const ssize_t n = ::recv(fd_, buf, sizeof buf, 0);
@@ -167,8 +170,12 @@ Response request(int port, const std::string& method, const std::string& path, c
                  const std::function<bool(const SseEvent&)>& on_event = {}) {
   Conn c(port);
   if (!c.ok()) return {};
+  const auto t0 = std::chrono::steady_clock::now();
   c.send(method, path, body);
-  return c.read(on_event);
+  auto r = c.read(on_event);
+  const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  if (ms > 2000 && !on_event) std::printf("[slow: %s %s -> %d in %.0f ms]\n", method.c_str(), path.c_str(), r.status, ms);
+  return r;
 }
 
 json::Value J(const Response& r) { return json::parse(r.body); }
@@ -340,7 +347,7 @@ TEST_F(ServerApi, GenerationStreamsAndIsStoredWithRunAndTelemetry) {
   EXPECT_EQ(co.at("frames").as_int(), frames_total);
   EXPECT_EQ(co.at("pairs").size(), 10u);
   EXPECT_EQ(request(s.port, "GET", "/api/analytics/coactivation").status, 400);
-  EXPECT_EQ(request(s.port, "GET", "/api/analytics/loop?from=yesterday").status, 400);
+  EXPECT_EQ(request(s.port, "GET", "/api/analytics/loop?from=not-a-date").status, 400);
 
   // Replay reproduces the run.
   const auto rp = request(s.port, "POST", "/api/runs/" + std::to_string(run_id) + "/replay");
@@ -622,27 +629,20 @@ TEST_F(ServerApi, ProjectsCrudAndTables) {
 
   const bool sandbox = s.get(base + "/tables").at("sandbox").as_bool();
   const auto up = request(s.port, "POST", base + "/tables",
-                          R"({"file_name": "sales.csv", "csv": "region,amount
-North,10
-South,4
-"})");
+                          R"({"file_name": "sales.csv", "csv": "region,amount\nNorth,10\nSouth,4\n"})");
   if (sandbox) {
     ASSERT_EQ(up.status, 201) << up.body;
     EXPECT_EQ(J(up).at("tables").at(0).at("name").as_string(), "sales");
     const auto t = s.get(base + "/tables/sales");
     EXPECT_EQ(t.at("row_count").as_int(), 2);
     EXPECT_EQ(t.at("preview").size(), 2u);
-    EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"file_name": "sales.csv", "csv": "a
-1
-"})").status, 409);
+    EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"file_name": "sales.csv", "csv": "a\n1\n"})").status, 409);
     EXPECT_EQ(request(s.port, "DELETE", base + "/tables/sales").status, 204);
     EXPECT_EQ(request(s.port, "GET", base + "/tables/sales").status, 404);
   } else {
     EXPECT_EQ(up.status, 503) << up.body;
   }
-  EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"csv": "a
-1
-"})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", base + "/tables", R"({"csv": "a\n1\n"})").status, 400);
 
   // A project chat; deleting the project deletes it.
   const auto chat = s.new_chat("{\"project_id\": " + std::to_string(pid) + "}");

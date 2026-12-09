@@ -149,7 +149,8 @@ TableInfo row_to_info(const db::PgResult& r, int i) {
   t.source = r.at(i, 3);
   t.source_name = r.at(i, 4);
   t.row_count = std::stoll(r.at(i, 6));
-  for (const auto& c : json::parse(r.at(i, 5)).as_array()) {
+  const json::Value cols = json::parse(r.at(i, 5));  // outlives the loop
+  for (const auto& c : cols.as_array()) {
     t.columns.push_back({c.at("name").as_string(), c.at("type").as_string(), c.at("source_name").as_string()});
   }
   return t;

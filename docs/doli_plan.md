@@ -223,7 +223,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 
 **Exit:** all non-RAG endpoints in 7.3 implemented and covered by integration tests; cancellation and restart tests pass with the real engine.
 
-**Status (2026-12-09):** in progress; the eight decisions previewed (cancel on disconnect, mode switch only upward, 1024 image tokens / 8 per chat, GGUF sampler defaults, 409 busy chat, Tier C deferred, `/api/images/{id}`, `--tier-b`) accepted [decision 2026-12-09]. Serving core, telemetry consumer and control jobs are done and tested (22 unit, 15 db, 4 gpu tests; clean under ASan/UBSan). With the real engine, a cancel closes in 33 ms with ≤ 2 tokens after it, `kill -9` mid-turn to the next answer takes 4.9 s, and replay is token-exact. The HTTP layer (`server/api/`) and `test_server_api` are written but not yet compiled: they wait for Drogon 1.9.14 (`deploy/build-drogon.sh`).
+**Status (2026-12-09):** the eight decisions previewed (cancel on disconnect, mode switch only upward, 1024 image tokens / 8 per chat, GGUF sampler defaults, 409 busy chat, Tier C deferred, `/api/images/{id}`, `--tier-b`) accepted [decision 2026-12-09]. **Done.** All exit criteria met with Drogon 1.9.14: 12 HTTP integration cases cover every non-RAG endpoint of 7.3; with the real server and engines over HTTP, cancel closes the stream in 27 ms and `kill -9` on the engine to the next answer takes 6 s. 193 unit+db tests pass 3×, clean under ASan/UBSan. Report: `docs/reports/m2.1-serving-core.md`.
 
 ### M2.2 Agent loop and tools
 
@@ -234,7 +234,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - `table_query` — scope per open item P2-a. **[decision 2026-12-09]** Spec plan, split: CSV and Markdown tables in a per-project PostgreSQL schema, read-only role, statement timeout. M2.2 builds the sandbox, the tool and CSV upload; M2.3 adds Markdown tables from ingest.
 - P2-c closed **[decision 2026-12-09]**: Ollama `POST https://ollama.com/api/web_search` `{query, max_results ≤ 10}` → `results[{title,url,content}]`; `POST /api/web_fetch` `{url}` → `{title,content,links}`; Bearer key. No published rate limits: Doli caps result size and backs off on 429.
 
-**Status (2026-12-09):** built; the HTTP part waits for Drogon like M2.1. Agent loop with native tool calls on the reused prefix, server-side argument validation, 8-round limit, tool results and every round streamed and stored; budget and pinned-summary history; effort policy; `web_search`/`web_fetch` (libcurl); `table_query` sandbox and CSV upload; projects CRUD (missed in M2.1). 15 unit, 10 db (3 skip until the database user has CREATEROLE), 2 new gpu tests; clean under ASan/UBSan. Real model: one valid native tool call, 0 grammar violations, round 2 reuses all of round 1 (TTFT 172 ms), two rolling summaries keep the facts. Report: `docs/reports/m2.2-agent-loop.md`.
+**Status (2026-12-09):** done. Agent loop with native tool calls on the reused prefix, server-side argument validation, 8-round limit, tool results and every round streamed and stored; budget and pinned-summary history; effort policy; `web_search`/`web_fetch` (libcurl); `table_query` sandbox and CSV upload; projects CRUD (missed in M2.1). 15 unit, 10 db, 2 new gpu tests; clean under ASan/UBSan. Real model: one valid native tool call, 0 grammar violations, round 2 reuses all of round 1 (TTFT 172 ms), two rolling summaries keep the facts. Report: `docs/reports/m2.2-agent-loop.md`.
 
 ### M2.3 Aux engine role and retrieval (spec phase 6)
 

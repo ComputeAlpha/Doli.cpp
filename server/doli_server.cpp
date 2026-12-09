@@ -13,6 +13,9 @@
 // 3 database unavailable or migration failure.
 
 #include <drogon/drogon.h>
+#include <csignal>
+#include <cerrno>
+#include <filesystem>
 #include <sys/mman.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include <trantor/utils/Logger.h>
@@ -129,6 +132,21 @@ void route_drogon_logs() {
 
 }  // namespace
 
+// Rings of servers that died without cleaning up (crash, SIGKILL):
+// /dev/shm/doli-<pid>-llm whose pid no longer runs.
+void remove_stale_rings() {
+  std::error_code ec;
+  for (const auto& e : std::filesystem::directory_iterator("/dev/shm", ec)) {
+    const std::string name = e.path().filename().string();
+    if (name.rfind("doli-", 0) != 0 || name.size() < 10 || name.compare(name.size() - 4, 4, "-llm") != 0) continue;
+    const std::string digits = name.substr(5, name.size() - 9);
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string::npos) continue;
+    const pid_t pid = static_cast<pid_t>(std::stol(digits));
+    if (pid == ::getpid() || ::kill(pid, 0) == 0 || errno == EPERM) continue;
+    if (::shm_unlink(("/" + name).c_str()) == 0) log::info("telemetry: removed stale ring {}", name);
+  }
+}
+
 int main(int argc, char** argv) {
   const Args args = parse_args(argc, argv);
   srv::Config cfg;
@@ -172,14 +190,15 @@ int main(int argc, char** argv) {
   // The LLM engine publishes its frames in a ring named after this server
   // process, and starts in the configured context mode and telemetry rate.
   const std::string ring = "doli-" + std::to_string(::getpid()) + "-llm";
+  remove_stale_rings();
   srv::Supervisor supervisor(cfg.engines);
   supervisor.get("llm")->set_args_provider([&settings, ring] {
     const auto s = settings.get();
-    std::vector<std::string> args = {"--mode", s.at("context_mode").as_string(), "--tier-b",
-                                     std::to_string(s.at("telemetry").at("tier_b_every").as_int()), "--shm", ring};
-    if (s.at("drafter").is_bool()) args.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
+    std::vector<std::string> extra = {"--mode", s.at("context_mode").as_string(), "--tier-b",
+                                      std::to_string(s.at("telemetry").at("tier_b_every").as_int()), "--shm", ring};
+    if (s.at("drafter").is_bool()) extra.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
     ::shm_unlink(("/" + ring).c_str());
-    return args;
+    return extra;
   });
 
   srv::DeviceMonitor devices;

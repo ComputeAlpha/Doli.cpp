@@ -110,11 +110,21 @@ class Child {
       ::_exit(127);
     }
   }
+  // SIGTERM first, so a server can clean up (shared memory, engines);
+  // SIGKILL after 3 s.
   ~Child() {
-    if (pid_ > 0 && !status_) {
-      ::kill(pid_, SIGKILL);
-      wait();
+    if (pid_ <= 0 || status_) return;
+    ::kill(pid_, SIGTERM);
+    for (int i = 0; i < 300; ++i) {
+      int st = 0;
+      if (::waitpid(pid_, &st, WNOHANG) == pid_) {
+        status_ = st;
+        return;
+      }
+      ::usleep(10'000);
     }
+    ::kill(pid_, SIGKILL);
+    wait();
   }
   pid_t pid() const { return pid_; }
   void signal(int sig) const { ::kill(pid_, sig); }

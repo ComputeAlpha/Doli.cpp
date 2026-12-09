@@ -13,6 +13,13 @@ set(DOLI_DROGON_ROOT "$ENV{HOME}/.local/opt/doli-deps" CACHE PATH
 find_package(PostgreSQL REQUIRED)
 
 list(PREPEND CMAKE_PREFIX_PATH "${DOLI_DROGON_ROOT}")
+# Ubuntu's libdrogon-dev ships an older Trantor (1.5.12) whose package a
+# previous configure may have cached; the Drogon build needs its own.
+foreach(pkg Trantor Drogon)
+  if(EXISTS "${DOLI_DROGON_ROOT}/lib/cmake/${pkg}/${pkg}Config.cmake")
+    set(${pkg}_DIR "${DOLI_DROGON_ROOT}/lib/cmake/${pkg}" CACHE PATH "" FORCE)
+  endif()
+endforeach()
 find_package(Trantor CONFIG PATHS "${DOLI_DROGON_ROOT}" NO_DEFAULT_PATH)
 find_package(Drogon 1.9 CONFIG PATHS "${DOLI_DROGON_ROOT}" NO_DEFAULT_PATH)
 if(NOT Drogon_FOUND OR NOT Trantor_FOUND)

@@ -503,8 +503,8 @@ void register_chat_routes(AppContext& ctx) {
             return;
           }
           const auto snap = q.snapshot();
-          auto match = [&](const json::Value& j) {
-            const auto* ch = j.is_object() ? j.find("chat_id") : nullptr;
+          auto match = [&](const json::Value& entry) {
+            const auto* ch = entry.is_object() ? entry.find("chat_id") : nullptr;
             return ch && ch->is_int() && ch->as_int() == c->as_int();
           };
           if (match(snap.at("active"))) job = snap.at("active").at("job_id").as_int();

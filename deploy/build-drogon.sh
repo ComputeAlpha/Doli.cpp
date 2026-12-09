@@ -15,6 +15,11 @@
 set -euo pipefail
 
 DROGON_TAG=v1.9.14
+if [[ $EUID -eq 0 && $# -eq 0 ]]; then
+  # Under sudo, $HOME is /root, which the build user cannot read.
+  echo "run this as the user that builds Doli (no sudo), or give the prefix explicitly" >&2
+  exit 1
+fi
 PREFIX="${1:-$HOME/.local/opt/doli-deps}"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/doli-drogon-XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT

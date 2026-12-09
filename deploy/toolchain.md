@@ -44,7 +44,7 @@ sudo apt install build-essential g++-13 cmake ninja-build git \
 # doli-server (Phase 2): PostgreSQL 16 + pgvector, image codecs, Markdown parser
 sudo apt install libpq-dev libjpeg-turbo8-dev libpng-dev nlohmann-json3-dev libcmark-gfm-dev \
   uuid-dev zlib1g-dev libssl-dev postgresql-16 postgresql-16-pgvector   # then deploy/postgres.md
-deploy/build-drogon.sh            # Drogon 1.9.14 + Trantor into ~/.local/opt/doli-deps
+deploy/build-drogon.sh            # Drogon 1.9.14 + Trantor into ~/.local/opt/doli-deps (as yourself, not sudo)
 # libdrogon-dev (1.8.7) is no longer used: `sudo apt remove libdrogon-dev` is safe
 # CUDA 12.8 from NVIDIA's repository, pinned:
 sudo apt install cuda-toolkit-12-8

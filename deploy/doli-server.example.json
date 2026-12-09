@@ -15,7 +15,7 @@
       "stable_after_ms": 60000,
       "max_consecutive_failures": 5
     },
-    "llm": {"enabled": true, "args": ["--mode", "64k"], "startup_timeout_ms": 180000},
+    "llm": {"enabled": true, "args": [], "startup_timeout_ms": 180000},
     "aux": {"enabled": true, "args": [], "startup_timeout_ms": 60000}
   }
 }

@@ -311,6 +311,12 @@ TEST_F(TableSandbox, CannotEscapeItsSchema) {
   // Back to the server's role mid-statement, then read through a function.
   r = query("SELECT set_config('role', 'none', true), query_to_xml('select count(*) from public.messages', true, true, '')");
   EXPECT_FALSE(r.ok) << r.content;
+  EXPECT_NE(r.content.find("permission denied"), std::string::npos) << r.content;
+  // Not even to the server's own role (the database owner) by name.
+  r = query("SELECT set_config('role', (SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = "
+            "current_database()), true), query_to_xml('select count(*) from public.messages', true, true, '')");
+  EXPECT_FALSE(r.ok) << r.content;
+  std::printf("[escape attempt: %s]\n", r.content.c_str());
   // Writes and second statements do not survive the wrapping subquery.
   EXPECT_FALSE(query("DELETE FROM t").ok);
   EXPECT_FALSE(query("SELECT 1; DROP TABLE t").ok);
@@ -323,7 +329,8 @@ TEST_F(TableSandbox, CannotEscapeItsSchema) {
   // Runaway queries stop at the timeout.
   r = query("SELECT pg_sleep(5)", R"({"table_query": {"statement_timeout_ms": 200}})");
   EXPECT_EQ(r.error_code, "timeout");
-  EXPECT_EQ(std::stoll(db().exec("SELECT count(*) FROM t").at(0, 0)), 1);
+  // The table is intact.
+  EXPECT_EQ(std::stoll(db().exec("SELECT count(*) FROM tq_p" + std::to_string(project_) + ".t").at(0, 0)), 1);
 }
 
 TEST_F(TableSandbox, OfferedInProjectChatsWithTables) {
