@@ -17,6 +17,11 @@ add_custom_command(
 find_package(CURL REQUIRED)
 find_package(JPEG REQUIRED)
 find_package(PNG REQUIRED)
+# cmark-gfm core (apt: libcmark-gfm-dev). Found directly: Ubuntu's
+# libcmark-gfm.pc also asks for the extensions library, a separate package
+# that Doli does not need (rag/markdown.h finds tables itself).
+find_path(CMARK_GFM_INCLUDE_DIR cmark-gfm.h REQUIRED)
+find_library(CMARK_GFM_LIBRARY cmark-gfm REQUIRED)
 
 # Everything that does not touch Drogon: engines, data, generation,
 # telemetry. Unit tests link this alone.
@@ -44,12 +49,19 @@ add_library(doli_server_base STATIC
   agent/tools.cpp
   agent/web.cpp
   agent/tables.cpp
-  agent/policy.cpp)
+  agent/policy.cpp
+  rag/markdown.cpp
+  rag/chunker.cpp
+  rag/aux.cpp
+  rag/retrieval.cpp
+  rag/ingest.cpp
+  rag/doc_tools.cpp)
 add_library(doli::server_base ALIAS doli_server_base)
 target_include_directories(doli_server_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_include_directories(doli_server_base SYSTEM PRIVATE "${CMARK_GFM_INCLUDE_DIR}")
 target_link_libraries(doli_server_base
   PUBLIC  doli::common doli::ipc doli::telemetry PostgreSQL::PostgreSQL
-  PRIVATE doli_options JPEG::JPEG PNG::PNG CURL::libcurl ${CMAKE_DL_LIBS})
+  PRIVATE doli_options JPEG::JPEG PNG::PNG CURL::libcurl ${CMARK_GFM_LIBRARY} ${CMAKE_DL_LIBS})
 
 if(NOT DOLI_HAVE_DROGON)
   if(DOLI_BUILD_TESTS)
@@ -65,7 +77,8 @@ add_library(doli_server_core STATIC
   api/chats.cpp
   api/system.cpp
   api/runs.cpp
-  api/projects.cpp)
+  api/projects.cpp
+  api/documents.cpp)
 add_library(doli::server_core ALIAS doli_server_core)
 target_link_libraries(doli_server_core
   PUBLIC  doli::server_base doli::drogon

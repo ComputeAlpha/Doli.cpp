@@ -3,6 +3,10 @@
 // rest wait first in, first out. Jobs are chat turns, context-mode switches
 // and replays; all of them need the engine to themselves.
 //
+// A job may first need preparation (Job::prepare) that does not use the
+// LLM engine; it runs on one of two preparation threads, and the job joins
+// the line when it is done.
+//
 // While a job waits it is told its position (1 = next) whenever that
 // changes. Cancelling a waiting job removes it (Job::dropped); cancelling
 // the running one calls Job::cancel, which stops the engine within a token.
@@ -37,6 +41,12 @@ class Job {
   virtual void dropped() {}
   // Position among the waiting jobs (1 = next) and how many wait.
   virtual void queued(int position, int waiting) { (void)position, (void)waiting; }
+  // Work before the job joins the line, outside the engine slot (a chat
+  // turn's retrieval). It runs on one of the queue's preparation threads
+  // and should check cancelled(). Returns false when the job has ended
+  // itself (its stream is closed); a job cancelled meanwhile is dropped.
+  virtual bool needs_prepare() const { return false; }
+  virtual bool prepare() { return true; }
 
   std::int64_t id() const noexcept { return id_; }
   bool cancelled() const noexcept { return cancelled_.load(); }
@@ -72,7 +82,7 @@ class GenerationQueue {
   // Cancels the running job, if any; returns its id or 0.
   std::int64_t cancel_active();
 
-  // {"active": {...} | null, "waiting": [{...}, ...]}
+  // {"active": {...} | null, "waiting": [{...}, ...], "preparing": [{...}, ...]}
   json::Value snapshot() const;
   std::size_t waiting() const;
   bool busy() const;
@@ -81,6 +91,7 @@ class GenerationQueue {
 
  private:
   void worker();
+  void preparer();
   void notify_positions();  // with mu_ held
   static json::Value job_json(const Job& j, Job::Clock::time_point now);
 
@@ -88,6 +99,9 @@ class GenerationQueue {
   mutable std::condition_variable cv_;
   std::deque<std::shared_ptr<Job>> waiting_;
   std::shared_ptr<Job> active_;
+  std::deque<std::shared_ptr<Job>> to_prepare_;
+  std::vector<std::shared_ptr<Job>> preparing_;
+  std::vector<std::thread> preparers_;
   std::int64_t next_id_ = 0;
   bool stopping_ = false;
   std::thread thread_;

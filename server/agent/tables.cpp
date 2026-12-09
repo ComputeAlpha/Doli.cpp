@@ -344,10 +344,74 @@ bool sandbox_supported(db::PgConnection& c) {
   return c.exec("SELECT rolcreaterole OR rolsuper FROM pg_roles WHERE rolname = current_user").at(0, 0) == "t";
 }
 
+TableInfo create_table(db::PgConnection& c, std::int64_t project, const std::string& name, const std::string& source,
+                       const std::string& source_name, std::optional<std::int64_t> document_id, const CsvData& csv,
+                       bool replace) {
+  const auto cols = infer_columns(csv);
+  const Sandbox s = ensure_sandbox(c, project);
+  const auto qs = c.quote_ident(s.schema), qt = c.quote_ident(name);
+  const auto existing = c.exec("SELECT id FROM project_tables WHERE project_id = $1 AND name = $2",
+                               Params{std::to_string(project), name});
+  if (existing.rows() > 0) {
+    if (!replace) throw TableError("conflict", "the project already has a table named " + name);
+    c.exec("DROP TABLE IF EXISTS " + qs + "." + qt);
+    c.exec("DELETE FROM project_tables WHERE id = $1", Params{existing.at(0, 0)});
+  }
+  std::string ddl = "CREATE TABLE " + qs + "." + qt + " (";
+  for (std::size_t j = 0; j < cols.size(); ++j) ddl += (j ? ", " : "") + c.quote_ident(cols[j].name) + " " + cols[j].type;
+  c.exec(ddl + ")");
+  // Batches of multi-row INSERTs: at most ~30,000 parameters each.
+  const std::size_t per = std::max<std::size_t>(1, 30000 / std::max<std::size_t>(1, cols.size()));
+  for (std::size_t r0 = 0; r0 < csv.rows.size(); r0 += per) {
+    const std::size_t r1 = std::min(csv.rows.size(), r0 + per);
+    std::string sql = "INSERT INTO " + qs + "." + qt + " VALUES ";
+    Params params;
+    params.reserve((r1 - r0) * cols.size());
+    for (std::size_t r = r0; r < r1; ++r) {
+      sql += r == r0 ? "(" : ", (";
+      for (std::size_t j = 0; j < cols.size(); ++j) {
+        params.push_back(csv.rows[r][j]);
+        sql += (j ? ", $" : "$") + std::to_string(params.size()) + "::" + cols[j].type;
+      }
+      sql += ")";
+    }
+    try {
+      c.exec(sql, params);
+    } catch (const db::PgError& e) {
+      throw TableError("bad_request", "rows " + std::to_string(r0 + 2) + "-" + std::to_string(r1 + 1) + ": " + e.what());
+    }
+  }
+  c.exec("GRANT SELECT ON " + qs + "." + qt + " TO " + c.quote_ident(s.role));
+  json::Value cj = json::Array{};
+  for (const auto& col : cols) {
+    json::Value x = json::Object{};
+    x.set("name", col.name);
+    x.set("type", col.type);
+    x.set("source_name", col.source_name);
+    cj.push_back(x);
+  }
+  const auto r = c.exec(std::string("INSERT INTO project_tables (project_id, name, source, source_name, document_id, "
+                                    "columns, row_count) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7) RETURNING ") +
+                            kInfoColumns,
+                        Params{std::to_string(project), name, source, source_name,
+                               document_id ? std::optional<std::string>(std::to_string(*document_id)) : std::nullopt,
+                               json::dump(cj), std::to_string(csv.rows.size())});
+  return row_to_info(r, 0);
+}
+
+void drop_document_tables(db::PgConnection& c, std::int64_t project, std::int64_t document_id) {
+  const auto r = c.exec("DELETE FROM project_tables WHERE project_id = $1 AND document_id = $2 RETURNING name",
+                        Params{std::to_string(project), std::to_string(document_id)});
+  if (r.rows() == 0) return;
+  if (auto s = find_sandbox(c, project)) {
+    for (int i = 0; i < r.rows(); ++i)
+      c.exec("DROP TABLE IF EXISTS " + c.quote_ident(s->schema) + "." + c.quote_ident(r.at(i, 0)));
+  }
+}
+
 TableInfo import_csv(db::PgConnection& c, std::int64_t project, const std::string& name_in,
                      const std::string& file_name, const std::string& csv_text, bool replace) {
   const CsvData csv = parse_csv(csv_text);
-  const auto cols = infer_columns(csv);
   std::string stem = file_name;
   if (const auto slash = stem.find_last_of('/'); slash != std::string::npos) stem = stem.substr(slash + 1);
   if (const auto dot = stem.rfind('.'); dot != std::string::npos && dot > 0) stem = stem.substr(0, dot);
@@ -357,52 +421,7 @@ TableInfo import_csv(db::PgConnection& c, std::int64_t project, const std::strin
   try {
     if (c.exec("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE", Params{std::to_string(project)}).rows() == 0)
       throw TableError("not_found", "no project " + std::to_string(project));
-    const Sandbox s = ensure_sandbox(c, project);
-    const auto qs = c.quote_ident(s.schema), qt = c.quote_ident(name);
-    const auto existing = c.exec("SELECT id FROM project_tables WHERE project_id = $1 AND name = $2",
-                                 Params{std::to_string(project), name});
-    if (existing.rows() > 0) {
-      if (!replace) throw TableError("conflict", "the project already has a table named " + name);
-      c.exec("DROP TABLE IF EXISTS " + qs + "." + qt);
-      c.exec("DELETE FROM project_tables WHERE id = $1", Params{existing.at(0, 0)});
-    }
-    std::string ddl = "CREATE TABLE " + qs + "." + qt + " (";
-    for (std::size_t j = 0; j < cols.size(); ++j) ddl += (j ? ", " : "") + c.quote_ident(cols[j].name) + " " + cols[j].type;
-    c.exec(ddl + ")");
-    // Batches of multi-row INSERTs: at most ~30,000 parameters each.
-    const std::size_t per = std::max<std::size_t>(1, 30000 / std::max<std::size_t>(1, cols.size()));
-    for (std::size_t r0 = 0; r0 < csv.rows.size(); r0 += per) {
-      const std::size_t r1 = std::min(csv.rows.size(), r0 + per);
-      std::string sql = "INSERT INTO " + qs + "." + qt + " VALUES ";
-      Params params;
-      params.reserve((r1 - r0) * cols.size());
-      for (std::size_t r = r0; r < r1; ++r) {
-        sql += r == r0 ? "(" : ", (";
-        for (std::size_t j = 0; j < cols.size(); ++j) {
-          params.push_back(csv.rows[r][j]);
-          sql += (j ? ", $" : "$") + std::to_string(params.size()) + "::" + cols[j].type;
-        }
-        sql += ")";
-      }
-      try {
-        c.exec(sql, params);
-      } catch (const db::PgError& e) {
-        throw TableError("bad_request", "rows " + std::to_string(r0 + 2) + "-" + std::to_string(r1 + 1) + ": " + e.what());
-      }
-    }
-    c.exec("GRANT SELECT ON " + qs + "." + qt + " TO " + c.quote_ident(s.role));
-    json::Value cj = json::Array{};
-    for (const auto& col : cols) {
-      json::Value x = json::Object{};
-      x.set("name", col.name);
-      x.set("type", col.type);
-      x.set("source_name", col.source_name);
-      cj.push_back(x);
-    }
-    const auto r = c.exec(std::string("INSERT INTO project_tables (project_id, name, source, source_name, columns, row_count) "
-                                      "VALUES ($1, $2, 'csv', $3, $4::jsonb, $5) RETURNING ") + kInfoColumns,
-                          Params{std::to_string(project), name, file_name, json::dump(cj), std::to_string(csv.rows.size())});
-    TableInfo info = row_to_info(r, 0);
+    TableInfo info = create_table(c, project, name, "csv", file_name, std::nullopt, csv, replace);
     c.exec("COMMIT");
     return info;
   } catch (...) {
@@ -500,7 +519,16 @@ class TableQueryTool : public Tool {
         "Run one read-only SQL query (PostgreSQL SELECT or WITH) over this project's tables and get the rows "
         "back. Aggregate in SQL rather than reading whole tables. Tables:";
     std::size_t budget = 2400;
-    for (const auto& t : tables_) {
+    // Uploaded CSV first, then document tables, larger first: what does not
+    // fit is only named by the hint.
+    std::vector<const TableInfo*> order;
+    for (const auto& t : tables_) order.push_back(&t);
+    std::stable_sort(order.begin(), order.end(), [](const TableInfo* a, const TableInfo* b) {
+      if ((a->source == "csv") != (b->source == "csv")) return a->source == "csv";
+      return a->row_count > b->row_count;
+    });
+    for (const TableInfo* tp : order) {
+      const auto& t = *tp;
       std::string line = "\n- " + t.name + "(";
       for (std::size_t j = 0; j < t.columns.size(); ++j)
         line += (j ? ", " : "") + t.columns[j].name + " " + t.columns[j].type;

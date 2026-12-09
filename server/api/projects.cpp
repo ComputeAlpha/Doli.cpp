@@ -8,6 +8,7 @@
 #include "db/pg.h"
 #include "gen/serving.h"
 #include "gen/worker_db.h"
+#include "rag/retrieval.h"
 
 namespace doli::server {
 
@@ -203,8 +204,9 @@ void register_project_routes(AppContext& ctx) {
             }
             try {
               gc_sandboxes(db);
+              rag::drop_vector_index(db, id);
             } catch (const db::PgError& e) {
-              log::warn("projects: sandbox cleanup: {}", e.what());
+              log::warn("projects: cleanup: {}", e.what());
             }
             cb(drogon::HttpResponse::newHttpResponse(drogon::k204NoContent, drogon::CT_NONE));
           } catch (const std::exception& e) {

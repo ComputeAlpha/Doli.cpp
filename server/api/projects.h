@@ -13,7 +13,7 @@
 //   GET    /api/projects/{id}/tables/{name}  the table and its first 20 rows
 //   DELETE /api/projects/{id}/tables/{name}
 //
-// Documents (M2.3) live under the same projects.
+// Documents (M2.3): api/documents.h.
 
 #include "api/http.h"
 

@@ -457,7 +457,7 @@ Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and docum
 1. Accept `.md` / `.mdx`. MDX: strip `import`/`export` lines and JSX blocks, keep prose and fenced code.
 2. Parse to a heading tree with cmark-gfm. Preserve front matter as metadata.
 3. Chunk by heading section with a token cap (default 512, overlap 64). Code fences and tables are never split mid-block where avoidable. Each chunk stores its heading path, line range and document id.
-4. Embed with Qwen3-Embedding-0.6B on CPU (1,024-dim vectors, document side without instruction prefix) **[verify]**.
+4. Embed with Qwen3-Embedding-0.6B on CPU (1,024-dim vectors, document side without instruction prefix; verified in M1.6, P2-b).
 5. Store text, `tsvector`, and vector in one transaction. Content hash per document allows incremental re-index.
 
 **Query**

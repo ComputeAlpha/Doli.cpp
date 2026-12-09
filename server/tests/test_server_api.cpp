@@ -178,6 +178,15 @@ Response request(int port, const std::string& method, const std::string& path, c
   return r;
 }
 
+// A request with its own content type (multipart bodies).
+Response request_as(int port, const std::string& method, const std::string& path, const std::string& body,
+                    const std::string& ctype) {
+  Conn c(port);
+  if (!c.ok()) return {};
+  c.send(method, path, body, ctype);
+  return c.read();
+}
+
 json::Value J(const Response& r) { return json::parse(r.body); }
 
 std::string last_text(const Response& r, const std::string& event) {
@@ -201,19 +210,19 @@ struct Server {
   int port = test::free_port();
   std::unique_ptr<Child> child;
 
-  explicit Server(int token_ms = 2) {
+  explicit Server(int token_ms = 2, bool aux = false) {
     const auto cfg = dir.path() / "server.json";
     std::ofstream(cfg) << R"({"engines": {"ping_interval_ms": 200, "ping_timeout_ms": 100,
                               "restart": {"backoff_initial_ms": 50},
                               "llm": {"args": ["--token-ms", ")"
                        << token_ms << R"(", "--args-file", ")" << (dir.path() / "llm-args.txt").string()
                        << R"("]}}})";
-    child = std::make_unique<Child>(
-        std::vector<std::string>{test::server_bin(), "--config", cfg.string(), "--port", std::to_string(port), "--db",
-                                 db.conninfo(), "--engine-bin", test::fake_engine_bin(), "--socket-dir",
-                                 dir.path().string(), "--log-dir", (dir.path() / "logs").string(), "--runs-dir",
-                                 (dir.path() / "runs").string(), "--no-aux"},
-        dir.path() / "server.log");
+    std::vector<std::string> args{test::server_bin(), "--config", cfg.string(), "--port", std::to_string(port), "--db",
+                                  db.conninfo(), "--engine-bin", test::fake_engine_bin(), "--socket-dir",
+                                  dir.path().string(), "--log-dir", (dir.path() / "logs").string(), "--runs-dir",
+                                  (dir.path() / "runs").string()};
+    if (!aux) args.push_back("--no-aux");  // the fake aux engine: embed, rerank (documents)
+    child = std::make_unique<Child>(args, dir.path() / "server.log");
     const bool up = eventually(
         [&] {
           auto r = test::http_request(port, "GET", "/api/health");
@@ -689,6 +698,93 @@ TEST_F(ServerApi, ToolRoundOverSse) {
   EXPECT_EQ(request(s.port, "POST", "/api/prompts", R"({"name": "tools", "body": "not json"})").status, 400);
   EXPECT_EQ(request(s.port, "POST", "/api/prompts", R"({"name": "tools", "body": "{\"web_search\": \"Search.\"}"})").status,
             201);
+}
+
+TEST_F(ServerApi, DocumentsIndexSearchAndProjectChat) {
+  Server s(2, true);
+  const auto pid = J(request(s.port, "POST", "/api/projects", R"({"name": "Garden"})")).at("id").as_int();
+  const std::string base = "/api/projects/" + std::to_string(pid);
+  const std::string garden =
+      "# Garden\n\n## Tomatoes\n\nTomatoes need full sun.\n\n## Roses\n\nRoses are pruned in late winter.\n\n"
+      "## Harvest log\n\n| crop | kg |\n|---|---|\n| tomato | 12 |\n";
+  json::Value docs = json::Array{};
+  json::Value d1 = json::Object{};
+  d1.set("path", "notes/garden.md");
+  d1.set("content", garden);
+  docs.push_back(d1);
+  json::Value body = json::Object{};
+  body.set("documents", docs);
+  auto up = request(s.port, "POST", base + "/documents", json::dump(body));
+  ASSERT_EQ(up.status, 202) << up.body;
+  const auto gid = J(up).at("documents").at(0).at("id").as_int();
+  EXPECT_EQ(J(up).at("documents").at(0).at("change").as_string(), "created");
+  up = request(s.port, "POST", base + "/documents", json::dump(body));
+  EXPECT_EQ(J(up).at("documents").at(0).at("change").as_string(), "unchanged");
+  EXPECT_EQ(request(s.port, "POST", base + "/documents", R"({"path": "../x.md", "content": "x"})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", base + "/documents", R"({"path": "x.txt", "content": "x"})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", "/api/projects/999/documents", R"({"path": "x.md", "content": "x"})").status, 404);
+
+  // Multipart, with the folder path in "paths".
+  const std::string b = "doliboundary";
+  std::string mp = "--" + b + "\r\nContent-Disposition: form-data; name=\"paths\"\r\n\r\n[\"recipes/kitchen.mdx\"]\r\n";
+  mp += "--" + b + "\r\nContent-Disposition: form-data; name=\"files\"; filename=\"kitchen.mdx\"\r\n"
+        "Content-Type: text/markdown\r\n\r\nimport X from 'x';\n\n# Kitchen\n\n## Bread\n\nBread dough rises overnight.\n\r\n";
+  mp += "--" + b + "--\r\n";
+  up = request_as(s.port, "POST", base + "/documents", mp, "multipart/form-data; boundary=" + b);
+  ASSERT_EQ(up.status, 202) << up.body;
+  EXPECT_EQ(J(up).at("documents").at(0).at("path").as_string(), "recipes/kitchen.mdx");
+
+  ASSERT_TRUE(eventually([&] { return s.get(base + "/documents").at("counts").at("ready").as_int() == 2; }, 10s))
+      << json::dump(s.get(base + "/documents")) << s.log();
+  const auto doc = s.get("/api/documents/" + std::to_string(gid));
+  EXPECT_EQ(doc.at("status").as_string(), "ready");
+  EXPECT_EQ(doc.at("chunks").size(), 3u);
+  EXPECT_EQ(doc.at("outline").size(), 4u);
+  EXPECT_EQ(doc.at("chunks").at(1).at("heading_path").at(1).as_string(), "Roses");
+  EXPECT_FALSE(doc.find("content"));
+  EXPECT_EQ(s.get("/api/documents/" + std::to_string(gid) + "?content=true").at("content").as_string(), garden);
+  EXPECT_EQ(request(s.port, "GET", "/api/documents/999").status, 404);
+
+  // Search debug view.
+  auto sr = request(s.port, "POST", base + "/search", R"({"query": "When are roses pruned?"})");
+  ASSERT_EQ(sr.status, 200) << sr.body;
+  const auto res = J(sr);
+  EXPECT_TRUE(res.at("reranked").as_bool());
+  EXPECT_EQ(res.at("passages").at(0).at("path").as_string(), "notes/garden.md");
+  EXPECT_NE(res.at("passages").at(0).at("text").as_string().find("late winter"), std::string::npos);
+  EXPECT_GE(res.at("candidates").size(), res.at("passages").size());
+  EXPECT_NE(res.at("context").as_string().find("[" + std::to_string(gid) + ":1]"), std::string::npos);
+  EXPECT_EQ(request(s.port, "POST", base + "/search", R"({"query": ""})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", base + "/search", R"({"query": "x", "k": 0})").status, 400);
+
+  // A project chat retrieves first and cites.
+  const auto chat = s.new_chat(R"({"project_id": )" + std::to_string(pid) + "}");
+  const auto r = s.say(chat, "When should roses be pruned? [cite]");
+  ASSERT_EQ(r.events.back().event, "done") << r.body;
+  const auto* call = find_event(r, "tool_call");
+  ASSERT_NE(call, nullptr);
+  EXPECT_EQ(call->data.at("round").as_int(), 0);
+  EXPECT_NE(find_event(r, "citation"), nullptr);
+  EXPECT_EQ(r.events.back().data.at("citations").size(), 1u) << json::dump(r.events.back().data);
+  const auto msgs = s.get("/api/chats/" + std::to_string(chat) + "/messages").at("messages");
+  ASSERT_EQ(msgs.size(), 4u);
+  EXPECT_EQ(msgs.at(2).at("tool_name").as_string(), "rag_search");
+  EXPECT_EQ(msgs.at(3).at("citations").size(), 1u) << json::dump(msgs.at(3));
+
+  // Re-index, delete.
+  auto ri = request(s.port, "POST", "/api/documents/" + std::to_string(gid) + "/reindex", R"({"full": true})");
+  ASSERT_EQ(ri.status, 202) << ri.body;
+  ASSERT_TRUE(eventually([&] { return s.get("/api/documents/" + std::to_string(gid)).at("status").as_string() == "ready"; },
+                         10s));
+  EXPECT_EQ(request(s.port, "DELETE", "/api/documents/" + std::to_string(gid)).status, 204);
+  EXPECT_EQ(request(s.port, "GET", "/api/documents/" + std::to_string(gid)).status, 404);
+  EXPECT_EQ(s.get(base).at("document_count").as_int(), 1);
+  EXPECT_EQ(request(s.port, "DELETE", base).status, 204);
+  db::PgConnection c(s.db.conninfo());
+  EXPECT_EQ(c.exec("SELECT count(*) FROM pg_indexes WHERE indexname = $1",
+                   {std::optional<std::string>("chunks_embedding_p" + std::to_string(pid))})
+                .at(0, 0),
+            "0");
 }
 
 }  // namespace

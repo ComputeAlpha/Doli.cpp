@@ -46,7 +46,14 @@ doli_server_test(test_serving_units  SOURCES test_serving_units.cpp  LABELS unit
 doli_server_test(test_chat_turn      SOURCES test_chat_turn.cpp      LABELS db)
 doli_server_test(test_agent_loop     SOURCES test_agent_loop.cpp     LABELS db)
 doli_server_test(test_agent_units    SOURCES test_agent_units.cpp    LABELS unit)
+doli_server_test(test_rag_units      SOURCES test_rag_units.cpp      LABELS unit)
+doli_server_test(test_rag            SOURCES test_rag.cpp            LABELS db)
 doli_server_test(test_server_api     SOURCES test_server_api.cpp     LABELS db NEEDS_HTTP)
 # Each case loads the LLM on both cards: never two at once.
+doli_server_test(test_rag_aux SOURCES test_rag_engine.cpp LABELS cpu-model
+                 DEFINES DOLI_RAG_CASES_AUX=1)
+doli_server_test(test_rag_engine SOURCES test_rag_engine.cpp LABELS gpu
+                 DEFINES DOLI_RAG_CASES_GPU=1
+                 PROPERTIES RESOURCE_LOCK doli_gpus)
 doli_server_test(test_chat_turn_engine SOURCES test_chat_turn_engine.cpp LABELS gpu
                  PROPERTIES RESOURCE_LOCK doli_gpus)

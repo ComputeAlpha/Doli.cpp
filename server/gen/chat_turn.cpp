@@ -1,6 +1,7 @@
 #include "gen/chat_turn.h"
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <filesystem>
 #include <random>
@@ -15,6 +16,9 @@
 #include "common/log.h"
 #include "db/pg.h"
 #include "gen/worker_db.h"
+#include "rag/aux.h"
+#include "rag/doc_tools.h"
+#include "rag/retrieval.h"
 #include "store/settings.h"
 #include "supervisor/supervisor.h"
 #include "telemetry/aggregator.h"
@@ -240,7 +244,19 @@ struct ChatTurnJob::Turn {
 };
 
 ChatTurnJob::ChatTurnJob(Serving& s, TurnRequest req, std::shared_ptr<EventStream> out)
-    : s_(s), req_(std::move(req)), out_(std::move(out)) {}
+    : s_(s), req_(std::move(req)), out_(std::move(out)) {
+  try {
+    if (s_.settings && s_.settings->get().at("retrieval").at("auto").as_bool()) {
+      auto& db = worker_db(s_.config.db_conninfo);
+      needs_prepare_ = db.exec("SELECT 1 FROM chats c JOIN documents d ON d.project_id = c.project_id "
+                               "WHERE c.id = $1 AND d.status = 'ready' AND d.chunk_count > 0 LIMIT 1",
+                               Params{std::to_string(req_.chat_id)})
+                           .rows() > 0;
+    }
+  } catch (const std::exception& e) {
+    log::warn("chat {}: cannot tell whether to retrieve: {}", req_.chat_id, e.what());
+  }
+}
 
 ChatTurnJob::~ChatTurnJob() { release(); }
 
@@ -351,6 +367,111 @@ GenOutcome run_generate(const std::shared_ptr<EngineClient>& client, const json:
 }
 
 }  // namespace
+
+bool ChatTurnJob::prepare() {
+  try {
+    auto& db = worker_db(s_.config.db_conninfo);
+    const json::Value settings = s_.settings->get();
+    if (!settings.at("retrieval").at("auto").as_bool()) return true;
+    const auto chat = db.exec("SELECT project_id, web_search_enabled FROM chats WHERE id = $1",
+                              Params{std::to_string(req_.chat_id)});
+    if (chat.rows() == 0 || !chat.get(0, 0)) return true;
+    const std::int64_t project = std::stoll(chat.at(0, 0));
+    const auto um = db.exec("SELECT content FROM messages WHERE id = $1 AND role = 'user'",
+                            Params{std::to_string(req_.user_message_id)});
+    if (um.rows() == 0) return true;
+    std::string query = um.at(0, 0);
+    while (!query.empty() && std::isspace(static_cast<unsigned char>(query.back()))) query.pop_back();
+    if (query.empty() || rag::ready_documents(db, project) == 0) return true;
+    const bool web_offered = chat.at(0, 1) == "t" && s_.web &&
+                             !settings.at("web_search").at("api_key").as_string().empty() &&
+                             settings.at("agent").at("max_tool_rounds").as_int() > 0;
+
+    const auto t0 = Clock::now();
+    emit("status", obj({{"state", "retrieving"}}));
+    const auto aux = rag::aux_client(
+        s_.supervisor, std::min<std::chrono::milliseconds>(s_.config.engines.aux.startup_timeout, std::chrono::seconds(30)),
+        [this] { return cancelled(); });
+    const rag::SearchOptions opts = rag::search_options(settings);
+    const auto res = rag::search(db, aux, project, query, opts, [this] { return cancelled(); });
+    if (res.cancelled || cancelled()) return true;  // dropped by the queue
+    std::vector<rag::Passage> used;
+    const int ctx_tokens = static_cast<int>(settings.at("retrieval").at("context_tokens").as_int());
+    const std::string content = rag::format_passages(res, ctx_tokens, &used, web_offered);
+    // Tokens by the passages' stored counts (the LLM engine may be busy).
+    std::int64_t tokens = 0;
+    for (const auto& p : used) tokens += p.tokens + 24;
+    tokens = std::max<std::int64_t>(tokens, static_cast<std::int64_t>(content.size() / 6));
+    const double ms = ms_since(t0);
+
+    json::Value args = obj({{"query", res.query}, {"k", opts.keep}});
+    json::Value call = obj({{"id", "call_0_1"}, {"name", "rag_search"}, {"arguments", args}, {"valid", true}});
+    json::Value calls = json::Array{};
+    calls.push_back(call);
+    json::Value data = res.to_json(false);
+    json::Value ps = json::Array{};
+    for (const auto& p : used) {
+      ps.push_back(p.to_json(false));
+      passages_.set(p.cite_id(), ps.as_array().back());
+    }
+    data.set("passages", ps);
+    json::Value stored = obj({{"ok", true}, {"data", data}, {"error", json::Value()}, {"ms", ms}, {"tokens", tokens},
+                              {"arguments", args}, {"auto", true}});
+    std::int64_t call_msg = 0, tool_msg = 0;
+    db.exec("BEGIN");
+    try {
+      call_msg = std::stoll(db.exec("INSERT INTO messages (chat_id, role, content, tool_calls, status, turn_of, round) "
+                                    "VALUES ($1, 'assistant', '', $2::jsonb, 'complete', $3, 0) RETURNING id",
+                                    Params{std::to_string(req_.chat_id), json::dump(calls),
+                                           std::to_string(req_.user_message_id)})
+                                .at(0, 0));
+      tool_msg = std::stoll(db.exec("INSERT INTO messages (chat_id, role, content, tool_call_id, tool_name, tool_result, "
+                                    "status, turn_of, round) VALUES ($1, 'tool', $2, 'call_0_1', 'rag_search', "
+                                    "$3::jsonb, 'complete', $4, 0) RETURNING id",
+                                    Params{std::to_string(req_.chat_id), content, json::dump(stored),
+                                           std::to_string(req_.user_message_id)})
+                                .at(0, 0));
+      db.exec("COMMIT");
+    } catch (...) {
+      try {
+        db.exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
+    }
+    retrieval_message_id_ = tool_msg;
+    retrieval_tokens_ = tokens;
+    retrieval_ = obj({{"ms", ms},
+                      {"passages", static_cast<std::int64_t>(used.size())},
+                      {"candidates", static_cast<std::int64_t>(res.candidates.size())},
+                      {"best_score", res.best_score ? json::Value(*res.best_score) : json::Value()},
+                      {"degraded", res.degraded.empty() ? json::Value() : json::Value(res.degraded)},
+                      {"timings", res.timings}});
+    json::Value tc = call;
+    tc.set("round", 0);
+    tc.set("message_id", call_msg);
+    emit("tool_call", tc);
+    emit("tool_result", obj({{"id", "call_0_1"},
+                             {"name", "rag_search"},
+                             {"round", 0},
+                             {"ok", true},
+                             {"content", content},
+                             {"data", data},
+                             {"error", json::Value()},
+                             {"ms", ms},
+                             {"tokens", tokens},
+                             {"message_id", tool_msg}}));
+    for (const auto& p : ps.as_array()) emit("citation", p);
+    json::Value st = retrieval_;
+    st.set("state", "retrieved");
+    emit("status", st);
+  } catch (const std::exception& e) {
+    // The turn goes on without retrieved passages; the model still has the document tools.
+    log::warn("chat {}: retrieval failed: {}", req_.chat_id, e.what());
+    emit("status", obj({{"state", "retrieval_failed"}, {"message", e.what()}}));
+  }
+  return true;
+}
 
 void ChatTurnJob::build_prompt(Turn& t, Prompt& p) {
   auto& client = *t.st->client;
@@ -544,6 +665,15 @@ void ChatTurnJob::run_turn() {
       t.tools.add(make_web_fetch_tool(s_.web));
     }
     if (t.project_id) {
+      if (rag::ready_documents(db, *t.project_id) > 0) {
+        Supervisor* sup = s_.supervisor;
+        const bool web = !t.tools.empty();
+        t.tools.add(rag::make_rag_search_tool(
+            *t.project_id, [sup] { return rag::aux_client(sup, std::chrono::seconds(5)); }, web));
+        t.tools.add(rag::make_doc_outline_tool(*t.project_id));
+        t.tools.add(rag::make_doc_read_tool(*t.project_id));
+        t.tools.add(rag::make_doc_grep_tool(*t.project_id));
+      }
       const auto tables = list_tables(db, *t.project_id);
       if (!tables.empty()) t.tools.add(make_table_query_tool(*t.project_id, tables));
     }
@@ -563,10 +693,11 @@ void ChatTurnJob::run_turn() {
       t.summary_content = s.at(0, 1);
       t.summary_through = std::stoll(s.at(0, 2));
     }
-    t.history = load_history(db, req_.chat_id, t.summary_through, req_.user_message_id);
+    t.history = load_history(db, req_.chat_id, t.summary_through, std::max(req_.user_message_id, retrieval_message_id_));
   };
   load();
-  if (t.history.empty() || t.history.back().id != req_.user_message_id) {
+  if (std::none_of(t.history.begin(), t.history.end(),
+                   [this](const HistoryMessage& m) { return m.id == req_.user_message_id; })) {
     fail("not_found", "the user message was deleted");
     return;
   }
@@ -608,7 +739,8 @@ void ChatTurnJob::run_turn() {
     const auto r = db.exec(
         "SELECT i.id, i.width, i.height, i.tokens FROM images i JOIN messages m ON m.id = i.message_id "
         "WHERE m.chat_id = $1 AND m.id > $2 AND m.id <= $3 AND NOT m.pinned ORDER BY m.id, i.ordinal",
-        Params{std::to_string(req_.chat_id), std::to_string(t.summary_through), std::to_string(req_.user_message_id)});
+        Params{std::to_string(req_.chat_id), std::to_string(t.summary_through),
+               std::to_string(std::max(req_.user_message_id, retrieval_message_id_))});
     if (r.rows() > 0 && !t.st->vision) {
       throw EngineError("vision_unavailable", "the engine runs without the vision tower; images cannot be read");
     }
@@ -658,7 +790,8 @@ void ChatTurnJob::run_turn() {
   json::Value sampling = settings::sampling(t.settings, req_.sampling.is_null() ? nullptr : &req_.sampling);
   if (!sampling.find("seed")) sampling.set("seed", static_cast<std::int64_t>(random_seed()));
   const std::int64_t tool_result_tokens = t.settings.at("agent").at("tool_result_tokens").as_int();
-  std::int64_t retrieved_used = 0, total_output = 0, tool_calls_run = 0;
+  std::int64_t retrieved_used = retrieval_tokens_, total_output = 0, tool_calls_run = 0;
+  std::string final_answer;
   double tool_ms = 0;
   std::int64_t last_message_id = 0, last_run_id = 0;
   std::string final_stop;
@@ -814,6 +947,7 @@ void ChatTurnJob::run_turn() {
     am.id = message_id;
     am.role = "assistant";
     am.content = parser.answer();
+    final_answer = am.content;
     if (!parser.reasoning().empty()) am.reasoning = parser.reasoning();
     am.tool_calls = calls.size() > 0 ? calls : json::Value();
     am.status = status;
@@ -919,6 +1053,15 @@ void ChatTurnJob::run_turn() {
         res.content += "\n\n[This was the last tool round of this turn: answer now, without calling tools.]";
       }
       retrieved_used += tokens;
+      json::Value new_passages = json::Array{};
+      if (c.name == "rag_search" && res.ok && res.data.is_object()) {
+        if (const auto* ps = res.data.find("passages"); ps && ps->is_array()) {
+          for (const auto& p : ps->as_array()) {
+            passages_.set(p.at("id").as_string(), p);
+            new_passages.push_back(p);
+          }
+        }
+      }
       const double ms = ms_since(t_tool);
       tool_ms += ms;
       ++tool_calls_run;
@@ -953,6 +1096,7 @@ void ChatTurnJob::run_turn() {
                                {"ms", ms},
                                {"tokens", tokens},
                                {"message_id", tool_msg_id}}));
+      for (const auto& p : new_passages.as_array()) emit("citation", p);
       HistoryMessage tm;
       tm.id = tool_msg_id;
       tm.role = "tool";
@@ -982,8 +1126,20 @@ void ChatTurnJob::run_turn() {
   json::Value tool_names = json::Array{};
   for (const auto& n : t.tools.names()) tool_names.push_back(n);
   stats.set("tools", tool_names);
+  if (!retrieval_.is_null()) stats.set("retrieval", retrieval_);
+
+  // Citations of the final answer that point at passages of this turn.
+  json::Value citations = json::Array{};
+  for (const auto& cid : rag::cited_ids(final_answer)) {
+    if (const auto* p = passages_.find(cid)) citations.push_back(*p);
+  }
+  if (citations.size() > 0 && last_message_id > 0) {
+    db.exec("UPDATE messages SET citations = $2::jsonb WHERE id = $1",
+            Params{std::to_string(last_message_id), json::dump(citations)});
+  }
   emit("stats", stats);
   out_->send("done", obj({{"job_id", id()},
+                          {"citations", citations},
                           {"user_message_id", req_.user_message_id},
                           {"message_id", last_message_id},
                           {"run_id", last_run_id},

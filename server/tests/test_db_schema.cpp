@@ -114,8 +114,9 @@ TEST_F(DbSchema, DeletesCascadeAndRunsOutliveChats) {
   const auto project = one("INSERT INTO projects (name) VALUES ('p') RETURNING id");
   const auto doc = one(
       "INSERT INTO documents (project_id, path, content_hash) VALUES ($1, 'a.md', 'h') RETURNING id", {project});
-  c_->exec("INSERT INTO chunks (document_id, ordinal, line_start, line_end, text) VALUES ($1, 0, 1, 3, 'x')",
-           {doc});
+  c_->exec("INSERT INTO chunks (document_id, project_id, ordinal, line_start, line_end, text) "
+           "VALUES ($1, $2, 0, 1, 3, 'x')",
+           {doc, project});
   const auto chat = one("INSERT INTO chats (project_id, title) VALUES ($1, 'c') RETURNING id", {project});
   const auto run = one("INSERT INTO runs (chat_id, seed) VALUES ($1, 7) RETURNING id", {chat});
   c_->exec("INSERT INTO messages (chat_id, role, content, run_id) VALUES ($1, 'assistant', 'hi', $2)",

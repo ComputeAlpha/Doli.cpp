@@ -73,6 +73,21 @@ void check_leaf(const std::string& path, const json::Value& v) {
   else if (path == "web_search.fetch_max_chars") { integer(); range(1000, 200000); }
   else if (path == "table_query.statement_timeout_ms") { integer(); range(100, 60000); }
   else if (path == "table_query.max_rows") { integer(); range(1, 1000); }
+  else if (path == "retrieval.chunk_tokens") { integer(); range(64, 4096); }
+  else if (path == "retrieval.chunk_overlap") { integer(); range(0, 1024); }
+  else if (path == "retrieval.dense_k" || path == "retrieval.sparse_k") { integer(); range(1, 400); }
+  else if (path == "retrieval.fuse_keep") { integer(); range(1, 200); }
+  else if (path == "retrieval.rerank_keep") { integer(); range(1, 50); }
+  else if (path == "retrieval.rerank_max_tokens") { integer(); range(32, 4096); }
+  else if (path == "retrieval.min_score") range(0, 1);
+  else if (path == "retrieval.context_tokens") { integer(); range(256, 65536); }
+  else if (path == "retrieval.ef_search") { integer(); range(10, 1000); }
+  else if (path == "retrieval.ts_config") {
+    const auto& s = v.as_string();
+    if (s != "english" && s != "simple") throw SettingsError(path + ": must be english or simple");
+  } else if (path == "retrieval.query_instruction") {
+    if (v.as_string().size() > 1000) throw SettingsError(path + ": at most 1000 bytes");
+  }
 }
 
 bool same_kind(const json::Value& a, const json::Value& b) {
@@ -147,6 +162,23 @@ json::Value defaults() {
                           {"timeout_ms", 15000},
                           {"fetch_max_chars", 24000}})},
       {"table_query", obj({{"statement_timeout_ms", 5000}, {"max_rows", 100}})},
+      // spec 7.4. Chunking applies to documents indexed after a change.
+      // The query side: dense and full-text candidates, fused (RRF), reranked;
+      // passages below min_score (reranker p(yes)) are not given to the model.
+      {"retrieval", obj({{"auto", true},
+                         {"chunk_tokens", 512},
+                         {"chunk_overlap", 64},
+                         {"dense_k", 40},
+                         {"sparse_k", 40},
+                         {"fuse_keep", 30},
+                         {"rerank_keep", 8},
+                         {"rerank_max_tokens", 512},
+                         {"min_score", 0.1},
+                         {"context_tokens", 6144},
+                         {"ef_search", 100},
+                         {"ts_config", "english"},
+                         {"query_instruction",
+                          "Given a question about the user's documents, retrieve passages that answer it"}})},
       {"telemetry", obj({{"tier_b_every", 16}, {"live_fps", 20}})},
       {"vision", obj({{"max_image_tokens", 1024}})},
   });

@@ -508,8 +508,9 @@ void register_chat_routes(AppContext& ctx) {
             return ch && ch->is_int() && ch->as_int() == c->as_int();
           };
           if (match(snap.at("active"))) job = snap.at("active").at("job_id").as_int();
-          for (const auto& w : snap.at("waiting").as_array())
-            if (!job && match(w)) job = w.at("job_id").as_int();
+          for (const char* list : {"waiting", "preparing"})
+            for (const auto& w : snap.at(list).as_array())
+              if (!job && match(w)) job = w.at("job_id").as_int();
           ok = job > 0 && q.cancel(job);
         } else {
           job = q.cancel_active();

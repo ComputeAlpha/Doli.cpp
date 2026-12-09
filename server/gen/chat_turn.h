@@ -21,11 +21,22 @@
 //   token       {text}                         answer delta
 //   tool_call   {id, name, arguments, valid, round}   a complete tool call
 //   tool_result {id, name, round, ok, content, data, error, ms, tokens, message_id}
-//   citation                                   reserved for RAG (M2.3)
+//   citation    {id, document_id, path, ...}  a passage given to the model (round 0
+//                                              retrieval and rag_search)
 //   stats       {...}                          the last round's counts, the
 //                                              turn's totals, effort and budget
-//   done        {message_id, run_id, run_ids, rounds, stop_reason, ...}
+//   done        {message_id, run_id, run_ids, rounds, stop_reason, citations, ...}
 //   error       {code, message, message_id?}   instead of done
+//
+// Project chats with indexed documents retrieve first (spec 7.4): before
+// the turn joins the generation line (Job::prepare), the user's message is
+// run through the retrieval pipeline, and the result is stored as round 0:
+// an assistant message calling rag_search and its tool result, so the
+// model reads it as a search it made, keeps it in history like any tool
+// result, and can search again. Events: status retrieving, tool_call and
+// tool_result with round 0, a citation per passage, status retrieved. The
+// final answer's citation ids ([3:12]) that match passages of the turn are
+// stored with it (messages.citations) and listed in `done`.
 //
 // The stream ends with exactly one `done` or `error`. Cancellation (the
 // cancel endpoint, or the client going away) stops the engine within a
@@ -65,6 +76,10 @@ class ChatTurnJob : public Job {
   void run() override;
   void dropped() override;
   void queued(int position, int waiting) override;
+  // Only project chats with indexed documents (and retrieval.auto on)
+  // retrieve; other turns join the line at once, in submission order.
+  bool needs_prepare() const override { return needs_prepare_; }
+  bool prepare() override;
 
  private:
   struct Prompt;
@@ -82,6 +97,12 @@ class ChatTurnJob : public Job {
   std::mutex release_mu_;
   bool released_ = false;
   int last_position_ = -1;
+  bool needs_prepare_ = false;
+  // Round 0 retrieval (prepare): the last message it stored, its tokens and passages.
+  std::int64_t retrieval_message_id_ = 0;
+  std::int64_t retrieval_tokens_ = 0;
+  json::Value retrieval_ = json::Value();  // {ms, passages, best_score, degraded} or null
+  json::Value passages_ = json::Object{};  // cite id -> passage JSON, for citations
 };
 
 }  // namespace doli::server

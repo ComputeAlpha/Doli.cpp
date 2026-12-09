@@ -69,6 +69,13 @@ bool sandbox_supported(db::PgConnection& c);
 // `name` empty: from the file name. Throws TableError or db::PgError.
 TableInfo import_csv(db::PgConnection& c, std::int64_t project_id, const std::string& name,
                      const std::string& file_name, const std::string& csv, bool replace);
+// Within the caller's transaction: creates a table from parsed rows
+// (CSV, or a Markdown table of a document: source "markdown").
+TableInfo create_table(db::PgConnection& c, std::int64_t project_id, const std::string& name, const std::string& source,
+                       const std::string& source_name, std::optional<std::int64_t> document_id, const CsvData& data,
+                       bool replace);
+// Within the caller's transaction: drops a document's Markdown tables.
+void drop_document_tables(db::PgConnection& c, std::int64_t project_id, std::int64_t document_id);
 std::vector<TableInfo> list_tables(db::PgConnection& c, std::int64_t project_id);
 void drop_table(db::PgConnection& c, std::int64_t project_id, const std::string& name);
 

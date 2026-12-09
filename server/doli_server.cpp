@@ -28,11 +28,14 @@
 #include <string>
 
 #include "api/chats.h"
+#include "api/documents.h"
 #include "api/health.h"
 #include "api/http.h"
 #include "api/projects.h"
 #include "api/runs.h"
 #include "api/system.h"
+#include "rag/ingest.h"
+#include "rag/retrieval.h"
 #include "common/build_info.h"
 #include "config/config.h"
 #include "common/log.h"
@@ -233,6 +236,13 @@ int main(int argc, char** argv) {
   } catch (const srv::db::PgError& e) {
     log::warn("tables: sandbox cleanup: {}", e.what());
   }
+  try {
+    srv::db::PgConnection c(cfg.db_conninfo);
+    srv::rag::gc_vector_indexes(c);  // of projects deleted while the server was down
+  } catch (const srv::db::PgError& e) {
+    log::warn("retrieval: index cleanup: {}", e.what());
+  }
+  srv::rag::IngestWorker ingest(cfg.db_conninfo, &supervisor, &settings);
   trantor::ConcurrentTaskQueue blocking(4, "doli-blocking");
 
   srv::AppContext ctx;
@@ -244,11 +254,13 @@ int main(int argc, char** argv) {
   ctx.live = &live;
   ctx.devices = &devices;
   ctx.blocking = &blocking;
+  ctx.ingest = &ingest;
 
   supervisor.start();
   aggregator.start();
   queue.start();
   live.start();
+  ingest.start();
 
   route_drogon_logs();
   srv::register_health_routes(ctx);
@@ -256,6 +268,7 @@ int main(int argc, char** argv) {
   srv::register_system_routes(ctx);
   srv::register_run_routes(ctx);
   srv::register_project_routes(ctx);
+  srv::register_document_routes(ctx);
   srv::start_sse_keepalive();
 
   auto& app = drogon::app();
@@ -273,9 +286,10 @@ int main(int argc, char** argv) {
       .registerBeginningAdvice([&cfg] { log::info("http: listening on {}:{}", cfg.host, cfg.port); });
   app.run();
 
-  // Generation first (a running turn is cancelled and stored), then the
-  // readers, then the engines.
+  // Generation first (a running turn is cancelled and stored), then
+  // indexing and the readers, then the engines.
   queue.stop();
+  ingest.stop();
   live.stop();
   aggregator.stop();
   supervisor.stop();

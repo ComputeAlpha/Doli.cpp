@@ -12,6 +12,7 @@
 //                               (the count is kept in F)
 //       [--hang-after-ms N]     stop answering anything N ms after ready
 //       [--token-ms N]          delay between generated tokens (default 5)
+//       [--aux-ms N]            aux role: time per embedded text or reranked document
 //       [--mode 32k|64k|128k] [--max-ctx N]   context (default 64k = 65536)
 //       [--runs DIR] [--shm NAME] [--tier-b N]   run records, frames, ring
 //       [--args-file F]         append the command line to F (tests check it)
@@ -28,6 +29,8 @@
 //                once the prompt ends with tool results, the reply is
 //                "Tool results: <each result>" instead
 //       [loop NAME {args}]   calls NAME every round, results or not
+//       [cite]   the answer ends with " See [<id>]." for the first passage id
+//                ([3:12]) in the tool results after the last user message
 //     A summariser prompt (its user message starts with "Summary so far:" or
 //     "Conversation:") gets "Summary: <n> lines; first: <first line>".
 //       [long]   the answer never ends (runs to max_tokens)
@@ -36,12 +39,21 @@
 //     and run records (run.json + frames.trace with synthetic frames)
 //     behave like the real engine.
 //
+// The aux role: embed gives 1024-dim bag-of-words vectors (each word, in
+// lower case, hashed to a dimension; L2-normalised; the text after
+// "Query: " when there is one), so texts sharing words are close; rerank
+// scores the share of the query's words (3+ letters) found in a document.
+// Both check cancel between items.
+//
 // Ops: hello, ping, status, cancel, shutdown, sleep {ms}, tokenize,
-// detokenize, render; jobs: generate, set_mode, embed.
+// detokenize, render; jobs: generate, set_mode, embed, rerank.
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cctype>
+#include <cmath>
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
@@ -75,7 +87,7 @@ namespace {
 struct Opts {
   std::string role = "llm", socket, mode = "64k", shm, args_file;
   int load_ms = 0, protocol = 1, exit_after_ms = -1, exit_code = 0;
-  int fail_times = 0, fail_code = 3, hang_after_ms = -1, token_ms = 5, tier_b = 16;
+  int fail_times = 0, fail_code = 3, hang_after_ms = -1, token_ms = 5, tier_b = 16, aux_ms = 0;
   std::int64_t max_ctx = 0;
   std::string state_file;
   fs::path runs;
@@ -405,6 +417,26 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
   };
   const auto results = trailing_tool_results(prompt);
   const auto calls = markers(user, "call");
+  // The [call] markers were answered already when the model part of the
+  // prompt after the last user message invoked the first of them (a project
+  // chat's retrieval puts a rag_search result there before any call).
+  // (Compared with the marker's own arguments: a round 0 rag_search has others.)
+  bool called = false;
+  if (!calls.empty()) {
+    const std::string s = detokenize(prompt);
+    const auto u = s.rfind("<|message_user|>");
+    // As generated (the reused prefix) or as rendered from the stored call.
+    std::vector<std::string> forms{calls[0].second};
+    try {
+      forms.push_back(json::dump(json::parse(calls[0].second)));
+    } catch (...) {
+    }
+    for (const auto& args : forms) {
+      called = called || s.find("<|content_invoke_tool_json|>{\"name\":\"" + calls[0].first + "\",\"args\":" + args +
+                                    "}",
+                                u == std::string::npos ? 0 : u) != std::string::npos;
+    }
+  }
   const auto loops = markers(user, "loop");
   auto add_calls = [&](const std::vector<std::pair<std::string, std::string>>& cs) {
     add("<|message_model|><|content_thinking|>Calling " + std::to_string(cs.size()) + " tool(s).<|end_message|>");
@@ -423,7 +455,7 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
         "<|end_message|><|content_model_end_sampling|>");
   } else if (!loops.empty()) {
     add_calls(loops);
-  } else if (!calls.empty() && results.empty()) {
+  } else if (!calls.empty() && !called) {
     add_calls(calls);
   } else if (!calls.empty()) {
     std::string text = "Tool results:";
@@ -437,6 +469,22 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
     add("<|message_model|><|content_thinking|>The user wrote " + std::to_string(user.size()) +
         " bytes.<|end_message|>");
     add("<|message_model|><|content_text|>Echo: " + user);
+    // [cite]: cite the first passage id ([3:12]) of the tool results.
+    if (user.find("[cite]") != std::string::npos) {
+      bool cited = false;
+      for (const auto& r : results) {
+        for (auto b = r.find('['); b != std::string::npos && !cited; b = r.find('[', b + 1)) {
+          const auto e = r.find(']', b);
+          if (e == std::string::npos) break;
+          const std::string cite = r.substr(b + 1, e - b - 1);
+          if (cite.find(':') != std::string::npos && cite.find_first_not_of("0123456789:") == std::string::npos) {
+            add(" See [" + cite + "].");
+            cited = true;
+          }
+        }
+        if (cited) break;
+      }
+    }
     if (legacy || user.find("[long]") != std::string::npos) {
       for (std::int64_t i = 0; i < max; ++i) add(" more");
     }
@@ -561,11 +609,66 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
 void run_job(const std::shared_ptr<Job>& j, const Opts& o) {
   const auto& id = j->msg.at("id");
   const std::string type = j->msg.at("type").as_string();
-  if (type == "embed") {
+  if (type == "embed" || type == "rerank") {
     auto r = ipc::make("result", id);
-    json::Array embs;
-    for (std::size_t i = 0; i < j->msg.at("texts").size(); ++i) embs.emplace_back(json::Array{1.0, 0.0});
-    r.set("embeddings", std::move(embs));
+    auto words = [](const std::string& text, std::size_t min_len) {
+      std::vector<std::string> w;
+      std::string cur;
+      for (char ch : text + " ") {
+        const auto u = static_cast<unsigned char>(ch);
+        if (std::isalnum(u) || u >= 0x80) {
+          cur += static_cast<char>(std::tolower(u));
+        } else {
+          if (cur.size() >= min_len) w.push_back(cur);
+          cur.clear();
+        }
+      }
+      return w;
+    };
+    auto pause = [&] {
+      if (o.aux_ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(o.aux_ms));
+      return j->cancel.load();
+    };
+    if (type == "embed") {
+      json::Array embs;
+      for (const auto& t : j->msg.at("texts").as_array()) {
+        if (pause()) break;
+        std::string text = t.as_string();
+        if (const auto q = text.find("Query: "); q != std::string::npos) text = text.substr(q + 7);
+        std::vector<double> v(1024, 0.0);
+        for (const auto& w : words(text, 1)) {
+          std::uint32_t h = 2166136261u;
+          for (unsigned char ch : w) h = (h ^ ch) * 16777619u;
+          v[h % 1024] += 1.0;
+        }
+        double n = 0;
+        for (double x : v) n += x * x;
+        if (n == 0) v[0] = n = 1;
+        json::Array row;
+        for (double x : v) row.emplace_back(x / std::sqrt(n));
+        embs.emplace_back(std::move(row));
+      }
+      if (j->cancel.load()) {
+        send_error(*j, "cancelled", "cancelled");
+        return;
+      }
+      r.set("embeddings", std::move(embs));
+    } else {
+      const auto q = words(j->msg.at("query").as_string(), 3);
+      json::Array scores;
+      for (const auto& d : j->msg.at("documents").as_array()) {
+        if (pause()) break;
+        const auto dw = words(d.as_string(), 3);
+        std::size_t hit = 0;
+        for (const auto& w : q) hit += std::find(dw.begin(), dw.end(), w) != dw.end();
+        scores.emplace_back(q.empty() ? 0.0 : static_cast<double>(hit) / static_cast<double>(q.size()));
+      }
+      if (j->cancel.load()) {
+        send_error(*j, "cancelled", "cancelled");
+        return;
+      }
+      r.set("scores", std::move(scores));
+    }
     j->conn->send(r);
     return;
   }
@@ -629,7 +732,7 @@ json::Value hello_fields(const Opts& o) {
     r.set("vision", true);
     r.set("tier_b_every", o.tier_b);
   } else {
-    r.set("embedding_dim", 2);
+    r.set("embedding_dim", 1024);
   }
   return r;
 }
@@ -737,7 +840,7 @@ void on_message(const Opts& o, const std::shared_ptr<ipc::Connection>& c, const 
     std::lock_guard lk(g_mu);
     g_queue.push_back(j);
     g_cv.notify_one();
-  } else if (type == "embed" && o.role == "aux") {
+  } else if ((type == "embed" || type == "rerank") && o.role == "aux") {
     auto j = std::make_shared<Job>();
     j->conn = c;
     j->msg = m;
@@ -771,6 +874,7 @@ int main(int argc, char** argv) {
     else if (a == "--state-file") o.state_file = next();
     else if (a == "--hang-after-ms") o.hang_after_ms = std::stoi(next());
     else if (a == "--token-ms") o.token_ms = std::stoi(next());
+    else if (a == "--aux-ms") o.aux_ms = std::stoi(next());
     else if (a == "--mode") o.mode = next();
     else if (a == "--max-ctx") o.max_ctx = std::stoll(next());
     else if (a == "--runs") o.runs = next();

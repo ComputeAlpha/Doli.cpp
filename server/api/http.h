@@ -32,6 +32,9 @@ class Supervisor;
 class SettingsStore;
 class LiveFeed;
 class DeviceMonitor;
+namespace rag {
+class IngestWorker;
+}
 
 struct AppContext {
   Config config;
@@ -44,6 +47,7 @@ struct AppContext {
   LiveFeed* live = nullptr;
   DeviceMonitor* devices = nullptr;
   trantor::ConcurrentTaskQueue* blocking = nullptr;  // engine calls, file reads, image decoding
+  rag::IngestWorker* ingest = nullptr;               // document indexing (M2.3)
 };
 
 using Callback = std::function<void(const drogon::HttpResponsePtr&)>;
