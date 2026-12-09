@@ -1,0 +1,15 @@
+// Aux engine reference inputs (M1.6): Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B.
+// Queries carry the instruction prefix (spec 7.4); documents are embedded without one.
+{"kind": "embed", "id": "q_kv_cache", "text": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: How large is the KV cache at 64K context?"}
+{"kind": "embed", "id": "q_short", "text": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: restart engine"}
+{"kind": "embed", "id": "q_code", "text": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery: how do I cancel a running generation from the API?"}
+{"kind": "embed", "id": "d_markdown", "text": "## Session and prefix reuse\n\n- Single active stream. The KV state of the most recent conversation stays resident.\n- Common prefix detection: a new request that shares a token prefix with resident state reuses it."}
+{"kind": "embed", "id": "d_code", "text": "```cpp\nvoid ThreadPool::parallel_for(std::int64_t n, std::int64_t grain, const Fn& fn) {\n  if (n <= 0) return;\n  // claim chunks dynamically\n}\n```"}
+{"kind": "embed", "id": "d_table", "text": "| Metric | Target |\n|---|---|\n| Decode TPS at 64K | 60 tok/s stretch |\n| Telemetry overhead | <= 1% |"}
+{"kind": "embed", "id": "d_unicode", "text": "Café naïve façade — 東京の天気は晴れです。 Ünïcödé ✓ 🚀 مرحبا"}
+{"kind": "embed", "id": "d_single_word", "text": "cancellation"}
+{"kind": "embed", "id": "d_special_text", "text": "Model output: <think>reasoning here</think> then a <tool_call>{\"name\": \"rag_search\"}</tool_call>."}
+{"kind": "embed", "id": "d_long", "long": {"file": "docs/doli_spec.md", "max_chars": 6000}}
+{"kind": "rerank", "id": "r_cancel", "query": "How is a running generation cancelled?", "documents": ["Cancellation propagates to the engine within one token.", "The KV state of the most recent conversation stays resident.", "Bind to 127.0.0.1 only. No auth.", "POST /api/generation/cancel stops the active generation and frees the slot."]}
+{"kind": "rerank", "id": "r_vram", "query": "How much VRAM does the Titan V have left at 128K?", "documents": ["Titan V margin at 128K is about 780 MiB after the measured layer sizes.", "Web search API changes are handled through a thin provider interface.", "The drafter is a 3-layer block drafter with block size 8."]}
+{"kind": "rerank", "id": "r_unicode", "query": "東京の天気", "documents": ["東京の天気は晴れです。", "The weather in Tokyo is sunny.", "Paris est la capitale de la France."]}

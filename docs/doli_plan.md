@@ -1,0 +1,332 @@
+# Doli: Delivery Plan — Three Major Phases
+
+Version 0.1 · 2026-11-27 · Companion to `doli_spec.md` (v0.3)
+
+The spec's delivery table (section 10) lists nine phases (0–8). This plan groups them into three major phases. Each major phase gets its own branch and they run strictly in sequence: a phase starts only after the previous one has met its exit criteria and been merged to `main`.
+
+| Major phase | Branch | Spec phases absorbed | Ends with |
+|---|---|---|---|
+| **1. LLM backend** | `phase-1/llm-engine` | 0, 1, 2, 3, 4, engine parts of 6 and 8 | `doli-engine --role=llm` and `--role=aux` running Inkling 2 Mini on both GPUs, verified against llama.cpp, frozen IPC + telemetry contract |
+| **2. Platform backend** | `phase-2/platform` | 5, 6 (incl. aux engine role), server parts of 8 | `doli-server` with full API, RAG, agent loop and tools, tested end to end against the real engine; frozen HTTP/SSE contract |
+| **3. Frontend** | `phase-3/frontend` | 7, rest of 8 | React/TS app feature-complete against spec section 9; whole-system soak and packaging |
+
+---
+
+## 0. Working rules
+
+### Branching
+
+- `main` holds only merged, gate-passed phase work plus docs.
+- Each phase branch is cut from `main` at the moment the previous phase merges. Short-lived topic branches (`phase-1/kv-manager`, `phase-2/ingest`, …) merge into the phase branch, not into `main`.
+- Milestones inside a phase are tagged on the phase branch (`p1-m3`, …) so any milestone can be rebuilt and benchmarked later.
+- A phase merges to `main` through one PR whose description links the gate report (test output, benchmark numbers, open-issue list).
+- Spec or doc fixes found mid-phase go into the phase branch and travel with the merge.
+
+### Contracts at phase boundaries
+
+Sequential phases only work if the downstream phase can build against something stable. Each phase ends by freezing a written contract that the next phase consumes:
+
+| Boundary | Contract (file) | Content |
+|---|---|---|
+| 1 → 2 | `docs/contracts/ipc.md` | Socket framing, request/response/stream messages, cancellation, health, error codes, engine lifecycle |
+| 1 → 2 | `docs/contracts/telemetry.md` | Tier A token-frame binary layout, Tier B sampled record, shared-memory ring layout, trace file format, plan JSON |
+| 2 → 3 | `docs/contracts/openapi.yaml` | Every endpoint in spec 7.3 with request/response schemas |
+| 2 → 3 | `docs/contracts/sse.md` | Event names and payloads for the chat stream and `/api/live`; binary frame-range format for `/api/runs/{id}/frames` |
+
+Changing a frozen contract later is allowed but needs a version bump and a note in the PR.
+
+### Test tiers
+
+GPU and model tests cannot run in hosted CI, so every test is labelled and run locally (CTest labels / Vitest projects):
+
+| Label | Needs | Runs |
+|---|---|---|
+| `unit` | Nothing | Every commit |
+| `cpu-model` | GGUF files on disk | Before each milestone tag |
+| `gpu` | One or both cards | Before each milestone tag |
+| `bench` | Both cards, idle machine | Gate reports; results appended to `bench/history.csv` |
+| `db` | Local PostgreSQL + pgvector | Phase 2 onwards, every commit touching `server/` |
+
+---
+
+## Phase 1 — LLM backend build and verification
+
+**Branch:** `phase-1/llm-engine` · **Spec phases:** 0, 1, 2, 3, 4 · **Directories:** `engine/` (both roles), `deploy/` (toolchain only), `bench/`
+
+Goal: a standalone `doli-engine --role=llm` that loads `Inkling-2-Mini-UD-Q4_K_M.gguf`, places it across both GPUs as in spec 5.3, decodes faster than the 33.5 tok/s floor at 64K, emits telemetry at ≤ 1% cost, and is proven numerically correct against llama.cpp.
+
+### M1.0 Foundation (spec phase 0)
+
+- Repo skeleton per spec section 14 (engine part only), CMake 3.28+, C++20, `CMAKE_CUDA_ARCHITECTURES="70;86"`.
+- Pin the toolchain: driver branch 580, CUDA toolkit version (see open item P1-a), GCC 13. Record in `deploy/toolchain.md`; container image or pinned apt sources.
+- Move the other project's bge-m3 to the Titan V; re-measure free VRAM on both cards and record it.
+- `engine/tools/inventory`: dumps the GGUF tensor directory, quant types, sizes and metadata to JSON.
+- Resolve every **[verify]** in spec section 3 from the GGUF metadata and HF config: global-layer set (5/11/17/23?), soft-capping, relative bias parameters, convolution kernel, MTP and vision tensor shapes. Re-run the KV arithmetic if anything differs.
+- Keep the stock llama.cpp build 12779 and the section 5.10 command as the correctness and speed oracle. Script it: `bench/oracle/run_llamacpp.sh`.
+- Build the reference prompt set (`eval/engine_prompts/`): short, long (8K/32K), code, tool-call, multilingual, reasoning-effort variants. Capture oracle logits (top-k) and greedy outputs.
+- Optional: llama.cpp run with the core on the 3080 Ti (`-dev CUDA1,CUDA0`) for a pre-build speed reading.
+
+**Exit:** all [verify] items closed in the spec; inventory JSON committed; oracle outputs captured.
+
+**Status (2026-12-02):** done. bge-m3 moved to the Titan V on 2026-12-02 and free VRAM was re-measured (spec 2.1). The optional core-on-3080 Ti llama.cpp reading was not run. Report: `docs/reports/m1.0-foundation.md`.
+
+### M1.1 CPU reference (spec phase 1)
+
+- `gguf` mmap loader; quant decode for Q4_K, Q5_K, Q6_K, Q8_0 (and whatever the inventory shows).
+- `tokenizer`: BPE + chat template from GGUF metadata, reasoning-effort control, tool-call format, image placeholders.
+- `backend/cpu` AVX-512: matmul, norms, activations, attention (local ring + global), short convolution, relative bias, MoE routing, soft-cap; thread pool.
+- `graph/inkling2_loop`: full 24-layer graph with the 3-pass loop over layers 6–17, per-pass KV and convolution state.
+- `sampler`: temperature, top-p, min-p, repetition; grammar/JSON constraint for tool calls.
+- `engine/tools/validate`: runs the prompt set and compares with oracle.
+
+**Exit:** tokenizer round-trip identical to llama.cpp on the prompt set; logits within stated tolerance; greedy outputs identical for N tokens.
+
+**Status (2026-12-02):** done except the grammar/JSON constraint for tool calls, moved to M1.5 (with the IPC request lifecycle). Tokenizer and chat format identical to llama.cpp on every case. The greedy-identity criterion was restated after measuring that llama.cpp's own CPU and GPU builds diverge at near-ties: arg-max must agree wherever the oracle leads by ≥ 1 nat, log-probs within 0.6 nats (likely tokens) and 0.8 (plausible tokens), about twice llama.cpp's own spread. Report: `docs/reports/m1.1-cpu-reference.md`.
+
+### M1.2 CUDA single device (spec phase 2)
+
+- `backend/cuda` kernels per spec 5.2: quantized mat-vec (decode) and mat-mul (prefill), MoE gather-and-apply, local and global attention, convolution, fused norms/residual/soft-cap, cuBLAS fallback. sm_86 first, then sm_70.
+- `kv` manager: per-evaluation caches, local ring buffers, FP16 and 8-bit global storage.
+- Chunked prefill with the 500 MiB scratch target; no materialised expert-weight copies.
+- Per-kernel unit tests against the CPU kernel (`gpu` label), on each architecture.
+- Reduced configuration (e.g. Q2 or fewer layers/experts resident) runs end to end on each card alone.
+- Per-device cost table from a calibration run (input for the planner).
+
+**Exit:** every kernel matches CPU on both architectures; reduced model end to end on each card; Phase 2 kernel timings recorded → set the stretch TPS target (spec section 11).
+
+**Status (2026-12-02):** done; the stretch target awaits a decision (proposed: 60 tok/s at 64K).
+
+- Every kernel matches the CPU reference on both cards.
+- The full Q4_K_M model runs on each card alone, with experts that do not fit kept in pinned host RAM. Both cards pass the M1.1 gate on all 13 prompts (up to 32K) with identical numbers.
+- Scratch is 177 MiB at ubatch 256. Expert weights are copied only in the single-card configuration, which stages host-resident layers for prefill.
+- cuBLAS turned out to be unnecessary.
+- Tensor-core prefill and kernel fusion move to M1.3.
+- Calibration: `bench/calibration/`. Projected dual-GPU decode at 64K: 43 tok/s.
+- Report: `docs/reports/m1.2-cuda-single-device.md`.
+
+### M1.3 Dual GPU (spec phase 3)
+
+- `placement` planner: inputs and tiers T0–T3 per spec 5.5; plan logged as JSON.
+- Execution per spec 5.3: Titan V prefix → 3080 Ti core (3 passes) → Titan V suffix + head + sampling. Host-staged hand-off with transfer/compute overlap during prefill.
+- Measure and close the hop-payload [verify] (attention-residual bank size).
+- Context modes 32K / 64K / 128K; mode switch re-reads free memory.
+- KV spill to pinned host (T2) in fixed blocks; expert spill (T3) mechanism exercised with artificially reduced budgets.
+- Enforce the per-token rules (no device queries after init; KV never crosses cards).
+- Carried from M1.2:
+  - Prefill GEMMs on tensor cores (FP16 on both cards, INT8 on sm_86) and tiled prefill attention. Today's prefill is 533 tok/s at an empty context on the 3080 Ti, falling to 162 at 64K.
+  - Decode kernel fusion and NVFP4 mat-vec tuning toward the stretch target.
+  - T2 expert staging overlapped with compute.
+  - Sampling on the Titan V.
+
+**Exit:** 64K runs with zero spill; dual-GPU output matches the CPU reference under the M1.1 criterion (arg-max on decisive steps, banded log-prob bounds); decode ≥ 33.5 tok/s at 64K with filled-context slowdown ≤ ~12% to 32K; 128K functional; spill verified under reduced budgets.
+
+**Status (2026-12-02):** done except the slowdown target.
+
+- **Met:**
+  - 64K and 128K with zero spill (64K margins: 2,268 and 971 MiB).
+  - Matches the CPU reference on all cases.
+  - 50.2 tok/s decode at 64K.
+  - 128K functional: passkey found in a 118K-token prompt.
+  - Spill exact under reduced budgets.
+- **Not met:** the empty-to-32K slowdown is 14.5% (2.3 ms, less than llama.cpp's in absolute terms).
+- **Measured hand-off:** 18 KB per token to the core, 27 KB back.
+- **Carried to M1.4:** tensor-core prefill and tiled prefill attention, prefill overlap of the two cards, decode fusion.
+- **Decisions (2026-12-02):** 64K uses FP16 global KV, 8-bit while the drafter is loaded; stretch target 60 tok/s at 64K; the empty-to-32K slowdown target stays open.
+- Report: `docs/reports/m1.3-dual-gpu.md`.
+
+### M1.4 Telemetry + MTP (spec phase 4)
+
+- Tier A (every token) and Tier B (sampled) capture per spec 6.1; GPU rings, shared-memory SPSC export, append-only trace files.
+- Deterministic mode and replay (Tier C) from a stored request.
+- Automated A/B benchmark for telemetry overhead.
+- **Before starting:** fetch the mainline DSpark drafter (`deploy/models.md`). PR #32218 turned out to be merged into the b12779 oracle already.
+- DSpark block drafter (the spec's "MTP") on the Titan V; batched verification; acceptance rate in telemetry; auto-disable below 1.0× speed-up.
+
+**Exit:** telemetry overhead ≤ 1% measured by the A/B bench; replay reproduces a run token for token; MTP shows net speed-up or auto-disables.
+
+**Status (2026-12-02):** done; all three exit criteria met.
+
+- **Telemetry overhead:** +0.49% at an empty context, +0.19% at 65K (Tier A on every token, Tier B every 16th, trace and shared-memory export).
+- **Replay:** greedy and sampled runs with speculative rounds reproduce every token and the routing of every frame.
+- **Drafter:** 1.07× at 64K and 1.05× at 32K over 13 prompts. The draft length adapts per round, falling to plain steps where drafting does not pay. The output always equals plain decoding. Acceptance matches llama.cpp's on the same prompts.
+- **Decode:** 64.0 / 56.3 / 50.8 tok/s at 0 / 32K / 65K. The empty-to-32K slowdown is 13.6% (M1.3: 14.5%).
+- **Not done (carried from M1.3):** tensor-core prefill, tiled prefill attention, prefill overlap of the two cards, decode fusion.
+- **Decisions (2026-12-08):**
+  - Drafter on by default at 32K only; per request at 64K (where it forces 8-bit global KV); never at 128K.
+  - Sampling keeps the top-32 candidate set (same trade-off as llama.cpp's GPU sampling).
+  - Prompt tokens get no telemetry frames.
+  - The carried performance work becomes M1.5, benchmarked before Phase 2.
+  - The aux engine role (Qwen3 embedding and reranker) moves from M2.3 into Phase 1 (M1.6).
+- Report: `docs/reports/m1.4-telemetry-mtp.md`. Draft wire format: `docs/contracts/telemetry.md`.
+
+### M1.5 Performance (added 2026-12-08)
+
+Carried from M1.2–M1.4; benchmarked before Phase 2 starts.
+
+- Prefill GEMMs on tensor cores (FP16 MMA on both cards, INT8 on sm_86 where the quant allows).
+- Tiled (flash-style) prefill attention for local and global layers.
+- Prefill overlap of the two cards: the next ubatch's prefix runs on the Titan V while the core works on the current one.
+- Decode kernel fusion and mat-vec tuning toward the 60 tok/s stretch target at 64K; keep working the empty-to-32K slowdown target (≤ ~12%).
+
+**Exit:** prefill rate and TTFT at 8K/32K/64K measured against M1.4 and llama.cpp b12779; decode at 0/8K/32K/64K measured back to back against M1.4; outputs still pass the M1.1 criterion and replay stays exact.
+
+**Status (2026-12-08):** done; two decisions open (validation plausible band, slowdown target). Prefill 1,870–2,440 tok/s (M1.4: 270–420; llama.cpp: 190–540), TTFT 14.9 s at 32K. Decode 62.4 tok/s at 65K and 77.6 empty (M1.4: 51.6 / 64.9). INT8 on sm_86 not needed. Report: `docs/reports/m1.5-performance.md`.
+
+### M1.6 Vision, aux engine, IPC and hand-off
+
+- **Before starting:** fetch `mmproj-F16.gguf` (`deploy/models.md`).
+- `vision`: ViT encoder + projector, validated against the oracle on a fixed image set.
+- `graph/qwen3` dense graph on the CPU backend; `doli-engine --role=aux` serving Qwen3-Embedding-0.6B and Qwen3-Reranker-0.6B, validated against reference embeddings and scores (closes P2-b). Moved from M2.3 on 2026-12-08; fetch both GGUFs first (`deploy/models.md`).
+- `ipc`: Unix-socket length-prefixed protocol, request lifecycle, cancellation within one token, health ping, prefix reuse (spec 5.8).
+- Sampler grammar/JSON constraint for tool calls (moved from M1.1).
+- Test client `engine/tools/doli-cli` that drives the engine purely over IPC (chat, stream, cancel, mode switch) — this is what Phase 2 replaces.
+- Fault behaviour: engine exits cleanly with a status the supervisor can act on; reload time measured.
+- Write and freeze `docs/contracts/ipc.md` and `docs/contracts/telemetry.md`.
+
+**Status (2026-12-08):** done. **[decision 2026-12-08]** Vision stays on the CPU for now; image prompts are held to the FP32 reference; argument schemas are checked in `doli-server`; embeddings stay JSON numbers; M1.5's plausible-band and slowdown suggestions adopted (spec 5.9, 11). Vision encoder on the CPU, cosine ≥ 0.99987 per token against llama.cpp; a 640×488 photo encodes in 1.2 s. Aux: embedding cosine ≥ 0.9996 against llama.cpp, query embedding 20.7 ms, rerank of 30 candidates in 8.5 s (llama.cpp CPU: 23.2 s). IPC: cancel in 20 ms, chat turns reuse the held prefix, restart 3.6 s (LLM) / 0.31 s (aux). Contracts frozen. Report: `docs/reports/m1.6-vision-aux-ipc.md`.
+
+### Phase 1 gate (merge to `main`)
+
+1. All `unit`, `cpu-model`, `gpu` tests pass.
+2. Validation report: tokenizer, logits tolerance, greedy agreement (CPU, single GPU, dual GPU, with/without 8-bit KV).
+3. Bench report: decode TPS at 0/8K/32K/64K, prefill rate, TTFT, aux embed/rerank latency, per-device time share, telemetry A/B, MTP speed-up, VRAM peaks per card.
+4. Contracts frozen.
+5. 1-hour engine soak over IPC with no leak (full 8-hour soak is in Phase 3).
+
+**Status (2026-12-09):** all five met; ready to merge on your review. 127 of 127 tests pass. Validation: `docs/reports/phase1-validation.md` (every configuration passes; 8-bit KV is judged against the CPU reference, as in M1.3). Bench: `docs/reports/phase1-bench.md` (60.1 tok/s at 65K, 1.95 ms empty-to-32K, telemetry +0.5%, soak clean). The bench found and fixed a drafter crash on prompts over 256 tokens (from M1.5).
+
+---
+
+## Phase 2 — Platform backend build and testing
+
+**Branch:** `phase-2/platform` (cut from `main` after Phase 1 merges) · **Spec phases:** 5, 6 · **Directories:** `server/`, `eval/`, `deploy/` (systemd, DB)
+
+Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full API in spec 7.3, runs RAG and the agent loop, and is tested end to end against the real engine.
+
+### M2.0 Server skeleton and data layer
+
+- Drogon app bound to `127.0.0.1`; config, spdlog, health endpoint.
+- PostgreSQL 16 + pgvector; migrations for every table in spec 7.7; `db`-labelled test fixture that creates a throw-away database.
+- Supervisor: start, health-check and restart `doli-engine` roles; systemd units for server and PostgreSQL.
+- IPC client implementing `docs/contracts/ipc.md`; contract tests against the real engine.
+
+### M2.1 Serving core (spec phase 5)
+
+- FIFO generation queue (one active generation); queue position streamed.
+- Chats, messages, runs endpoints; `POST /api/chats/{id}/messages` SSE stream with every event type.
+- Cancellation within one token; engine restart without server restart and without losing chat state.
+- Telemetry consumer: reads the shared-memory ring, decimates for `/api/live`, indexes trace files, computes run aggregates (spec 6.2/6.3), serves `/api/runs/{id}/frames` ranges and `/api/analytics/*`. Replay endpoint.
+- System, settings, prompts endpoints; context-mode switch.
+- Vision input on user messages, counted against the context budget.
+
+**Exit:** all non-RAG endpoints in 7.3 implemented and covered by integration tests; cancellation and restart tests pass with the real engine.
+
+### M2.2 Agent loop and tools
+
+- Native tool-call format, schema-constrained sampling (engine grammar), max 8 rounds, every round streamed.
+- Context budgeting at 64K (system+tools ≤ 3K, retrieved ≤ 12K, output 8K) and history summarisation into a pinned message.
+- Reasoning-effort policy per spec 8.3.
+- `web_search` / `web_fetch` behind a thin provider interface (close the endpoint/limits [verify]); disabled without a key.
+- `table_query` — scope per open item P2-a.
+
+### M2.3 Aux engine role and retrieval (spec phase 6)
+
+- The aux engine role (`graph/qwen3`, `--role=aux`) is built in Phase 1 (M1.6); this milestone uses it over IPC.
+- Ingest: `.md`/`.mdx` (MDX stripping), cmark-gfm heading tree, front matter, chunking (512 / 64 overlap, no mid-block splits), content-hash incremental re-index, single-transaction writes.
+- Query: dense HNSW top 40 + full-text top 40 → RRF keep 30 → rerank keep 8 → citation ids. Retrieval runs before the generation slot is taken.
+- Project scoping strategy for HNSW/GIN indexes (spec 7.7, decided here).
+- Document tools: `rag_search`, `doc_outline`, `doc_read`, `doc_grep`.
+- Projects, documents and search-debug endpoints.
+
+### M2.4 Doli behaviour and evaluation
+
+- Persona system prompt, tool descriptions and summarisation prompt as `prompt_versions` rows; run records the version.
+- Evaluation set and reference project in `eval/`: retrieval with expected citations, tool use, formatting, refusal-to-guess.
+- Eval runner storing `eval_results` per engine build and prompt version; 8-bit vs FP16 KV quality A/B (spec risk table).
+- Minimal chat page (spec section 10 note): a single static HTML file served by the server for daily use and manual testing. Deliberately not part of the React app; deleted when Phase 3 lands.
+
+### M2.5 Hand-off
+
+- Write and freeze `docs/contracts/openapi.yaml` and `docs/contracts/sse.md`; generate a typed client stub to prove the schema is complete.
+- Recorded SSE fixtures (chat stream, live feed) and sample frame-range files for frontend development without the GPU.
+
+### Phase 2 gate (merge to `main`)
+
+1. All `unit`, `db` and integration tests pass; every 7.3 endpoint has at least one integration test.
+2. Retrieval evaluation passes agreed thresholds (set at M2.4 start); project chats cite correctly.
+3. Latency report: retrieval breakdown (embed/search/rerank), queue wait, TTFT through the API vs engine-direct.
+4. Failure tests: engine kill mid-generation, DB restart, cancel storm.
+5. Contracts frozen; fixtures committed.
+
+---
+
+## Phase 3 — Frontend build
+
+**Branch:** `phase-3/frontend` (cut from `main` after Phase 2 merges) · **Spec phases:** 7, 8 · **Directories:** `web/`, `deploy/`, `docs/`
+
+Goal: the React/TypeScript interface in spec section 9, served by `doli-server`, followed by whole-system hardening.
+
+### M3.0 App shell and design system
+
+- Vite + React 18 + TS, TanStack Query, Zustand, React Router; API client generated from `openapi.yaml`.
+- Theme tokens from spec 9.2; RGB spectrum motion only on processing states; `prefers-reduced-motion` handling.
+- Mock mode driven by the Phase 2 SSE fixtures so UI work does not need the GPUs.
+- Vitest + Testing Library for components; Playwright for flows against a running server.
+
+### M3.1 Chat
+
+Chat list (ad hoc and project), streamed messages, collapsible reasoning, tool-call cards, citation chips → source chunk, image attach, context-mode / effort / web-search controls, live TPS and context meter, queue state, cancel.
+
+### M3.2 Projects and Library
+
+Project CRUD, drag-and-drop folder upload, ingest progress and status, re-index, chunk browser; document viewer with rendered Markdown, outline, chunk-boundary overlay, retrieval debugger (dense/sparse/fused/reranked side by side).
+
+### M3.3 System, Settings, Runs
+
+Placement plan per tier, device memory bars, temperatures, engine state, restart and mode switch; sampler defaults, telemetry rate, web search key, prompt versions with diff and activate, evaluation results; run list, run detail with token timeline and replay.
+
+### M3.4 WebGL dashboard
+
+- Pick regl vs three.js (open item P3-a) with a small spike on the routing grid.
+- Six views from spec 9.4; binary frame decoding in a Web Worker; live views on the decimated SSE feed.
+- Performance test: 60 fps on the routing grid during live decode.
+
+### M3.5 Hardening and packaging (spec phase 8)
+
+- 8-hour soak (mixed chat, RAG, replay, mode switches) with no memory leak in engine, server or browser.
+- Failure injection: engine crash, GPU reset, DB loss, oversize upload.
+- Static build served by `doli-server`; remove the minimal chat page.
+- Documented install on a clean Ubuntu 24.04.
+
+### Phase 3 gate (merge to `main`)
+
+Feature-complete against spec section 9; Playwright flows pass; 60 fps routing grid; 8-hour soak clean; install doc verified.
+
+---
+
+## Open items to resolve, by phase
+
+| Id | Phase | Item | Source |
+|---|---|---|---|
+| P1-a | 1 (M1.0) | ~~CUDA toolkit version~~ **Resolved 2026-11-27: 12.8** (installed 12.8.61); spec sections 10 and 12 corrected | Spec inconsistency |
+| P1-b | 1 (M1.0) | ~~All [verify] items in spec section 3~~ **Resolved 2026-11-27** from the GGUF metadata; see spec 3.1 | Spec 3 |
+| P1-c | 1 (M1.3) | ~~Hop payload size core → suffix~~ **Resolved 2026-12-02:** 27,648 bytes per token core → suffix (hidden state and the two core blocks), 18,432 prefix → core | Spec 5.3 |
+| P1-d | 1 (M1.3) | ~~Embedding table in host RAM by default~~ **Resolved 2026-12-02:** yes; rows are gathered on the CPU (about 2 µs per token) | Spec 13.4 |
+| P1-e | 1 (before M1.4) | ~~Source of the MTP drafter weights~~ **Resolved 2026-12-02:** mainline DSpark drafter from `unsloth/Inkling-2-Mini-GGUF`; see `deploy/models.md` | M1.0 inventory |
+| P1-f | 1 (before M1.6) | ~~Source of the vision tower weights~~ **Resolved 2026-12-02:** `mmproj-F16.gguf` from the same repo; see `deploy/models.md` | M1.0 inventory |
+| P1-g | 1 (M1.2) | ~~NVFP4 decode speed on sm_70~~ **Resolved 2026-12-02:** same bandwidth fraction as sm_86 (46% vs 48% of copy). Suffix costs 3.3 ms/token at 64K against 15.9 ms for the core; the suffix stays on the Titan V | M1.0 inventory |
+| P2-a | 2 (M2.2) | `table_query` scope | Spec 13.1 |
+| P2-b | 1 (M1.6) | Qwen3-Embedding instruction prefix | Spec 7.4 |
+| P2-c | 2 (M2.2) | Web search endpoint and limits | Spec 7.5 |
+| P2-d | 2 (M2.3) | Project-scoped index strategy | Spec 7.7 |
+| P3-a | 3 (M3.4) | WebGL library: regl or three.js | Spec 13.3 |
+| P3-b | 3 (M3.0) | Product name on the interface | Spec 13.5 |
+| — | after 3 | KV snapshots to disk | Spec 5.8, 13.2 (deferred) |
+
+## Placement decisions made in this plan
+
+- **Aux engine role (Qwen3 embedding/reranker) is in Phase 1** (M1.6) [decision 2026-12-08], so all engine code is done before Phase 2. Originally planned for M2.3.
+- **Telemetry is split:** capture, shared memory and trace files are Phase 1 (they affect decode speed); aggregation, analytics endpoints and replay orchestration are Phase 2.
+- **Vision encoder is Phase 1** (engine), vision input handling in the API is Phase 2.
+- **The minimal chat page lives in Phase 2** as a throw-away static file, so the system is usable daily before the React app exists without pulling frontend work forward.
+- **Hardening (spec phase 8) is spread:** engine soak in Phase 1, failure tests in Phase 2, full-system soak and packaging in Phase 3.

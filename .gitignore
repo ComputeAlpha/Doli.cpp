@@ -1,0 +1,16 @@
+# Build trees
+/build/
+/out/
+compile_commands.json
+
+# Model files and run artefacts never go in the repo
+*.gguf
+*.safetensors
+/models/
+/traces/
+
+# Editors and tools
+.vscode/
+.idea/
+.cache/
+*.swp

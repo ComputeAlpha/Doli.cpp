@@ -1,0 +1,115 @@
+# Engine tests. Every test carries a label; see doli_add_test in
+# cmake/DoliModule.cmake and "Test tiers" in docs/doli_plan.md.
+
+doli_add_test(test_common
+  SOURCES test_common.cpp
+  DEPS doli::common
+  LABELS unit)
+
+doli_add_test(test_cpu_features
+  SOURCES test_cpu_features.cpp
+  DEPS doli::backend_cpu
+  LABELS unit)
+
+if(DOLI_ENABLE_CUDA)
+  doli_add_test(test_cuda_devices
+    SOURCES test_cuda_devices.cpp
+    DEPS doli::backend_cuda
+    LABELS gpu)
+  doli_add_test(test_cuda_kernels
+    SOURCES test_cuda_kernels.cpp
+    DEPS doli::backend_cuda doli::backend_cpu
+    LABELS gpu)
+  doli_add_test(test_inkling_cuda
+    SOURCES test_inkling_cuda.cpp
+    DEPS doli::graph_inkling2_loop
+    LABELS gpu)
+  doli_add_test(test_vision_cuda
+    SOURCES test_vision_cuda.cpp
+    DEPS doli::graph_inkling2_loop doli::vision doli::tokenizer doli::runtime
+    LABELS gpu)
+  doli_add_test(test_mtp_cuda
+    SOURCES test_mtp_cuda.cpp
+    DEPS doli::mtp doli::runtime
+    LABELS gpu)
+endif()
+
+doli_add_test(test_gguf
+  SOURCES test_gguf.cpp
+  DEPS doli::gguf
+  LABELS unit)
+
+doli_add_test(test_gguf_model
+  SOURCES test_gguf_model.cpp
+  DEPS doli::gguf
+  LABELS cpu-model)
+
+doli_add_test(test_kv
+  SOURCES test_kv.cpp
+  DEPS doli::kv
+  LABELS unit)
+
+doli_add_test(test_placement
+  SOURCES test_placement.cpp
+  DEPS doli::placement
+  LABELS unit)
+
+doli_add_test(test_json
+  SOURCES test_json.cpp
+  DEPS doli::common
+  LABELS unit)
+
+doli_add_test(test_quant
+  SOURCES test_quant.cpp
+  DEPS doli::backend_cpu
+  LABELS unit)
+
+doli_add_test(test_tokenizer
+  SOURCES test_tokenizer.cpp
+  DEPS doli::tokenizer
+  LABELS unit)
+
+doli_add_test(test_tokenizer_model
+  SOURCES test_tokenizer_model.cpp
+  DEPS doli::tokenizer doli::backend_cpu
+  LABELS cpu-model)
+
+doli_add_test(test_sampler
+  SOURCES test_sampler.cpp
+  DEPS doli::sampler
+  LABELS unit)
+
+doli_add_test(test_inkling_cpu
+  SOURCES test_inkling_cpu.cpp
+  DEPS doli::graph_inkling2_loop
+  LABELS cpu-model)
+
+doli_add_test(test_mtp
+  SOURCES test_mtp.cpp
+  DEPS doli::mtp
+  LABELS cpu-model)
+
+doli_add_test(test_telemetry
+  SOURCES test_telemetry.cpp
+  DEPS doli::telemetry
+  LABELS unit)
+
+doli_add_test(test_q8_gemm
+  SOURCES test_q8_gemm.cpp
+  DEPS doli::backend_cpu
+  LABELS unit)
+
+doli_add_test(test_qwen3
+  SOURCES test_qwen3.cpp
+  DEPS doli::graph_qwen3
+  LABELS cpu-model)
+
+doli_add_test(test_ipc
+  SOURCES test_ipc.cpp
+  DEPS doli::ipc doli::sampler
+  LABELS unit)
+
+doli_add_test(test_vision
+  SOURCES test_vision.cpp
+  DEPS doli::vision
+  LABELS cpu-model)
