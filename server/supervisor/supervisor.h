@@ -15,10 +15,12 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "config/config.h"
 #include "common/json.h"
@@ -81,6 +83,11 @@ class EngineProcess {
   // Waits until kReady (true) or kFailed/timeout (false).
   bool wait_ready(std::chrono::milliseconds timeout) const;
 
+  // Arguments added to the configured ones at each start, e.g. the context
+  // mode from the settings. Called on the monitor thread just before the
+  // engine is spawned; must be thread-safe.
+  void set_args_provider(std::function<std::vector<std::string>()> fn);
+
  private:
   using Clock = std::chrono::steady_clock;
 
@@ -108,6 +115,7 @@ class EngineProcess {
   mutable std::condition_variable state_cv_;
   EngineStatus status_;
   std::shared_ptr<EngineClient> client_;
+  std::function<std::vector<std::string>()> args_provider_;
   Clock::time_point spawned_at_{};
   Clock::time_point ready_at_{};
   Clock::time_point next_start_at_{};

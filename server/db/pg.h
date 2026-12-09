@@ -3,6 +3,7 @@
 // A small synchronous libpq wrapper for startup work (migrations) and tests.
 // Request handling uses Drogon's asynchronous client instead (db/db.h).
 
+#include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -59,9 +60,26 @@ class PgConnection {
   // Quotes an identifier (for database names in CREATE/DROP DATABASE).
   std::string quote_ident(const std::string& name);
 
+  // False once the connection is broken (server restart, network).
+  bool ok() const noexcept;
+
  private:
   PgResult check(pg_result* r, const std::string& sql);
   pg_conn* c_ = nullptr;
+};
+
+// A connection for one thread that reconnects when it finds the previous one
+// broken. A failed statement is not retried: the caller sees the error, and
+// the next call gets a fresh connection.
+class Db {
+ public:
+  explicit Db(std::string conninfo) : conninfo_(std::move(conninfo)) {}
+  PgConnection& conn();  // throws PgError when the server is unreachable
+  const std::string& conninfo() const noexcept { return conninfo_; }
+
+ private:
+  std::string conninfo_;
+  std::unique_ptr<PgConnection> c_;
 };
 
 }  // namespace doli::server::db

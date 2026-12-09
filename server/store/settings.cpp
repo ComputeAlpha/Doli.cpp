@@ -1,0 +1,214 @@
+#include "store/settings.h"
+
+#include <cmath>
+
+#include "common/log.h"
+#include "db/pg.h"
+
+namespace doli::server {
+
+namespace settings {
+
+namespace {
+
+json::Value obj(std::initializer_list<std::pair<const char*, json::Value>> kv) {
+  json::Value v = json::Object{};
+  for (const auto& [k, x] : kv) v.set(k, x);
+  return v;
+}
+
+bool is_effort(const json::Value& v) {
+  if (v.is_number()) return v.as_double() >= 0.0 && v.as_double() <= 0.99;
+  if (!v.is_string()) return false;
+  static const char* kNames[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
+  for (const char* n : kNames)
+    if (v.as_string() == n) return true;
+  return false;
+}
+
+// Range and enum checks for leaves, by dotted path. Shape and types come
+// from the defaults.
+void check_leaf(const std::string& path, const json::Value& v) {
+  auto range = [&](double lo, double hi) {
+    const double x = v.as_double();
+    if (!std::isfinite(x) || x < lo || x > hi) {
+      throw SettingsError(path + ": must be in [" + json::format_double(lo) + ", " +
+                          json::format_double(hi) + "]");
+    }
+  };
+  auto integer = [&] {
+    if (!v.is_int()) throw SettingsError(path + ": must be an integer");
+  };
+  if (path == "sampler.temperature") range(0, 5);
+  else if (path == "sampler.top_p") range(0.01, 1);
+  else if (path == "sampler.top_k") { integer(); range(0, 32); }
+  else if (path == "sampler.min_p") range(0, 1);
+  else if (path == "sampler.repeat_penalty") range(0.5, 3);
+  else if (path == "sampler.presence_penalty" || path == "sampler.frequency_penalty") range(-2, 2);
+  else if (path == "sampler.penalty_last_n") { integer(); range(0, 8192); }
+  else if (path == "max_tokens") { integer(); range(16, 131072); }
+  else if (path == "context_mode") {
+    const auto& s = v.as_string();
+    if (s != "32k" && s != "64k" && s != "128k") throw SettingsError(path + ": must be 32k, 64k or 128k");
+  } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project") {
+    if (!is_effort(v)) {
+      throw SettingsError(path + ": must be none, minimal, low, medium, high, xhigh, max or a number in [0, 0.99]");
+    }
+  } else if (path == "telemetry.tier_b_every") { integer(); range(0, 4096); }
+  else if (path == "telemetry.live_fps") { integer(); range(1, 120); }
+  else if (path == "vision.max_image_tokens") { integer(); range(1, 4096); }
+}
+
+bool same_kind(const json::Value& a, const json::Value& b) {
+  if (a.is_number() && b.is_number()) return true;  // integer fields are checked per leaf
+  return a.kind() == b.kind();
+}
+
+// Merges `patch` into `cur` following the shape of `shape` (the defaults).
+json::Value merge_into(const json::Value& shape, const json::Value& cur, const json::Value& patch,
+                       const std::string& prefix) {
+  if (!patch.is_object()) throw SettingsError((prefix.empty() ? "settings" : prefix) + ": must be an object");
+  json::Value out = cur;
+  for (const auto& [key, val] : patch.as_object()) {
+    const std::string path = prefix.empty() ? key : prefix + "." + key;
+    const json::Value* sh = shape.find(key);
+    if (!sh) throw SettingsError(path + ": unknown setting");
+    // Nullable leaves: drafter (null = the mode's default).
+    if (path == "drafter") {
+      if (!val.is_null() && !val.is_bool()) throw SettingsError(path + ": must be true, false or null");
+      out.set(key, val);
+      continue;
+    }
+    // Effort leaves take a name or a number.
+    if (prefix == "reasoning_effort") {
+      check_leaf(path, val);
+      out.set(key, val);
+      continue;
+    }
+    if (sh->is_object()) {
+      const json::Value* c = cur.find(key);
+      out.set(key, merge_into(*sh, c ? *c : *sh, val, path));
+      continue;
+    }
+    if (!same_kind(*sh, val)) {
+      const char* want = sh->is_number() ? "a number" : sh->is_bool() ? "true or false" : "a string";
+      throw SettingsError(path + ": must be " + std::string(want));
+    }
+    check_leaf(path, val);
+    out.set(key, val);
+  }
+  return out;
+}
+
+}  // namespace
+
+json::Value defaults() {
+  // Sampling defaults are the model file's (spec 3.1): temperature 1.0,
+  // top-k 0 (off), top-p 1.0, min-p 0.0.
+  return obj({
+      {"sampler", obj({{"temperature", 1.0},
+                       {"top_k", 0},
+                       {"top_p", 1.0},
+                       {"min_p", 0.0},
+                       {"repeat_penalty", 1.0},
+                       {"presence_penalty", 0.0},
+                       {"frequency_penalty", 0.0},
+                       {"penalty_last_n", 64}})},
+      {"max_tokens", 8192},  // spec 7.6: 8K output reserve
+      {"context_mode", "64k"},
+      {"drafter", json::Value()},
+      {"reasoning_effort", obj({{"adhoc", "low"}, {"project", "medium"}})},  // spec 8.3
+      {"web_search", obj({{"api_key", ""}})},
+      {"telemetry", obj({{"tier_b_every", 16}, {"live_fps", 20}})},
+      {"vision", obj({{"max_image_tokens", 1024}})},
+  });
+}
+
+json::Value merge(const json::Value& current, const json::Value& patch) {
+  return merge_into(defaults(), current, patch, "");
+}
+
+json::Value public_view(const json::Value& full) {
+  json::Value out = full;
+  if (const json::Value* ws = full.find("web_search"); ws && ws->is_object()) {
+    json::Value w = json::Object{};
+    for (const auto& [k, v] : ws->as_object()) {
+      if (k == "api_key") w.set("api_key_set", v.is_string() && !v.as_string().empty());
+      else w.set(k, v);
+    }
+    out.set("web_search", w);
+  }
+  return out;
+}
+
+json::Value sampling(const json::Value& full, const json::Value* overrides) {
+  json::Value s = full.at("sampler");
+  if (overrides && !overrides->is_null()) {
+    if (!overrides->is_object()) throw SettingsError("sampling: must be an object");
+    json::Value rest = json::Object{};
+    json::Value seed;
+    for (const auto& [k, v] : overrides->as_object()) {
+      if (k == "seed") {
+        if (!v.is_int() || v.as_int() < 0) throw SettingsError("sampling.seed: must be a non-negative integer");
+        seed = v;
+      } else {
+        rest.set(k, v);
+      }
+    }
+    s = merge_into(defaults().at("sampler"), s, rest, "sampler");
+    if (!seed.is_null()) s.set("seed", seed);
+  }
+  return s;
+}
+
+}  // namespace settings
+
+void SettingsStore::load() {
+  db::PgConnection c(conninfo_);
+  const auto r = c.exec("SELECT key, value::text FROM settings ORDER BY key");
+  json::Value cur = settings::defaults();
+  for (int i = 0; i < r.rows(); ++i) {
+    const std::string key = r.at(i, 0);
+    try {
+      json::Value patch = json::Object{};
+      patch.set(key, json::parse(r.at(i, 1)));
+      cur = settings::merge(cur, patch);
+    } catch (const std::exception& e) {
+      log::warn("settings: ignoring stored {}: {}", key, e.what());
+    }
+  }
+  std::lock_guard lock(mu_);
+  current_ = cur;
+}
+
+json::Value SettingsStore::get() const {
+  std::lock_guard lock(mu_);
+  return current_;
+}
+
+json::Value SettingsStore::update(const json::Value& patch) {
+  std::lock_guard lock(mu_);
+  json::Value after = settings::merge(current_, patch);
+  {
+    db::PgConnection c(conninfo_);
+    c.exec("BEGIN");
+    try {
+      for (const auto& [key, val] : patch.as_object()) {
+        c.exec("INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) "
+               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+               {key, json::dump(after.at(key))});
+      }
+      c.exec("COMMIT");
+    } catch (...) {
+      try {
+        c.exec("ROLLBACK");
+      } catch (...) {
+      }
+      throw;
+    }
+    current_ = after;
+  }
+  return after;
+}
+
+}  // namespace doli::server

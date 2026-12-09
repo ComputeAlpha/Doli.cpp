@@ -13,7 +13,10 @@
 // 3 database unavailable or migration failure.
 
 #include <drogon/drogon.h>
+#include <sys/mman.h>
+#include <trantor/utils/ConcurrentTaskQueue.h>
 #include <trantor/utils/Logger.h>
+#include <unistd.h>
 
 #include <csignal>
 #include <cstdlib>
@@ -21,14 +24,23 @@
 #include <optional>
 #include <string>
 
+#include "api/chats.h"
 #include "api/health.h"
 #include "api/http.h"
+#include "api/runs.h"
+#include "api/system.h"
 #include "common/build_info.h"
 #include "config/config.h"
 #include "common/log.h"
 #include "db/migrate.h"
 #include "db/pg.h"
+#include "gen/queue.h"
+#include "gen/serving.h"
+#include "store/settings.h"
 #include "supervisor/supervisor.h"
+#include "telemetry/aggregator.h"
+#include "telemetry/devices.h"
+#include "telemetry/live.h"
 
 namespace {
 
@@ -146,16 +158,73 @@ int main(int argc, char** argv) {
   }
   if (args.migrate_only) return 0;
 
+  srv::SettingsStore settings(cfg.db_conninfo);
+  try {
+    settings.load();
+  } catch (const srv::db::PgError& e) {
+    log::error("db: settings: {}", e.what());
+    return 3;
+  }
+
+  // The LLM engine publishes its frames in a ring named after this server
+  // process, and starts in the configured context mode and telemetry rate.
+  const std::string ring = "doli-" + std::to_string(::getpid()) + "-llm";
+  srv::Supervisor supervisor(cfg.engines);
+  supervisor.get("llm")->set_args_provider([&settings, ring] {
+    const auto s = settings.get();
+    std::vector<std::string> args = {"--mode", s.at("context_mode").as_string(), "--tier-b",
+                                     std::to_string(s.at("telemetry").at("tier_b_every").as_int()), "--shm", ring};
+    if (s.at("drafter").is_bool()) args.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
+    ::shm_unlink(("/" + ring).c_str());
+    return args;
+  });
+
+  srv::DeviceMonitor devices;
+  if (!devices.available()) log::info("devices: {} (no GPU readings)", devices.error());
+  srv::LiveFeed live(
+      srv::LiveFeed::Source{
+          ring,
+          [&supervisor]() -> std::int64_t {
+            const auto st = supervisor.get("llm")->status();
+            return st.state == srv::EngineState::kReady ? st.pid : 0;
+          },
+          [&supervisor] {
+            doli::json::Value e = doli::json::Object{};
+            for (const char* role : {"llm", "aux"}) e.set(role, srv::to_string(supervisor.get(role)->status().state));
+            return e;
+          }},
+      &devices, static_cast<int>(settings.get().at("telemetry").at("live_fps").as_int()));
+  srv::Aggregator aggregator(cfg.db_conninfo);
+  srv::GenerationQueue queue;
+  srv::Serving serving;
+  serving.config = cfg;
+  serving.supervisor = &supervisor;
+  serving.settings = &settings;
+  serving.queue = &queue;
+  serving.aggregator = &aggregator;
+  trantor::ConcurrentTaskQueue blocking(4, "doli-blocking");
+
   srv::AppContext ctx;
   ctx.config = cfg;
-  srv::Supervisor supervisor(cfg.engines);
   ctx.supervisor = &supervisor;
   ctx.db = drogon::orm::DbClient::newPgClient(cfg.db_conninfo, static_cast<std::size_t>(cfg.db_connections));
+  ctx.serving = &serving;
+  ctx.settings = &settings;
+  ctx.live = &live;
+  ctx.devices = &devices;
+  ctx.blocking = &blocking;
 
   supervisor.start();
+  aggregator.start();
+  queue.start();
+  live.start();
 
   route_drogon_logs();
   srv::register_health_routes(ctx);
+  srv::register_chat_routes(ctx);
+  srv::register_system_routes(ctx);
+  srv::register_run_routes(ctx);
+  srv::start_sse_keepalive();
 
   auto& app = drogon::app();
   const auto quit = [] {
@@ -172,7 +241,13 @@ int main(int argc, char** argv) {
       .registerBeginningAdvice([&cfg] { log::info("http: listening on {}:{}", cfg.host, cfg.port); });
   app.run();
 
+  // Generation first (a running turn is cancelled and stored), then the
+  // readers, then the engines.
+  queue.stop();
+  live.stop();
+  aggregator.stop();
   supervisor.stop();
+  ::shm_unlink(("/" + ring).c_str());
   log::info("doli-server: stopped");
   return 0;
 }

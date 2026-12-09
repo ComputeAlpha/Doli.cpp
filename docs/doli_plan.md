@@ -210,7 +210,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Supervisor: start, health-check and restart `doli-engine` roles; systemd units for server and PostgreSQL.
 - IPC client implementing `docs/contracts/ipc.md`; contract tests against the real engine.
 
-**Status (2026-12-09):** done, awaiting your decisions. `doli-server` on `127.0.0.1:8420` with `/api/health`; all 11 tables of spec 7.7 from compiled-in, checksummed migrations (indexes wait for P2-d in M2.3); supervisor with restart policy on the contract's exit statuses; IPC client. 61 new tests (35 unit, 14 db, 6 cpu-model, 6 gpu), all pass, clean under ASan/UBSan. Through the server: LLM load 3.56 s, `kill -9` to ready 3.75 s (aux 0.50 s), cancel 6–13 ms. Report: `docs/reports/m2.0-server-skeleton.md`.
+**Status (2026-12-09):** done; decisions 1–6 accepted as recommended [decision 2026-12-09]. `doli-server` on `127.0.0.1:8420` with `/api/health`; all 11 tables of spec 7.7 from compiled-in, checksummed migrations (indexes wait for P2-d in M2.3); supervisor with restart policy on the contract's exit statuses; IPC client. 61 new tests (35 unit, 14 db, 6 cpu-model, 6 gpu), all pass, clean under ASan/UBSan. Through the server: LLM load 3.56 s, `kill -9` to ready 3.75 s (aux 0.50 s), cancel 6–13 ms. Report: `docs/reports/m2.0-server-skeleton.md`.
 
 ### M2.1 Serving core (spec phase 5)
 
@@ -222,6 +222,8 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Vision input on user messages, counted against the context budget.
 
 **Exit:** all non-RAG endpoints in 7.3 implemented and covered by integration tests; cancellation and restart tests pass with the real engine.
+
+**Status (2026-12-09):** in progress. Serving core, telemetry consumer and control jobs are done and tested (22 unit, 15 db, 4 gpu tests; clean under ASan/UBSan). With the real engine, a cancel closes in 33 ms with ≤ 2 tokens after it, `kill -9` mid-turn to the next answer takes 4.9 s, and replay is token-exact. The HTTP layer (`server/api/`) and `test_server_api` are written but not yet compiled: they wait for Drogon 1.9.14 (`deploy/build-drogon.sh`).
 
 ### M2.2 Agent loop and tools
 

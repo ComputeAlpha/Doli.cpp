@@ -14,7 +14,12 @@ add_custom_command(
   COMMENT "Embedding server migrations"
   VERBATIM)
 
-add_library(doli_server_core STATIC
+find_package(JPEG REQUIRED)
+find_package(PNG REQUIRED)
+
+# Everything that does not touch Drogon: engines, data, generation,
+# telemetry. Unit tests link this alone.
+add_library(doli_server_base STATIC
   config/config.cpp
   db/pg.cpp
   db/migrate.cpp
@@ -22,12 +27,41 @@ add_library(doli_server_core STATIC
   supervisor/engine_client.cpp
   supervisor/restart_policy.cpp
   supervisor/supervisor.cpp
+  chat/output_parser.cpp
+  chat/images.cpp
+  store/settings.cpp
+  gen/queue.cpp
+  gen/caches.cpp
+  gen/serving.cpp
+  gen/chat_turn.cpp
+  gen/control_jobs.cpp
+  telemetry/analytics.cpp
+  telemetry/aggregator.cpp
+  telemetry/devices.cpp
+  telemetry/live.cpp)
+add_library(doli::server_base ALIAS doli_server_base)
+target_include_directories(doli_server_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+target_link_libraries(doli_server_base
+  PUBLIC  doli::common doli::ipc doli::telemetry PostgreSQL::PostgreSQL
+  PRIVATE doli_options JPEG::JPEG PNG::PNG ${CMAKE_DL_LIBS})
+
+if(NOT DOLI_HAVE_DROGON)
+  if(DOLI_BUILD_TESTS)
+    add_subdirectory(tests)
+  endif()
+  return()
+endif()
+
+# The HTTP API (Drogon).
+add_library(doli_server_core STATIC
   api/http.cpp
-  api/health.cpp)
+  api/health.cpp
+  api/chats.cpp
+  api/system.cpp
+  api/runs.cpp)
 add_library(doli::server_core ALIAS doli_server_core)
-target_include_directories(doli_server_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(doli_server_core
-  PUBLIC  doli::common doli::ipc doli::drogon PostgreSQL::PostgreSQL
+  PUBLIC  doli::server_base doli::drogon
   PRIVATE doli_options)
 
 doli_add_tool(doli-server

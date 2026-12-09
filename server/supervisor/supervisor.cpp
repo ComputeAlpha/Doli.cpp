@@ -228,6 +228,11 @@ void EngineProcess::monitor() {
   set_state(EngineState::kStopped);
 }
 
+void EngineProcess::set_args_provider(std::function<std::vector<std::string>()> fn) {
+  std::lock_guard lock(mu_);
+  args_provider_ = std::move(fn);
+}
+
 pid_t EngineProcess::spawn() {
   std::vector<std::string> args = {engines_.binary.string(), "--role", role_.role, "--socket", socket_};
   if (role_.role == "llm" && !engines_.runs_dir.empty()) {
@@ -236,6 +241,15 @@ pid_t EngineProcess::spawn() {
     args.insert(args.end(), {"--runs", engines_.runs_dir.string()});
   }
   args.insert(args.end(), role_.args.begin(), role_.args.end());
+  std::function<std::vector<std::string>()> provider;
+  {
+    std::lock_guard lock(mu_);
+    provider = args_provider_;
+  }
+  if (provider) {
+    const auto extra = provider();
+    args.insert(args.end(), extra.begin(), extra.end());
+  }
 
   int log_fd = -1;
   if (!engines_.log_dir.empty()) {

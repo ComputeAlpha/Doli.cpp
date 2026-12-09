@@ -1,28 +1,33 @@
 # Drogon and libpq for doli-server (spec 7.1).
 #
-# Ubuntu 24.04's libdrogon-dev (1.8.7) ships a DrogonConfig.cmake that calls
-# exec_program (an error under CMake 3.28 policies) and insists on the MySQL
-# and Hiredis development headers, which Doli does not use. The library itself
-# is fine, so the target is defined here from what the package installs:
-# libdrogon.so plus the dependencies its public headers need (Trantor, jsoncpp).
-# Everything else libdrogon.so needs is resolved by the dynamic linker.
+# doli-server needs Drogon >= 1.9 for asynchronous stream responses (SSE);
+# Ubuntu 24.04 ships 1.8.7, whose only stream response blocks an IO thread
+# for the life of the stream. deploy/build-drogon.sh builds the pinned
+# version (static, PostgreSQL only) into a private prefix [decision
+# 2026-12-09]. Its own package config is used, from that prefix only, so the
+# apt trantor (1.5.12) cannot be picked up by mistake.
 
-find_package(Trantor CONFIG REQUIRED)
-find_package(jsoncpp CONFIG REQUIRED)
+set(DOLI_DROGON_ROOT "$ENV{HOME}/.local/opt/doli-deps" CACHE PATH
+    "Prefix of the Drogon build from deploy/build-drogon.sh")
+
 find_package(PostgreSQL REQUIRED)
 
-find_library(DOLI_DROGON_LIBRARY drogon)
-find_path(DOLI_DROGON_INCLUDE_DIR drogon/drogon.h)
-if(NOT DOLI_DROGON_LIBRARY OR NOT DOLI_DROGON_INCLUDE_DIR)
-  message(FATAL_ERROR "Drogon not found: sudo apt install libdrogon-dev "
-                      "(or configure with -DDOLI_BUILD_SERVER=OFF)")
+list(PREPEND CMAKE_PREFIX_PATH "${DOLI_DROGON_ROOT}")
+find_package(Trantor CONFIG PATHS "${DOLI_DROGON_ROOT}" NO_DEFAULT_PATH)
+find_package(Drogon 1.9 CONFIG PATHS "${DOLI_DROGON_ROOT}" NO_DEFAULT_PATH)
+if(NOT Drogon_FOUND OR NOT Trantor_FOUND)
+  # Without Drogon only the HTTP layer is skipped: engines, data,
+  # generation and telemetry (and their tests) still build.
+  message(WARNING
+    "Drogon >= 1.9 not found in ${DOLI_DROGON_ROOT}: doli-server and its HTTP tests are skipped.\n"
+    "Build it with deploy/build-drogon.sh, or point -DDOLI_DROGON_ROOT=... at your build.")
+  set(DOLI_HAVE_DROGON OFF)
+  return()
 endif()
+set(DOLI_HAVE_DROGON ON)
 
-add_library(doli_drogon UNKNOWN IMPORTED)
-set_target_properties(doli_drogon PROPERTIES
-  IMPORTED_LOCATION "${DOLI_DROGON_LIBRARY}"
-  INTERFACE_INCLUDE_DIRECTORIES "${DOLI_DROGON_INCLUDE_DIR}"
-  INTERFACE_LINK_LIBRARIES "Trantor::Trantor;JsonCpp::JsonCpp;Threads::Threads")
+add_library(doli_drogon INTERFACE)
+target_link_libraries(doli_drogon INTERFACE Drogon::Drogon)
 add_library(doli::drogon ALIAS doli_drogon)
 
-message(STATUS "Drogon: ${DOLI_DROGON_LIBRARY}")
+message(STATUS "Drogon: ${Drogon_VERSION} (${Drogon_DIR})")

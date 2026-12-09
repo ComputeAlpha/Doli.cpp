@@ -1,7 +1,7 @@
 // doli-engine: the engine process that doli-server supervises (spec 4).
 //
 //   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode 32k|64k|128k]
-//               [--drafter-on | --no-drafter] [--runs DIR] [--shm NAME]
+//               [--drafter-on | --no-drafter] [--runs DIR] [--shm NAME] [--tier-b N]
 //   doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE] [--threads N]
 //
 // Protocol: docs/contracts/ipc.md. One job runs at a time (generate,
@@ -81,13 +81,14 @@ struct Args {
   std::optional<bool> use_drafter;
   bool vision = true;
   int threads = 0;
+  int tier_b_every = 16;  // Tier B telemetry on every Nth token; 0: off
 };
 
 [[noreturn]] void usage(const std::string& why = {}) {
   if (!why.empty()) std::cerr << "doli-engine: " << why << "\n";
   std::cerr << "usage: doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE]\n"
                "                   [--mode 32k|64k|128k] [--drafter-on | --no-drafter]\n"
-               "                   [--runs DIR] [--shm NAME] [--mmproj FILE | --no-vision]\n"
+               "                   [--runs DIR] [--shm NAME] [--tier-b N] [--mmproj FILE | --no-vision]\n"
                "       doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE]\n"
                "                   [--threads N]\n";
   std::exit(kUsage);
@@ -115,6 +116,15 @@ Args parse(int argc, char** argv) {
     else if (s == "--embed") a.embed = next();
     else if (s == "--rerank") a.rerank = next();
     else if (s == "--threads") a.threads = std::stoi(next());
+    else if (s == "--tier-b") {
+      const std::string v = next();
+      try {
+        a.tier_b_every = std::stoi(v);
+      } catch (...) {
+        usage("--tier-b: not a number: " + v);
+      }
+      if (a.tier_b_every < 0) usage("--tier-b must be >= 0");
+    }
     else usage("unknown argument " + s);
   }
   if (a.role != "llm" && a.role != "aux") usage("--role must be llm or aux");
@@ -364,6 +374,7 @@ class LlmRole final : public Role {
     h.set("drafter", drafter_ != nullptr);
     h.set("eos", static_cast<std::int64_t>(tok_->eos()));
     h.set("vision", vision_ != nullptr);
+    h.set("tier_b_every", args_.tier_b_every);
     h.set("load_s", load_s_);
     json::Value st = h;
     st.set("global_kv", std::string(doli::kv::name(engine_->mode().global_kv)));
@@ -385,6 +396,7 @@ class LlmRole final : public Role {
     ink::Engine::Options eo;
     eo.mode = mode;
     eo.telemetry = recorder_ != nullptr;
+    eo.tier_b_every = args_.tier_b_every;
     mtp::CudaDrafter::Options dopt;
     dopt.max_ctx = ink::Engine::mode_spec(mode).max_ctx;
     const bool want = use_drafter.value_or(ink::Engine::mode_spec(mode).drafter_default);

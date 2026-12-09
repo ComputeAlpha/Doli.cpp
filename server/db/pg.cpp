@@ -79,4 +79,14 @@ std::string PgConnection::quote_ident(const std::string& name) {
   return out;
 }
 
+bool PgConnection::ok() const noexcept { return c_ && PQstatus(c_) == CONNECTION_OK; }
+
+PgConnection& Db::conn() {
+  if (!c_ || !c_->ok()) {
+    c_.reset();
+    c_ = std::make_unique<PgConnection>(conninfo_);
+  }
+  return *c_;
+}
+
 }  // namespace doli::server::db
