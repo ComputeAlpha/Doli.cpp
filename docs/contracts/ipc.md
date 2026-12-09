@@ -151,7 +151,7 @@ A tool call is written as:
 
 With the grammar on, the text after `<|content_invoke_tool_json|>` must stay a valid JSON prefix of `{"name":"<declared tool>","args":<object>}`, and only `<|end_message|>` may follow the closed object.
 
-The sampler sees the top 32 candidates of each position. If none of them is allowed, it picks among them unconstrained and counts a violation (`grammar_violations`). Argument schemas are not checked.
+The sampler sees the top 32 candidates of each position. If none of them is allowed, it picks among them unconstrained and counts a violation (`grammar_violations`). Argument schemas are not checked here; `doli-server` validates arguments against the declared schema **[decision 2026-12-08]**.
 
 ## Aux role
 
@@ -159,7 +159,7 @@ The sampler sees the top 32 candidates of each position. If none of them is allo
 
 | Job `type` | Fields | Reply (`result`) |
 |---|---|---|
-| `embed` | `texts`: array of strings | `embeddings` (one L2-normalised vector per text, JSON numbers), `tokens` (count per text), `ms` |
+| `embed` | `texts`: array of strings | `embeddings` (one L2-normalised vector per text, JSON numbers **[decision 2026-12-08]**; a base64 field may be added later), `tokens` (count per text), `ms` |
 | `rerank` | `query`, `documents`: array of strings | `scores` (p(yes) per document, 0–1), `tokens` (total), `ms` |
 
 Qwen3-Embedding appends its end token itself; callers send plain text.

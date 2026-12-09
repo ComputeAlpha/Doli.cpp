@@ -36,7 +36,7 @@ class CudaDrafter {
   int device() const noexcept;
 
   // Injects positions p0 .. p0+n-1 from device features [n][n_features][n_embd]
-  // (n <= ubatch). Enqueued on s.
+  // (any n: more than ubatch rows are injected in pieces). Enqueued on s.
   void inject(std::int64_t p0, std::int64_t n, const float* features, cudaStream_t s);
 
   // Drafts n_draft tokens after `anchor` at pos0 (positions < pos0 injected).

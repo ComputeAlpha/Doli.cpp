@@ -183,7 +183,7 @@ Carried from M1.2–M1.4; benchmarked before Phase 2 starts.
 - Fault behaviour: engine exits cleanly with a status the supervisor can act on; reload time measured.
 - Write and freeze `docs/contracts/ipc.md` and `docs/contracts/telemetry.md`.
 
-**Status (2026-12-08):** done; decisions open (vision placement, image-prompt tolerance, and M1.5's two). Vision encoder on the CPU, cosine ≥ 0.99987 per token against llama.cpp; a 640×488 photo encodes in 1.2 s. Aux: embedding cosine ≥ 0.9996 against llama.cpp, query embedding 20.7 ms, rerank of 30 candidates in 8.5 s (llama.cpp CPU: 23.2 s). IPC: cancel in 20 ms, chat turns reuse the held prefix, restart 3.6 s (LLM) / 0.31 s (aux). Contracts frozen. Report: `docs/reports/m1.6-vision-aux-ipc.md`.
+**Status (2026-12-08):** done. **[decision 2026-12-08]** Vision stays on the CPU for now; image prompts are held to the FP32 reference; argument schemas are checked in `doli-server`; embeddings stay JSON numbers; M1.5's plausible-band and slowdown suggestions adopted (spec 5.9, 11). Vision encoder on the CPU, cosine ≥ 0.99987 per token against llama.cpp; a 640×488 photo encodes in 1.2 s. Aux: embedding cosine ≥ 0.9996 against llama.cpp, query embedding 20.7 ms, rerank of 30 candidates in 8.5 s (llama.cpp CPU: 23.2 s). IPC: cancel in 20 ms, chat turns reuse the held prefix, restart 3.6 s (LLM) / 0.31 s (aux). Contracts frozen. Report: `docs/reports/m1.6-vision-aux-ipc.md`.
 
 ### Phase 1 gate (merge to `main`)
 
@@ -192,6 +192,8 @@ Carried from M1.2–M1.4; benchmarked before Phase 2 starts.
 3. Bench report: decode TPS at 0/8K/32K/64K, prefill rate, TTFT, aux embed/rerank latency, per-device time share, telemetry A/B, MTP speed-up, VRAM peaks per card.
 4. Contracts frozen.
 5. 1-hour engine soak over IPC with no leak (full 8-hour soak is in Phase 3).
+
+**Status (2026-12-09):** all five met; ready to merge on your review. 127 of 127 tests pass. Validation: `docs/reports/phase1-validation.md` (every configuration passes; 8-bit KV is judged against the CPU reference, as in M1.3). Bench: `docs/reports/phase1-bench.md` (60.1 tok/s at 65K, 1.95 ms empty-to-32K, telemetry +0.5%, soak clean). The bench found and fixed a drafter crash on prompts over 256 tokens (from M1.5).
 
 ---
 

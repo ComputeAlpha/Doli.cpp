@@ -223,6 +223,39 @@ TEST_F(Spec, GreedyLoopMatchesPlainDecoding) {
   EXPECT_GT(st.acceptance(), 0.3);
 }
 
+// A prefill chunk larger than the drafter's ubatch is injected in pieces
+// (the engine prefills 1024 rows per chunk; the drafter's default is 256).
+TEST_F(Spec, InjectionLargerThanDrafterUbatch) {
+  ink::Engine engine(*target_, engine_options());
+  auto& s = engine.session();
+  const auto greedy = [](const ink::CudaSession::TopK& t) { return t.ids[0]; };
+  const int n_gen = 32;
+  auto run = [&](int drafter_ubatch) {
+    mtp::CudaDrafter::Options dopt;
+    dopt.max_ctx = s.max_ctx();
+    dopt.ubatch = drafter_ubatch;
+    mtp::CudaDrafter d(*dm_, engine.head_model(), dopt);
+    s.reset();
+    mtp::SpecOptions so;
+    so.fixed = 7;
+    mtp::Speculator sp(s, &d, so);
+    sp.prefill(prompt_);
+    std::vector<std::int32_t> out{oracle_[0]};
+    while (static_cast<int>(out.size()) < n_gen) {
+      const auto o = sp.next(out.back(), greedy);
+      out.insert(out.end(), o.begin(), o.end());
+    }
+    out.resize(static_cast<std::size_t>(n_gen));
+    return std::pair{out, sp.stats().acceptance()};
+  };
+  ASSERT_GT(prompt_.size(), 8u);
+  const auto [whole, acc_whole] = run(256);
+  const auto [pieces, acc_pieces] = run(8);  // the prompt is injected in pieces of 8
+  std::cout << "acceptance whole " << acc_whole << ", in pieces " << acc_pieces << '\n';
+  EXPECT_EQ(pieces, whole);
+  EXPECT_NEAR(acc_pieces, acc_whole, 0.05);
+}
+
 // A sampled run with speculative rounds, replayed from its record without the
 // drafter, emits the same tokens (spec 5.9 deterministic mode, M1.4 exit).
 TEST_F(Spec, ReplayReproducesSampledRun) {

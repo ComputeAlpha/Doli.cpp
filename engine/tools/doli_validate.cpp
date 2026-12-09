@@ -9,7 +9,10 @@
 //   3. at each step checks that the arg-max agrees and compares the
 //      log-probabilities of the oracle's top-k tokens in three bands:
 //        likely   (oracle logprob >= -2): must agree within --tol (0.6 nats)
-//        plausible (>= -5):               must agree within --tol-plausible (0.8)
+//        plausible (>= -5):               mean over the steps within
+//                                         --tol-plausible-mean (0.3), and every
+//                                         step within --tol-plausible (1.2)
+//                                         [decision 2026-12-08, was max 0.8]
 //        tail     (>= -20):               reported only
 //      An arg-max that differs from the oracle's token fails the case only
 //      when the oracle preferred its token by at least --min-margin (1.0 nat);
@@ -76,11 +79,13 @@ struct Args {
   long max_prompt = 1024;
   int threads = 0;
   double tol = 0.6;            // likely band
-  double tol_plausible = 0.8;  // plausible band
+  double tol_plausible = 1.2;       // plausible band, per step
+  double tol_plausible_mean = 0.3;  // plausible band, mean over the case's steps
   double min_margin = 1.0;     // oracle top-1 lead that makes an arg-max flip a failure
   fs::path json_out;
   std::string dump_layers;  // raw text: print per-layer stats instead of validating
   std::string backend = "cpu";
+  std::string reference = "oracle";  // "cpu": judge against the CPU reference instead
   int device = 0;
   std::string kv = "f16";
   bool kv_set = false;  // dual backend: override the mode's KV precision
@@ -93,7 +98,8 @@ struct Args {
   std::cerr
       << "usage: doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]\n"
          "                     [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X]\n"
-         "                     [--min-margin X] [--json FILE]\n"
+         "                     [--tol-plausible-mean X] [--min-margin X] [--json FILE]\n"
+         "                     [--reference oracle|cpu]\n"
          "                     [--backend cpu|cuda|dual] [--device N] [--kv f16|q8_0] [--ubatch "
          "N]\n"
          "                     [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]\n"
@@ -126,6 +132,11 @@ Args parse_args(int argc, char** argv) {
       a.min_margin = std::stod(next());
     } else if (s == "--tol-plausible") {
       a.tol_plausible = std::stod(next());
+    } else if (s == "--tol-plausible-mean") {
+      a.tol_plausible_mean = std::stod(next());
+    } else if (s == "--reference") {
+      a.reference = next();
+      if (a.reference != "oracle" && a.reference != "cpu") usage();
     } else if (s == "--json") {
       a.json_out = next();
     } else if (s == "--mode") {
@@ -232,6 +243,7 @@ struct CaseResult {
   int near_tie_flips = 0;   // arg-max flips where the oracle's lead was < min_margin
   int decisive_flips = 0;   // arg-max flips where it was >= min_margin
   double worst_likely = 0, worst_plausible = 0, worst_tail = 0;
+  double mean_plausible = 0;
 };
 
 }  // namespace
@@ -410,13 +422,40 @@ int main(int argc, char** argv) {
       const auto t1 = std::chrono::steady_clock::now();
       r.prefill_s = std::chrono::duration<double>(t1 - t0).count();
 
+      // --reference cpu: the same teacher-forced steps on the CPU reference;
+      // its log-probs of the oracle's top-k ids replace the oracle's values.
+      std::unique_ptr<doli::inkling::CpuSession> ref_session;
+      std::vector<float> ref_logits;
+      if (args.reference == "cpu") {
+        doli::inkling::CpuSession::Options so;
+        so.max_ctx = r.n_prompt + n_steps + 1;
+        ref_session = std::make_unique<doli::inkling::CpuSession>(model, pool, so);
+        ref_logits = ref_session->decode(prompt);
+      }
+
       for (int s = 0; s < n_steps; ++s) {
         const auto& st = steps[static_cast<std::size_t>(s)];
         const LogProbs lp(std::move(logits));
         StepResult sr;
         sr.oracle_token = static_cast<int>(st.at("id").as_int());
         sr.our_argmax = lp.argmax;
-        const auto& top = st.at("top").as_array();
+        json::Value ref_top_v;
+        if (ref_session) {
+          const LogProbs rp(std::move(ref_logits));
+          std::vector<std::pair<int, double>> v;
+          for (const auto& e : st.at("top").as_array()) {
+            const int id = static_cast<int>(e.at(0).as_int());
+            v.emplace_back(id, rp.at(id));
+          }
+          if (std::none_of(v.begin(), v.end(), [&](const auto& e) { return e.first == rp.argmax; }))
+            v.emplace_back(rp.argmax, rp.at(rp.argmax));
+          std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+          json::Array arr;
+          for (const auto& [id, l] : v) arr.push_back(json::Array{json::Value(id), json::Value(l)});
+          ref_top_v = json::Value(std::move(arr));
+          sr.oracle_token = rp.argmax;  // judged against the reference's pick
+        }
+        const auto& top = ref_session ? ref_top_v.as_array() : st.at("top").as_array();
         for (std::size_t k = 0; k < top.size(); ++k) {
           const int id = static_cast<int>(top[k].at(0).as_int());
           const double d = lp.at(id) - top[k].at(1).as_double();
@@ -440,8 +479,9 @@ int main(int argc, char** argv) {
         r.worst_tail = std::max(r.worst_tail, sr.d_tail);
         r.steps.push_back(sr);
         if (s + 1 < n_steps) {
-          const std::int32_t next = sr.oracle_token;
+          const auto next = static_cast<std::int32_t>(st.at("id").as_int());  // teacher forcing
           logits = session.decode(std::span<const std::int32_t>(&next, 1));
+          if (ref_session) ref_logits = ref_session->decode(std::span<const std::int32_t>(&next, 1));
         }
       }
       const auto t2 = std::chrono::steady_clock::now();
@@ -449,9 +489,15 @@ int main(int argc, char** argv) {
         r.decode_s_per_token = std::chrono::duration<double>(t2 - t1).count() / (n_steps - 1);
     }
 
+    if (!r.steps.empty()) {
+      double sum = 0;
+      for (const auto& st : r.steps) sum += st.d_plausible;
+      r.mean_plausible = sum / static_cast<double>(r.steps.size());
+    }
     const bool ok = r.prompt_text_ok && r.prompt_tokens_ok &&
                     (!r.skipped.empty() || (r.decisive_flips == 0 && r.worst_likely <= args.tol &&
-                                            r.worst_plausible <= args.tol_plausible));
+                                            r.worst_plausible <= args.tol_plausible &&
+                                            r.mean_plausible <= args.tol_plausible_mean));
     all_ok &= ok;
     std::fprintf(stderr, "%-22s %s  prompt %5ld tok  text %s  tokens %s", r.id.c_str(),
                  ok ? "PASS" : "FAIL", r.n_prompt, r.prompt_text_ok ? "ok" : "DIFF",
@@ -460,7 +506,7 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "  (logits skipped: %s)\n", r.skipped.c_str());
     } else {
       std::fprintf(stderr,
-                   "  steps %zu  argmax %s  |dlogp| likely %.3f plausible %.3f tail %.3f  prefill "
+                   "  steps %zu  argmax %s  |dlogp| likely %.3f plausible %.3f (mean %.3f) tail %.3f  prefill "
                    "%.1fs  decode %.2fs/tok\n",
                    r.steps.size(),
                    r.first_mismatch < 0 ? "all match"
@@ -468,7 +514,7 @@ int main(int argc, char** argv) {
                                            " (" + std::to_string(r.near_tie_flips) + " near-tie, " +
                                            std::to_string(r.decisive_flips) + " decisive)")
                                               .c_str(),
-                   r.worst_likely, r.worst_plausible, r.worst_tail, r.prefill_s,
+                   r.worst_likely, r.worst_plausible, r.mean_plausible, r.worst_tail, r.prefill_s,
                    r.decode_s_per_token);
     }
     results.push_back(std::move(r));
@@ -480,6 +526,7 @@ int main(int argc, char** argv) {
     w.field("tool", "doli-validate");
     w.field("build", doli::build_info().git_revision);
     w.field("backend", args.backend);
+    w.field("reference", args.reference);
     if (args.backend == "dual") {
 #ifdef DOLI_WITH_CUDA
       w.field("mode", args.mode);
@@ -492,6 +539,7 @@ int main(int argc, char** argv) {
     }
     w.field("tol_likely", args.tol);
     w.field("tol_plausible", args.tol_plausible);
+    w.field("tol_plausible_mean", args.tol_plausible_mean);
     w.field("min_margin", args.min_margin);
     w.key("cases").begin_array();
     for (const auto& r : results) {
@@ -506,6 +554,7 @@ int main(int argc, char** argv) {
       w.field("decisive_flips", r.decisive_flips);
       w.field("max_delta_likely", r.worst_likely);
       w.field("max_delta_plausible", r.worst_plausible);
+      w.field("mean_delta_plausible", r.mean_plausible);
       w.field("max_delta_tail", r.worst_tail);
       w.field("prefill_s", r.prefill_s);
       w.field("decode_s_per_token", r.decode_s_per_token);

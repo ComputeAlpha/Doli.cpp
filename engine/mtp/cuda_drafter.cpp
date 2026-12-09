@@ -253,11 +253,18 @@ void CudaDrafter::inject(std::int64_t p0, std::int64_t n, const float* features,
   auto& I = *impl_;
   const auto& hp = I.dm.hp;
   if (n <= 0) return;
-  if (n > I.opt.ubatch) throw std::invalid_argument("inject: more rows than ubatch");
   if (p0 < 0 || p0 + n > I.opt.max_ctx) throw std::out_of_range("inject: position");
-  cuda::DeviceGuard guard(I.device);
   const i64 E = hp.n_embd, Hkv = hp.n_embd_kv();
   const int NF = hp.n_features();
+  // The target's prefill chunk can exceed the drafter's scratch (ubatch):
+  // inject in pieces, in order (features are [n][NF][E]).
+  if (n > I.opt.ubatch) {
+    for (i64 o = 0; o < n; o += I.opt.ubatch) {
+      inject(p0 + o, std::min<i64>(I.opt.ubatch, n - o), features + o * NF * E, st);
+    }
+    return;
+  }
+  cuda::DeviceGuard guard(I.device);
   for (std::size_t l = 0; l < I.w.layers.size(); ++l) {
     const auto& L = I.w.layers[l];
     cuda::feature_mix(features, n, NF, E, L.ctx_mix, L.ctx_norm, hp.rms_eps, I.s.c, st);

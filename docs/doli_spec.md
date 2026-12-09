@@ -176,9 +176,9 @@ doli-server            Drogon: API, queue, agent loop, RAG orchestration
 | `graph/qwen3` | Dense graph for embedding and reranker (aux role) |
 | `placement` | Device budgets, static plan, spill tiers |
 | `kv` | Per-evaluation caches, ring buffers for local layers, 8-bit storage |
-| `sampler` | Temperature, top-p, min-p, repetition controls, grammar/JSON constraint for tool calls |
+| `sampler` | Temperature, top-p, min-p, repetition controls, grammar/JSON constraint for tool calls. **[decision 2026-12-08]** The engine grammar checks JSON syntax and the declared tool name within the top-32 candidates; argument schemas are validated by `doli-server` (Phase 2) |
 | `mtp` | Drafter execution and verification for speculative decoding |
-| `vision` | ViT encoder and projector. M1.6: on the CPU (FP32, F16 weights), images as raw RGB over IPC; GPU placement is open (M1.6 report) |
+| `vision` | ViT encoder and projector. **[decision 2026-12-08]** Runs on the CPU (FP32, F16 weights) for now; a GPU port is deferred. Images arrive as raw RGB over IPC |
 | `telemetry` | GPU ring buffers, shared-memory export, replay capture |
 | `ipc` | Socket protocol, request lifecycle, cancellation. Contract: `docs/contracts/ipc.md` (frozen M1.6) |
 
@@ -252,7 +252,7 @@ Planned placement at 64K with 8-bit global KV. Weight and KV rows are from the G
 | Layer weights | 7,014 (layers 6–17) | 7,877 (layers 0–5, 18–23) |
 | LM head | — | 469 (not tied to the embedding table) |
 | Embedding table | — | host RAM |
-| Vision encoder (mmproj F16; on the CPU since M1.6, see 5.1) | 610 | — |
+| Vision encoder (mmproj F16; on the CPU for now, see 5.1; reserved for a later GPU port) | 610 | — |
 | Drafter (DSpark Q8_0, optional) | — | 481 |
 | Global KV, 64K (128K) | 816 (1,632) | 272 (544) |
 | Local KV + convolution state | 153 (30 local evaluations) | 51 (10) |
@@ -342,11 +342,11 @@ Measured in M1.4 (`docs/reports/m1.4-telemetry-mtp.md`):
 
 ### 5.9 Correctness harness
 
-- CPU reference backend must match llama.cpp logits on a fixed prompt set within a stated tolerance, with identical arg-max wherever llama.cpp prefers its token by at least 1 nat. Stated tolerance (M1.1): 0.6 nats on tokens with log-prob ≥ −2, 0.8 nats on tokens with log-prob ≥ −5, about twice llama.cpp's own CPU-vs-GPU spread. Near-tie flips are reported, not failed; llama.cpp's own backends disagree at such points.
+- CPU reference backend must match llama.cpp logits on a fixed prompt set within a stated tolerance, with identical arg-max wherever llama.cpp prefers its token by at least 1 nat. Stated tolerance (M1.1): 0.6 nats on tokens with log-prob ≥ −2, about twice llama.cpp's own CPU-vs-GPU spread. Tokens with log-prob ≥ −5: **[decision 2026-12-08]** mean over a case's steps ≤ 0.3 nats and every step ≤ 1.2 (was a 0.8 maximum, which sits at the noise floor of chunked prefill; M1.5 report). Near-tie flips are reported, not failed; llama.cpp's own backends disagree at such points.
 - Every CUDA kernel has a unit test against the CPU kernel.
 - End-to-end: dual-GPU output matches the CPU reference under the same criterion.
 - Deterministic mode: fixed seed, fixed kernel selection, used by replay (section 6).
-- Vision (M1.6): the encoder matches llama.cpp's CPU encoder to cosine ≥ 0.99987 per token (mean 0.999997) on the fixed image set (`eval/vision/images`). Image prompts against the llama.cpp oracle: no decisive flips, worst 0.70 nats in the likely band; the FP32 CPU reference shows the same deviation at the same step, and the CUDA engine matches that reference within 0.05 nats.
+- Vision (M1.6): the encoder matches llama.cpp's CPU encoder to cosine ≥ 0.99987 per token (mean 0.999997) on the fixed image set (`eval/vision/images`). Image prompts against the llama.cpp oracle: no decisive flips, worst 0.70 nats in the likely band; the FP32 CPU reference shows the same deviation at the same step, and the CUDA engine matches that reference within 0.05 nats. **[decision 2026-12-08]** Image prompts: the CUDA engine is held to the FP32 CPU reference (0.05 nats); against llama.cpp the bands are 0.8 (likely) / 1.0 (plausible), no decisive flips.
 
 ### 5.10 Findings from the llama.cpp two-card investigation
 
@@ -619,9 +619,9 @@ A minimal chat page is brought up at the end of Phase 5 so the system is usable 
 
 | Metric | Target |
 |---|---|
-| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this. Improved further by MTP (Phase 4). Phase 2 single-device timings (M1.2): <ul><li>Projected dual-GPU decode is 43 tok/s at 64K with the M1.2 kernels.</li><li>The weight-and-KV bandwidth bound is about 130 tok/s.</li><li>**Stretch target [decision 2026-12-02]: 60 tok/s at 64K.** M1.3 measured 50.2 tok/s.</li></ul> |
-| Decode slowdown with filled context | No worse than llama.cpp's best placement (about 12% from empty to 32K). **Open:** 13.6% in M1.4 (14.5% in M1.3); 2.1 ms, less than llama.cpp's 3.6 ms in absolute terms. Kept open for further attention work |
-| Telemetry overhead | ≤ 1% decode TPS with Tier A + B on. M1.4: +0.49% (empty context), +0.19% (65K) |
+| Decode TPS at 64K, Q4_K_M | Floor: 33.5 tokens/s, the best patched llama.cpp result with the core on the Titan V. The engine places the core on the 3080 Ti and is expected to exceed this. Improved further by MTP (Phase 4). Phase 2 single-device timings (M1.2): <ul><li>Projected dual-GPU decode is 43 tok/s at 64K with the M1.2 kernels.</li><li>The weight-and-KV bandwidth bound is about 130 tok/s.</li><li>**Stretch target [decision 2026-12-02]: 60 tok/s at 64K.** M1.3 measured 50.2 tok/s; Phase 1 gate: 60.1 tok/s at 65K.</li></ul> |
+| Decode slowdown with filled context | **[decision 2026-12-08]** ≤ 2.5 ms per token from empty to 32K (was ≤ ~12%, which penalises a faster empty step). M1.5: 1.89 ms (14.7%); Phase 1 gate: 1.95 ms; llama.cpp's best placement: 3.6 ms |
+| Telemetry overhead | ≤ 1% decode TPS with Tier A + B on. M1.4: +0.49% (empty context), +0.19% (65K); Phase 1 gate: +0.5% (65K) |
 | Time to first token, warm prefix | Dominated by new tokens only |
 | Rerank latency | Reported; candidate count tuned to keep retrieval under an agreed bound. M1.6 (CPU, 6 threads, 512-token chunks): query embedding 20.7 ms; 30 candidates in 8.46 s (2,095 tok/s; llama.cpp CPU 23.2 s) |
 | Engine recovery | Automatic restart and model reload after a fault. M1.6: start to first `pong` 3.6 s (LLM role, also after `kill -9`), 0.31 s (aux role); exit statuses in `docs/contracts/ipc.md` |
