@@ -1,8 +1,9 @@
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
 import { Shell } from "./components/Shell";
+import { ChatPage } from "./chat/ChatPage";
 import { DesignPage } from "./pages/DesignPage";
 import {
-  ChatPage, DashboardPage, LibraryPage, NotFoundPage, ProjectsPage, RunsPage, SettingsPage, SystemPage,
+  DashboardPage, LibraryPage, NotFoundPage, ProjectsPage, RunsPage, SettingsPage, SystemPage,
 } from "./pages/screens";
 
 export const routes = [

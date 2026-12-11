@@ -83,7 +83,7 @@ function check(method: string, p: string, status: number, body: unknown) {
 let server: Server;
 let base: string;
 beforeAll(async () => {
-  const h = createMockHandler({ fixturesDir: path.join(root, "fixtures"), speed: 0 });
+  const h = createMockHandler({ fixturesDir: path.join(root, "fixtures"), referenceDir: path.resolve(root, "../../eval/doli/reference"), speed: 0 });
   server = createServer((req, res) => void h(req, res, () => res.writeHead(404).end()));
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -119,6 +119,8 @@ describe("mock API matches openapi.yaml", () => {
     ["/api/projects/1", "/api/projects/{id}"],
     ["/api/projects/1/documents", "/api/projects/{id}/documents"],
     ["/api/documents/1", "/api/documents/{id}"],
+    ["/api/documents/5?content=true", "/api/documents/{id}"],
+    ["/api/documents/8?content=1", "/api/documents/{id}"],
     ["/api/projects/1/tables", "/api/projects/{id}/tables"],
     ["/api/analytics/experts", "/api/analytics/experts"],
     ["/api/analytics/coactivation", "/api/analytics/coactivation"],
@@ -165,6 +167,26 @@ describe("mock API matches openapi.yaml", () => {
     }
     expect(names.at(-1)).toBe("done");
     expect(names).toContain("token");
+  });
+
+  it("stores a sent turn so the history matches the stream", async () => {
+    const c = await call("POST", "/api/chats", { project_id: 1 });
+    const id = (c.body as { id: number }).id;
+    for (const question of ["first question", "second question"]) {
+      const r = await fetch(`${base}/api/chats/${id}/messages`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: question }) });
+      const header = Number(r.headers.get("x-user-message-id"));
+      let done: { user_message_id: number } | undefined;
+      for await (const e of readEvents(r.body!)) if (e.event === "done") done = e.data as { user_message_id: number };
+      expect(done?.user_message_id).toBe(header);
+      const m = await call("GET", `/api/chats/${id}/messages`);
+      check("get", "/api/chats/{id}/messages", 200, m.body);
+      const msgs = (m.body as { messages: { id: number; role: string; content: string; turn_of: number | null }[] }).messages;
+      const user = msgs.find((x) => x.id === header);
+      expect(user?.content).toBe(question);
+      expect(msgs.filter((x) => x.turn_of === header).length).toBeGreaterThan(2);
+    }
+    const chat = await call("GET", `/api/chats/${id}`);
+    expect((chat.body as { title: string }).title).toBe("first question");
   });
 
   it("frames come with their headers", async () => {

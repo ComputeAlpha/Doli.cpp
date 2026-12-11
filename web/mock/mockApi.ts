@@ -14,6 +14,8 @@ type Handler = (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, 
 
 export interface MockOptions {
   fixturesDir: string;
+  /** The documents the fixtures' project was built from (eval/doli/reference). */
+  referenceDir?: string;
   /** Multiplies every delay; 0 replays as fast as possible (tests). */
   speed?: number;
 }
@@ -71,6 +73,19 @@ export function createMockHandler(opts: MockOptions) {
   let nextChatId = Math.max(0, ...chats.map((c) => c.id as number)) + 1;
   let nextJobId = 1000;
   const turnsSent = new Map<number, number>();
+  // Stored messages per chat, seeded from the recorded ones and grown by each replayed turn.
+  const adhocMsgs = rest("messages-adhoc.json").messages as Json[];
+  const projectMsgs = rest("messages-project.json").messages as Json[];
+  const history = new Map<number, Json[]>();
+  for (const c of chats)
+    if ((c.message_count as number) > 0) history.set(c.id as number, structuredClone(c.project_id ? projectMsgs : adhocMsgs));
+  let nextMessageId = 1000;
+  /** The recorded messages of one turn: the user message and what its turn produced. */
+  const recordedTurn = (msgs: Json[], userIndex: number): Json[] => {
+    const users = msgs.filter((m) => m.role === "user");
+    const u = users[Math.min(userIndex, users.length - 1)]!;
+    return msgs.filter((m) => m === u || m.turn_of === u.id);
+  };
   const active = new Map<number, { jobId: number; cancel: () => void }>();
 
   const projects = (): Json[] => [
@@ -87,6 +102,36 @@ export function createMockHandler(opts: MockOptions) {
       table_count: ((rest("tables.json").tables as Json[] | undefined) ?? []).length,
     },
   ];
+
+  // Document detail: the recorded one for its id, else built from the reference corpus the
+  // project was recorded from (eval/doli/reference), so every citation opens its source.
+  const recordedDoc = rest("document.json");
+  const referenceDir = opts.referenceDir;
+  function documentDetail(id: number): Json | null {
+    if (id === recordedDoc.id) return structuredClone(recordedDoc);
+    const summary = (documents.documents as Json[]).find((d) => d.id === id);
+    if (!summary) return null;
+    let content = "";
+    try {
+      content = referenceDir ? readFileSync(path.join(referenceDir, summary.path as string), "utf8") : "";
+    } catch {
+      /* not available */
+    }
+    const lines = content.split("\n");
+    const outline: Json[] = [];
+    lines.forEach((l, i) => {
+      const h = /^(#{1,6})\s+(.*)$/.exec(l);
+      if (h) outline.push({ line: i + 1, level: h[1]!.length, title: h[2]!.trim(), section_end: lines.length });
+    });
+    return {
+      ...structuredClone(summary),
+      content,
+      front_matter: {},
+      outline,
+      index_params: recordedDoc.index_params ?? null,
+      chunks: [],
+    };
+  }
 
   const send = (res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}) => {
     if (body === undefined) {
@@ -134,7 +179,10 @@ export function createMockHandler(opts: MockOptions) {
   // --- Chat turn: replay a recorded stream ---
   const sendMessage: Handler = async (req, res, m) => {
     const chat = findChat(m[1]!);
-    await readBody(req);
+    const raw = await readBody(req);
+    let content = "";
+    if ((req.headers["content-type"] ?? "").includes("application/json")) content = String((JSON.parse(raw || "{}") as Json).content ?? "");
+    else content = /name="content"\r\n\r\n([\s\S]*?)\r\n--/.exec(raw)?.[1] ?? "";
     if (!chat) return error(res, 404, "not_found", "chat not found");
     if (active.has(chat.id as number)) return error(res, 409, "chat_busy", "a turn is already running in this chat");
 
@@ -142,13 +190,17 @@ export function createMockHandler(opts: MockOptions) {
     turnsSent.set(chat.id as number, n + 1);
     const file = chat.project_id ? (n === 0 ? "chat-project.sse" : "chat-project-followup.sse") : "chat-adhoc.sse";
     const blocks = sse(file);
+    // As the server does (server/api/chats.cpp): an untitled chat is named after its first message.
+    if (!(chat.title as string) && content) chat.title = content.slice(0, 80);
     const jobId = nextJobId++;
+    const userId = nextMessageId++;
+    let streamed = "";
     let cancelled = false;
     let closed = false;
     active.set(chat.id as number, { jobId, cancel: () => (cancelled = true) });
     res.on("close", () => (closed = true));
 
-    openSse(res, { "X-Job-Id": String(jobId), "X-User-Message-Id": String(9000 + jobId) });
+    openSse(res, { "X-Job-Id": String(jobId), "X-User-Message-Id": String(userId) });
     const write = (b: SseBlock, patch?: Json) => {
       if (closed) return;
       if (!patch) return void res.write(b.raw);
@@ -159,15 +211,32 @@ export function createMockHandler(opts: MockOptions) {
         if (closed) return;
         if (cancelled) {
           const done = sse("chat-cancelled.sse").find((x) => x.event === "done")!;
-          write(done, { job_id: jobId });
+          write(done, { job_id: jobId, user_message_id: userId, message_id: nextMessageId, run_id: null, run_ids: [] });
           break;
         }
         await sleep(delayFor(b));
-        if (b.event === "queue" || b.event === "done" || b.event === "error") write(b, { job_id: jobId });
+        if (b.event === "token") streamed += String(b.data.text);
+        if (b.event === "queue") write(b, { job_id: jobId });
+        else if (b.event === "done" || b.event === "error") write(b, { job_id: jobId, user_message_id: userId });
         else write(b);
       }
+      // Store the turn as the server would: the user message, then the recorded turn's messages.
+      const now = new Date().toISOString();
+      const stored: Json[] = history.get(chat.id as number) ?? [];
+      stored.push({ ...structuredClone(recordedTurn(adhocMsgs, 0)[0]!), id: userId, content, images: [], created_at: now });
+      if (cancelled || closed) {
+        stored.push({
+          ...structuredClone(adhocMsgs.find((x) => x.role === "assistant")!),
+          id: nextMessageId++, turn_of: userId, content: streamed, reasoning: null, status: "cancelled", citations: null, run_id: null, created_at: now,
+        });
+      } else {
+        const turn = recordedTurn(chat.project_id ? projectMsgs : adhocMsgs, chat.project_id ? n : 0).slice(1);
+        for (const x of turn) stored.push({ ...structuredClone(x), id: nextMessageId++, turn_of: userId, created_at: now });
+      }
+      history.set(chat.id as number, stored);
       chat.updated_at = new Date().toISOString();
-      chat.message_count = (chat.message_count as number) + 2;
+      chat.message_count = (history.get(chat.id as number) ?? []).length;
+
     } finally {
       active.delete(chat.id as number);
       if (!closed) res.end();
@@ -276,8 +345,7 @@ export function createMockHandler(opts: MockOptions) {
     ["GET", /^\/api\/chats\/(\d+)\/messages$/, (_q, res, m) => {
       const c = findChat(m[1]!);
       if (!c) return error(res, 404, "not_found", "chat not found");
-      if ((c.message_count as number) === 0) return send(res, 200, { messages: [] });
-      send(res, 200, rest(c.project_id ? "messages-project.json" : "messages-adhoc.json"));
+      send(res, 200, { messages: history.get(c.id as number) ?? [] });
     }],
     ["POST", /^\/api\/chats\/(\d+)\/messages$/, sendMessage],
     ["POST", /^\/api\/generation\/cancel$/, async (req, res) => {
@@ -297,7 +365,13 @@ export function createMockHandler(opts: MockOptions) {
       p ? send(res, 200, p) : error(res, 404, "not_found", "project not found");
     }],
     ["GET", /^\/api\/projects\/(\d+)\/documents$/, fixture("documents.json")],
-    ["GET", /^\/api\/documents\/(\d+)$/, fixture("document.json")],
+    ["GET", /^\/api\/documents\/(\d+)$/, (_q, res, m, url) => {
+      const d = documentDetail(Number(m[1]));
+      if (!d) return error(res, 404, "not_found", "document not found");
+      const withContent = ["true", "1"].includes(url.searchParams.get("content") ?? "");
+      if (!withContent) delete d.content;
+      send(res, 200, d);
+    }],
     ["GET", /^\/api\/projects\/(\d+)\/tables$/, fixture("tables.json")],
     ["GET", /^\/api\/projects\/(\d+)\/tables\/([^/]+)$/, fixture("table.json")],
     ["POST", /^\/api\/projects\/(\d+)\/search$/, async (req, res) => {

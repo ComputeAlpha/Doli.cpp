@@ -2,6 +2,7 @@ import { NavLink, Outlet } from "react-router-dom";
 import { IS_MOCK, PRODUCT_NAME } from "../brand";
 import { Banner } from "./Banner";
 import { StatusDock } from "./StatusDock";
+import { Toasts } from "./toasts";
 
 export const NAV = [
   { to: "/chat", label: "Chat", milestone: "M3.1" },
@@ -39,6 +40,7 @@ export function Shell() {
         <Banner />
         <Outlet />
       </main>
+      <Toasts />
     </div>
   );
 }

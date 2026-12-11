@@ -141,7 +141,8 @@ The fixtures pass the contract checks, and `web/mock/mockApi.test.ts` checks eve
 ## 8. Not in the contract (the app handles these itself)
 
 - **Ingest progress, eval progress and queue changes are not pushed.** The app polls them (section 4).
-- **There is no search over chats or messages.** The chat list is filtered in the app.
+- **There is no search over chats or messages, and no ad hoc filter.** `GET /api/chats` filters only by `project_id`, so the app filters by title, and to ad hoc chats, within the pages it has loaded.
+- **Stored messages carry no turn statistics** (TTFT, tok/s). The app shows them for turns that ended in the current session, and links every turn to its runs (`Message.run_id`) for the figures.
 - **Prompt diff, chat titles from the first message, and grouping chats by date** are all done in the app.
 - **Product name on the interface:** open item P3-b, to be decided in M3.0.
 - **WebGL library:** open item P3-a, to be decided by the M3.4 spike.

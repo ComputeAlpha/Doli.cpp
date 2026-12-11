@@ -13,7 +13,10 @@ export default defineConfig(({ mode }) => {
     plugins: [
       react(),
       ...(mock
-        ? [mockApi({ fixturesDir: path.resolve(import.meta.dirname, "../docs/contracts/fixtures"), speed: Number(process.env.DOLI_MOCK_SPEED ?? 1) })]
+        ? [mockApi({
+            fixturesDir: path.resolve(import.meta.dirname, "../docs/contracts/fixtures"),
+            referenceDir: path.resolve(import.meta.dirname, "../eval/doli/reference"),
+            speed: Number(process.env.DOLI_MOCK_SPEED ?? 1) })]
         : []),
     ],
     server: {

@@ -294,6 +294,8 @@ Goal: the React/TypeScript interface in spec section 9, served by `doli-server`,
 
 Chat list (ad hoc and project), streamed messages, collapsible reasoning, tool-call cards, citation chips → source chunk, image attach, context-mode / effort / web-search controls, live TPS and context meter, queue state, cancel.
 
+**Status (2026-12-11):** done, in mock mode; still to be checked against the real server (`npm run e2e:server`). A single turn model (`web/src/chat/turn.ts`) is built the same way from stored messages and from stream events, and a test proves the two agree on the recorded fixtures. Streams live in a store that outlives navigation. Cancel goes through `POST /api/generation/cancel` and falls back to aborting the connection. The citation panel shows the passage's lines in their document. Vitest: 51 tests. Playwright: 8 flows, stable over 3 runs. Report: `docs/reports/m3.1-chat.md`.
+
 ### M3.2 Projects and Library
 
 Project CRUD, drag-and-drop folder upload, ingest progress and status, re-index, chunk browser; document viewer with rendered Markdown, outline, chunk-boundary overlay, retrieval debugger (dense/sparse/fused/reranked side by side).

@@ -29,12 +29,22 @@ function renderAt(url: string) {
   );
 }
 
+/** Answers /api/health with `h`, and the chat screen's lists with empty ones. */
+function serve(h: unknown) {
+  return vi.fn(async (url: string) => {
+    if (url.startsWith("/api/health")) return Response.json(h);
+    if (url.startsWith("/api/projects")) return Response.json({ projects: [] });
+    if (url.startsWith("/api/chats")) return Response.json({ chats: [], total: 0 });
+    return Response.json({ error: { code: "not_found", message: url } }, { status: 404 });
+  });
+}
+
 beforeEach(() => vi.stubGlobal("EventSource", FakeEventSource));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("Shell", () => {
   it("shows engine and database state from /api/health", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json(health)));
+    vi.stubGlobal("fetch", serve(health));
     renderAt("/chat");
     const dock = screen.getByLabelText("System status");
     expect(await within(dock).findAllByText("ready")).toHaveLength(2);
@@ -45,7 +55,7 @@ describe("Shell", () => {
 
   it("shows a degraded banner when the database is down", async () => {
     const degraded = { ...health, status: "degraded", database: { ok: false, latency_ms: null, schema_version: null, error: "down" } };
-    vi.stubGlobal("fetch", vi.fn(async () => Response.json(degraded)));
+    vi.stubGlobal("fetch", serve(degraded));
     renderAt("/system");
     expect(await screen.findByText(/Degraded: database unavailable/)).toBeInTheDocument();
   });

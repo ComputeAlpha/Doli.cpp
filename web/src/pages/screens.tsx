@@ -1,10 +1,5 @@
 import { Placeholder } from "./Placeholder";
 
-export const ChatPage = () => (
-  <Placeholder title="Chat" milestone="M3.1"
-    items={["Chat list (ad hoc and per project)", "Streamed messages with collapsible reasoning", "Tool-call cards", "Citation chips → source chunk", "Image attach", "Context mode, effort and web-search controls", "Live TPS, context meter and queue state", "Cancel"]}
-    endpoints={["GET/POST /api/chats", "PATCH/DELETE /api/chats/{id}", "GET /api/chats/{id}/messages", "POST /api/chats/{id}/messages → SSE", "POST /api/generation/cancel", "GET /api/queue", "GET /api/live → SSE"]} />
-);
 export const ProjectsPage = () => (
   <Placeholder title="Projects" milestone="M3.2"
     items={["Project list and CRUD", "Drag-and-drop folder upload (.md/.mdx)", "Ingest status and progress", "Re-index", "CSV tables", "Chunk browser"]}
