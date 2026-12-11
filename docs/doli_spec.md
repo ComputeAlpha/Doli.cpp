@@ -661,7 +661,7 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 2. KV snapshot to disk for instant chat switching: after Phase 6 or never.
 3. WebGL library: regl or three.js.
 4. Whether the embedding table lives in host RAM by default.
-5. Product name on the interface: "Doli" for both the suite and the assistant, or a separate suite name.
+5. ~~Product name on the interface: "Doli" for both the suite and the assistant, or a separate suite name.~~ **[decision 2026-12-11]** "Doli.cpp" on the interface.
 
 ---
 
