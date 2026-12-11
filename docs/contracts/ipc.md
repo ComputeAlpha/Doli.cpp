@@ -71,7 +71,7 @@ Replies to requests are `result` (or `hello` / `pong`) or `error`:
 
 ## LLM role
 
-`hello` adds `mode`, `max_ctx`, `drafter` (bool), `eos` (token id) and `vision` (bool). `status` also adds `global_kv`, `ubatch`, `resident_tokens` (tokens the session holds for prefix reuse), `plan` (the placement plan JSON, see `telemetry.md`) and `last_load_s`.
+`hello` adds `mode`, `max_ctx`, `drafter` (bool), `eos` (token id), `vision` (bool) and `tier_b_every` (the `--tier-b` rate, added 2026-12-09). `status` also adds `global_kv`, `ubatch`, `resident_tokens` (tokens the session holds for prefix reuse), `plan` (the placement plan JSON, see `telemetry.md`) and `last_load_s`.
 
 ### `render`
 

@@ -1,0 +1,850 @@
+: doli
+
+event: status
+data: {"state":"retrieving"}
+
+event: tool_call
+data: {"id":"call_0_1","name":"rag_search","arguments":{"query":"With the labour price rise the board approved, what will a full service cost from January 2027?\nAnd what would a volunteer pay for an 11-speed chain?","k":8},"valid":true,"round":0,"message_id":13}
+
+event: tool_result
+data: {"id":"call_0_1","name":"rag_search","round":0,"ok":true,"content":"Passages from the project's documents for \"With the labour price rise the board approved, what will a full service cost from January 2027?\nAnd what would a volunteer pay for an 11-speed chain?\", most relevant first. Cite a passage you use by its id in square brackets, e.g. [5:2].\n\n[5:2] meetings/2026-10-board-minutes.md — Board meeting minutes, 8 October 2026 > Decisions (lines 9-16; relevance 1.00)\n## Decisions\n\n1. **Labour prices** rise by 8% from 1 January 2027. Vote: 6 for, 0 against,\n   1 abstention.\n2. **Truing stand:** the board approved buying a professional truing stand for €640.\n   Vote: unanimous.\n3. **Second open-workshop evening:** from November, a trial open evening on Tuesdays,\n   18:30–21:00, for three months. Vote: 5 for, 2 against.\n\n[2:1] inventory/parts-2026-q3.md — Parts inventory, end of Q3 2026 > Stock (lines 6-25; relevance 0.93)\n## Stock\n\n| Part | Category | In stock | Unit cost (EUR) | Supplier |\n|---|---|---|---|---|\n| 700x28c tyre | Tyres | 24 | 18.50 | Velo Nord |\n| 700x32c tyre | Tyres | 16 | 21.00 | Velo Nord |\n| 26x2.1 MTB tyre | Tyres | 9 | 24.00 | Ridgeline |\n| 700c inner tube | Tubes | 60 | 4.20 | Velo Nord |\n| 26in inner tube | Tubes | 35 | 3.90 | Velo Nord |\n| Brake pads, rim | Brakes | 40 | 3.10 | Halvorsen Parts |\n| Brake pads, disc resin | Brakes | 28 | 7.40 | Halvorsen Parts |\n| Brake cable | Cables | 80 | 1.60 | Halvorsen Parts |\n| Gear cable | Cables | 75 | 1.40 | Halvorsen Parts |\n| 9-speed chain | Drivetrain | 12 | 14.90 | Ridgeline |\n| 11-speed chain | Drivetrain | 7 | 27.50 | Ridgeline |\n| 8-speed cassette 11-32 | Drivetrain | 5 | 19.80 | Ridgeline |\n| Bottom bracket BSA 68 mm | Drivetrain | 6 | 22.00 | Ridgeline |\n| Mineral oil 100 ml | Fluids | 10 | 9.50 | Halvorsen Parts |\n| Chain lube 100 ml | Fluids | 30 | 5.20 | Velo Nord |\n| Handlebar tape | Cockpit | 14 | 8.80 | Velo Nord |\n\n[8:1] handbook/service-menu.md — Service menu > Services (lines 11-26; relevance 0.90)\n## Services\n\n| Service | Price (EUR) | Time (min) | Notes |\n|---|---|---|---|\n| Puncture repair | 12 | 20 | Inner tube extra if needed |\n| Tube replacement | 15 | 20 | Standard tube included |\n| Brake adjustment (pair) | 18 | 30 | |\n| Brake pad replacement (pair) | 22 | 35 | Pads extra |\n| Gear indexing | 20 | 30 | |\n| Chain replacement | 16 | 25 | Chain extra |\n| Wheel truing | 25 | 45 | Per wheel |\n| Bottom bracket service | 38 | 60 | |\n| Hub service | 30 | 50 | Per wheel |\n| Full service | 89 | 150 | Includes a safety check |\n| Safety check | 10 | 15 | Free with any other service |\n| E-bike diagnostic | 35 | 40 | Bosch and Shimano Steps systems only |\n\n[8:2] handbook/service-menu.md — Service menu > Discounts and surcharges (lines 28-32; relevance 0.21)\n## Discounts and surcharges\n\n- Members get 15% off labour. The discount does not apply to parts.\n- Parts are sold at cost plus 10%.\n- Same-day (rush) service costs an extra €10 per bike, if the workshop has capacity.\n\n[8:0] handbook/service-menu.md — Service menu (lines 6-9; relevance 0.10)\n# Service menu\n\nPrices are for labour only, in euros, unless the notes say otherwise. Times are the\nworkshop's planning estimate per job.","data":{"query":"With the labour price rise the board approved, what will a full service cost from January 2027?\nAnd what would a volunteer pay for an 11-speed chain?","passages":[{"id":"5:2","chunk_id":20,"document_id":5,"ordinal":2,"path":"meetings/2026-10-board-minutes.md","title":"Board meeting minutes, 8 October 2026","heading_path":["Board meeting minutes, 8 October 2026","Decisions"],"line_start":9,"line_end":16,"tokens":115,"dense_rank":1,"sparse_rank":5,"distance":0.41511285305023193,"text_rank":1.7,"rrf":0.03177805800756621,"score":0.9989717602729797},{"id":"2:1","chunk_id":7,"document_id":2,"ordinal":1,"path":"inventory/parts-2026-q3.md","title":"Parts inventory, end of Q3 2026","heading_path":["Parts inventory, end of Q3 2026","Stock"],"line_start":6,"line_end":25,"tokens":447,"dense_rank":5,"sparse_rank":14,"distance":0.4828755855560303,"text_rank":0.90000004,"rrf":0.0288981288981289,"score":0.9336382150650024},{"id":"8:1","chunk_id":34,"document_id":8,"ordinal":1,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu","Services"],"line_start":11,"line_end":26,"tokens":228,"dense_rank":2,"sparse_rank":1,"distance":0.44178032875061035,"text_rank":5.0,"rrf":0.03252247488101534,"score":0.9026094079017639},{"id":"8:2","chunk_id":35,"document_id":8,"ordinal":2,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu","Discounts and surcharges"],"line_start":28,"line_end":32,"tokens":57,"dense_rank":4,"sparse_rank":2,"distance":0.47746065393324677,"text_rank":3.4,"rrf":0.031754032258064516,"score":0.20913870632648468},{"id":"8:0","chunk_id":33,"document_id":8,"ordinal":0,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu"],"line_start":6,"line_end":9,"tokens":30,"dense_rank":3,"sparse_rank":3,"distance":0.45694589614868164,"text_rank":3.3,"rrf":0.031746031746031744,"score":0.10389254987239838}],"dense_hits":35,"sparse_hits":19,"candidates_count":30,"reranked":true,"degraded":null,"best_score":0.9989717602729797,"timings":{"embed_ms":30.902431,"dense_ms":0.646756,"sparse_ms":0.656536,"fetch_ms":0.252062,"rerank_ms":2332.048133,"total_ms":2364.542769}},"error":null,"ms":2364.572399,"tokens":997,"message_id":14}
+
+event: citation
+data: {"id":"5:2","chunk_id":20,"document_id":5,"ordinal":2,"path":"meetings/2026-10-board-minutes.md","title":"Board meeting minutes, 8 October 2026","heading_path":["Board meeting minutes, 8 October 2026","Decisions"],"line_start":9,"line_end":16,"tokens":115,"dense_rank":1,"sparse_rank":5,"distance":0.41511285305023193,"text_rank":1.7,"rrf":0.03177805800756621,"score":0.9989717602729797}
+
+event: citation
+data: {"id":"2:1","chunk_id":7,"document_id":2,"ordinal":1,"path":"inventory/parts-2026-q3.md","title":"Parts inventory, end of Q3 2026","heading_path":["Parts inventory, end of Q3 2026","Stock"],"line_start":6,"line_end":25,"tokens":447,"dense_rank":5,"sparse_rank":14,"distance":0.4828755855560303,"text_rank":0.90000004,"rrf":0.0288981288981289,"score":0.9336382150650024}
+
+event: citation
+data: {"id":"8:1","chunk_id":34,"document_id":8,"ordinal":1,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu","Services"],"line_start":11,"line_end":26,"tokens":228,"dense_rank":2,"sparse_rank":1,"distance":0.44178032875061035,"text_rank":5.0,"rrf":0.03252247488101534,"score":0.9026094079017639}
+
+event: citation
+data: {"id":"8:2","chunk_id":35,"document_id":8,"ordinal":2,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu","Discounts and surcharges"],"line_start":28,"line_end":32,"tokens":57,"dense_rank":4,"sparse_rank":2,"distance":0.47746065393324677,"text_rank":3.4,"rrf":0.031754032258064516,"score":0.20913870632648468}
+
+event: citation
+data: {"id":"8:0","chunk_id":33,"document_id":8,"ordinal":0,"path":"handbook/service-menu.md","title":"Service menu and prices","heading_path":["Service menu"],"line_start":6,"line_end":9,"tokens":30,"dense_rank":3,"sparse_rank":3,"distance":0.45694589614868164,"text_rank":3.3,"rrf":0.031746031746031744,"score":0.10389254987239838}
+
+event: status
+data: {"ms":2364.572399,"passages":5,"candidates":30,"best_score":0.9989717602729797,"degraded":null,"timings":{"embed_ms":30.902431,"dense_ms":0.646756,"sparse_ms":0.656536,"fetch_ms":0.252062,"rerank_ms":2332.048133,"total_ms":2364.542769},"state":"retrieved"}
+
+event: queue
+data: {"job_id":3,"position":1,"waiting":1}
+
+event: status
+data: {"state":"prompt"}
+
+event: status
+data: {"state":"prefill","prompt_tokens":5218}
+
+: keep-alive
+
+event: status
+data: {"state":"generating","ttft_ms":762.230502}
+
+event: reasoning
+data: {"text":"Question"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"what"}
+
+event: reasoning
+data: {"text":" would"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" volunteer"}
+
+event: reasoning
+data: {"text":" pay"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" an"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"11"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"speed"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" volunteer"}
+
+event: reasoning
+data: {"text":" price"}
+
+event: reasoning
+data: {"text":" —"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" there"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" volunteer"}
+
+event: reasoning
+data: {"text":" discount"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" Search"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"volunteer"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":"."}
+
+event: tool_call
+data: {"id":"call_1_1","name":"rag_search","arguments":{"k":8,"query":"volunteer discount price"},"valid":true,"round":1}
+
+event: status
+data: {"state":"saving"}
+
+event: status
+data: {"state":"tool","round":1,"id":"call_1_1","name":"rag_search"}
+
+event: tool_result
+data: {"id":"call_1_1","name":"rag_search","round":1,"ok":true,"content":"Passages from the project's documents for \"volunteer discount price\", most relevant first. Cite a passage you use by its id in square brackets, e.g. [1:4].\n\n[1:4] volunteers/onboarding.md — Volunteer onboarding > Volunteer perks (lines 26-30; relevance 0.99)\n## Volunteer perks\n\n- Free bench time on open-workshop evenings.\n- Parts at cost, without the 10% markup.\n- 25% off refurbished bikes.","data":{"query":"volunteer discount price","passages":[{"id":"1:4","chunk_id":5,"document_id":1,"ordinal":4,"path":"volunteers/onboarding.md","title":"Volunteer onboarding","heading_path":["Volunteer onboarding","Volunteer perks"],"line_start":26,"line_end":30,"tokens":35,"dense_rank":1,"sparse_rank":2,"distance":0.33350829282353445,"text_rank":2.1,"rrf":0.03252247488101534,"score":0.9898881912231445}],"dense_hits":35,"sparse_hits":11,"candidates_count":30,"reranked":true,"degraded":null,"best_score":0.9898881912231445,"timings":{"embed_ms":18.750217,"dense_ms":0.603835,"sparse_ms":0.196012,"fetch_ms":0.214382,"rerank_ms":1991.717572,"total_ms":2011.519078}},"error":null,"ms":2011.763861,"tokens":122,"message_id":16}
+
+event: citation
+data: {"id":"1:4","chunk_id":5,"document_id":1,"ordinal":4,"path":"volunteers/onboarding.md","title":"Volunteer onboarding","heading_path":["Volunteer onboarding","Volunteer perks"],"line_start":26,"line_end":30,"tokens":35,"dense_rank":1,"sparse_rank":2,"distance":0.33350829282353445,"text_rank":2.1,"rrf":0.03252247488101534,"score":0.9898881912231445}
+
+event: status
+data: {"state":"round","round":2}
+
+event: status
+data: {"state":"prefill","prompt_tokens":5422,"round":2}
+
+event: status
+data: {"state":"generating","ttft_ms":243.415427,"round":2}
+
+event: reasoning
+data: {"text":"Vol"}
+
+event: reasoning
+data: {"text":"unteer"}
+
+event: reasoning
+data: {"text":" perk"}
+
+event: reasoning
+data: {"text":"s"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" parts"}
+
+event: reasoning
+data: {"text":" at"}
+
+event: reasoning
+data: {"text":" cost"}
+
+event: reasoning
+data: {"text":" without"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"10"}
+
+event: reasoning
+data: {"text":"%"}
+
+event: reasoning
+data: {"text":" mark"}
+
+event: reasoning
+data: {"text":"up"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" So"}
+
+event: reasoning
+data: {"text":" an"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"11"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"speed"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":" at"}
+
+event: reasoning
+data: {"text":" cost"}
+
+event: reasoning
+data: {"text":" €"}
+
+event: reasoning
+data: {"text":"27"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"50"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Does"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"volunteer"}
+
+event: reasoning
+data: {"text":" pay"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":" mean"}
+
+event: reasoning
+data: {"text":" just"}
+
+event: reasoning
+data: {"text":" the"}
+
+event: reasoning
+data: {"text":" part"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" or"}
+
+event: reasoning
+data: {"text":" also"}
+
+event: reasoning
+data: {"text":" labour"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"what"}
+
+event: reasoning
+data: {"text":" would"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" volunteer"}
+
+event: reasoning
+data: {"text":" pay"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" an"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"11"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"speed"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"Ambigu"}
+
+event: reasoning
+data: {"text":"ous"}
+
+event: reasoning
+data: {"text":"—"}
+
+event: reasoning
+data: {"text":"likely"}
+
+event: reasoning
+data: {"text":" the"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":" part"}
+
+event: reasoning
+data: {"text":" only"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"11"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"speed"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":" cost"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"27"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"50"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"7"}
+
+event: reasoning
+data: {"text":" in"}
+
+event: reasoning
+data: {"text":" stock"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Vol"}
+
+event: reasoning
+data: {"text":"unteer"}
+
+event: reasoning
+data: {"text":" pays"}
+
+event: reasoning
+data: {"text":" cost"}
+
+event: reasoning
+data: {"text":" ="}
+
+event: reasoning
+data: {"text":" €"}
+
+event: reasoning
+data: {"text":"27"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"50"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"10"}
+
+event: reasoning
+data: {"text":"%"}
+
+event: reasoning
+data: {"text":" mark"}
+
+event: reasoning
+data: {"text":"up"}
+
+event: reasoning
+data: {"text":" ["}
+
+event: reasoning
+data: {"text":"1"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":"4"}
+
+event: reasoning
+data: {"text":"]"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Could"}
+
+event: reasoning
+data: {"text":" mention"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":" replacement"}
+
+event: reasoning
+data: {"text":" labour"}
+
+event: reasoning
+data: {"text":" if"}
+
+event: reasoning
+data: {"text":" included"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" They"}
+
+event: reasoning
+data: {"text":" ask"}
+
+event: reasoning
+data: {"text":" just"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"for"}
+
+event: reasoning
+data: {"text":" an"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"11"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"speed"}
+
+event: reasoning
+data: {"text":" chain"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":" —"}
+
+event: reasoning
+data: {"text":" part"}
+
+event: reasoning
+data: {"text":" only"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Answer"}
+
+event: reasoning
+data: {"text":" €"}
+
+event: reasoning
+data: {"text":"27"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"50"}
+
+event: reasoning
+data: {"text":"."}
+
+event: token
+data: {"text":"A"}
+
+event: token
+data: {"text":" volunteer"}
+
+event: token
+data: {"text":" pays"}
+
+event: token
+data: {"text":" **"}
+
+event: token
+data: {"text":"€"}
+
+event: token
+data: {"text":"27"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":"50"}
+
+event: token
+data: {"text":"**"}
+
+event: token
+data: {"text":" for"}
+
+event: token
+data: {"text":" an"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"11"}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":"speed"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":" —"}
+
+event: token
+data: {"text":" parts"}
+
+event: token
+data: {"text":" are"}
+
+event: token
+data: {"text":" given"}
+
+event: token
+data: {"text":" to"}
+
+event: token
+data: {"text":" volunteers"}
+
+event: token
+data: {"text":" at"}
+
+event: token
+data: {"text":" cost"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" without"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"10"}
+
+event: token
+data: {"text":"%"}
+
+event: token
+data: {"text":" mark"}
+
+event: token
+data: {"text":"up"}
+
+event: token
+data: {"text":" ["}
+
+event: token
+data: {"text":"1"}
+
+event: token
+data: {"text":":"}
+
+event: token
+data: {"text":"4"}
+
+event: token
+data: {"text":"]"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"11"}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":"speed"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":" costs"}
+
+event: token
+data: {"text":" €"}
+
+event: token
+data: {"text":"27"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":"50"}
+
+event: token
+data: {"text":" ["}
+
+event: token
+data: {"text":"2"}
+
+event: token
+data: {"text":":"}
+
+event: token
+data: {"text":"1"}
+
+event: token
+data: {"text":"]"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":" ("}
+
+event: token
+data: {"text":"If"}
+
+event: token
+data: {"text":" you"}
+
+event: token
+data: {"text":" also"}
+
+event: token
+data: {"text":" meant"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":"replacement"}
+
+event: token
+data: {"text":" labour"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" that"}
+
+event: token
+data: {"text":"'"}
+
+event: token
+data: {"text":"s"}
+
+event: token
+data: {"text":" separate"}
+
+event: token
+data: {"text":":"}
+
+event: token
+data: {"text":" €"}
+
+event: token
+data: {"text":"16"}
+
+event: token
+data: {"text":" now"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" rising"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"8"}
+
+event: token
+data: {"text":"%"}
+
+event: token
+data: {"text":" from"}
+
+event: token
+data: {"text":" January"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"202"}
+
+event: token
+data: {"text":"7"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":")"}
+
+event: status
+data: {"state":"saving"}
+
+event: stats
+data: {"prompt_tokens":5422,"reused_tokens":5293,"prompt_from_cache":true,"output_tokens":232,"reasoning_tokens":139,"answer_tokens":86,"tool_call_tokens":0,"max_tokens":8192,"max_tokens_clamped":false,"context_mode":"64k","max_ctx":65536,"timings":{"queue_ms":0.02207,"prefill_ms":242.938152,"generate_ms":3311.804469,"prefill_tps":530.99934669792,"decode_tps":69.75049468115202,"render_ms":2.750156,"ttft_ms":243.414687,"total_ms":3555.218245,"speculative":{"drafted":0,"accepted":0},"grammar_violations":0},"turn":{"rounds":2,"output_tokens":308,"tool_calls":1,"tool_ms":2011.763861,"tool_result_tokens":1119,"history_tokens":3921,"total_ms":7419.433783},"effort":{"value":"medium","source":"project"},"budget":{"context":65536,"system_tools":3072,"retrieved":12288,"output":8192,"history":41984},"tools":["rag_search","doc_outline","doc_read","doc_grep","table_query"],"retrieval":{"ms":2364.572399,"passages":5,"candidates":30,"best_score":0.9989717602729797,"degraded":null,"timings":{"embed_ms":30.902431,"dense_ms":0.646756,"sparse_ms":0.656536,"fetch_ms":0.252062,"rerank_ms":2332.048133,"total_ms":2364.542769}}}
+
+event: done
+data: {"job_id":3,"citations":[{"id":"1:4","chunk_id":5,"document_id":1,"ordinal":4,"path":"volunteers/onboarding.md","title":"Volunteer onboarding","heading_path":["Volunteer onboarding","Volunteer perks"],"line_start":26,"line_end":30,"tokens":35,"dense_rank":1,"sparse_rank":2,"distance":0.33350829282353445,"text_rank":2.1,"rrf":0.03252247488101534,"score":0.9898881912231445},{"id":"2:1","chunk_id":7,"document_id":2,"ordinal":1,"path":"inventory/parts-2026-q3.md","title":"Parts inventory, end of Q3 2026","heading_path":["Parts inventory, end of Q3 2026","Stock"],"line_start":6,"line_end":25,"tokens":447,"dense_rank":5,"sparse_rank":14,"distance":0.4828755855560303,"text_rank":0.90000004,"rrf":0.0288981288981289,"score":0.9336382150650024}],"user_message_id":12,"message_id":17,"run_id":6,"run_ids":[5,6],"rounds":2,"stop_reason":"stop"}
+

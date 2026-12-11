@@ -1,0 +1,669 @@
+{
+  "query": "How much is a full service?",
+  "passages": [
+    {
+      "id": "8:1",
+      "chunk_id": 34,
+      "document_id": 8,
+      "ordinal": 1,
+      "path": "handbook/service-menu.md",
+      "title": "Service menu and prices",
+      "heading_path": [
+        "Service menu",
+        "Services"
+      ],
+      "line_start": 11,
+      "line_end": 26,
+      "tokens": 228,
+      "dense_rank": 2,
+      "sparse_rank": 1,
+      "distance": 0.4258066415786743,
+      "text_rank": 3.7,
+      "rrf": 0.03252247488101534,
+      "score": 0.9905149936676025,
+      "text": "## Services\n\n| Service | Price (EUR) | Time (min) | Notes |\n|---|---|---|---|\n| Puncture repair | 12 | 20 | Inner tube extra if needed |\n| Tube replacement | 15 | 20 | Standard tube included |\n| Brake adjustment (pair) | 18 | 30 | |\n| Brake pad replacement (pair) | 22 | 35 | Pads extra |\n| Gear indexing | 20 | 30 | |\n| Chain replacement | 16 | 25 | Chain extra |\n| Wheel truing | 25 | 45 | Per wheel |\n| Bottom bracket service | 38 | 60 | |\n| Hub service | 30 | 50 | Per wheel |\n| Full service | 89 | 150 | Includes a safety check |\n| Safety check | 10 | 15 | Free with any other service |\n| E-bike diagnostic | 35 | 40 | Bosch and Shimano Steps systems only |"
+    }
+  ],
+  "candidates": [
+    {
+      "id": "8:1",
+      "chunk_id": 34,
+      "document_id": 8,
+      "ordinal": 1,
+      "path": "handbook/service-menu.md",
+      "title": "Service menu and prices",
+      "heading_path": [
+        "Service menu",
+        "Services"
+      ],
+      "line_start": 11,
+      "line_end": 26,
+      "tokens": 228,
+      "dense_rank": 2,
+      "sparse_rank": 1,
+      "distance": 0.4258066415786743,
+      "text_rank": 3.7,
+      "rrf": 0.03252247488101534,
+      "score": 0.9905149936676025
+    },
+    {
+      "id": "8:0",
+      "chunk_id": 33,
+      "document_id": 8,
+      "ordinal": 0,
+      "path": "handbook/service-menu.md",
+      "title": "Service menu and prices",
+      "heading_path": [
+        "Service menu"
+      ],
+      "line_start": 6,
+      "line_end": 9,
+      "tokens": 30,
+      "dense_rank": 1,
+      "sparse_rank": 2,
+      "distance": 0.4046221971511841,
+      "text_rank": 2.1,
+      "rrf": 0.03252247488101534,
+      "score": 0.0423104465007782
+    },
+    {
+      "id": "8:2",
+      "chunk_id": 35,
+      "document_id": 8,
+      "ordinal": 2,
+      "path": "handbook/service-menu.md",
+      "title": "Service menu and prices",
+      "heading_path": [
+        "Service menu",
+        "Discounts and surcharges"
+      ],
+      "line_start": 28,
+      "line_end": 32,
+      "tokens": 57,
+      "dense_rank": 3,
+      "sparse_rank": 3,
+      "distance": 0.4760175063599633,
+      "text_rank": 2.1,
+      "rrf": 0.031746031746031744,
+      "score": 0.02320973016321659
+    },
+    {
+      "id": "2:1",
+      "chunk_id": 7,
+      "document_id": 2,
+      "ordinal": 1,
+      "path": "inventory/parts-2026-q3.md",
+      "title": "Parts inventory, end of Q3 2026",
+      "heading_path": [
+        "Parts inventory, end of Q3 2026",
+        "Stock"
+      ],
+      "line_start": 6,
+      "line_end": 25,
+      "tokens": 447,
+      "dense_rank": 7,
+      "sparse_rank": null,
+      "distance": 0.6142087578773499,
+      "text_rank": null,
+      "rrf": 0.014925373134328358,
+      "score": 0.003987402189522982
+    },
+    {
+      "id": "3:0",
+      "chunk_id": 9,
+      "document_id": 3,
+      "ordinal": 0,
+      "path": "policies/warranty.md",
+      "title": "Warranty policy",
+      "heading_path": [
+        "Warranty policy",
+        "What is covered"
+      ],
+      "line_start": 3,
+      "line_end": 12,
+      "tokens": 146,
+      "dense_rank": 17,
+      "sparse_rank": null,
+      "distance": 0.674833744764328,
+      "text_rank": null,
+      "rrf": 0.012987012987012988,
+      "score": 0.0020581313874572515
+    },
+    {
+      "id": "5:2",
+      "chunk_id": 20,
+      "document_id": 5,
+      "ordinal": 2,
+      "path": "meetings/2026-10-board-minutes.md",
+      "title": "Board meeting minutes, 8 October 2026",
+      "heading_path": [
+        "Board meeting minutes, 8 October 2026",
+        "Decisions"
+      ],
+      "line_start": 9,
+      "line_end": 16,
+      "tokens": 115,
+      "dense_rank": 5,
+      "sparse_rank": null,
+      "distance": 0.5899640023708344,
+      "text_rank": null,
+      "rrf": 0.015384615384615385,
+      "score": 0.00147834827657789
+    },
+    {
+      "id": "6:2",
+      "chunk_id": 25,
+      "document_id": 6,
+      "ordinal": 2,
+      "path": "guides/wheel-truing.md",
+      "title": "Wheel truing procedure",
+      "heading_path": [
+        "Wheel truing procedure",
+        "Tolerances"
+      ],
+      "line_start": 11,
+      "line_end": 17,
+      "tokens": 61,
+      "dense_rank": 23,
+      "sparse_rank": null,
+      "distance": 0.7492376565933228,
+      "text_rank": null,
+      "rrf": 0.012048192771084338,
+      "score": 0.0012258522910997272
+    },
+    {
+      "id": "7:2",
+      "chunk_id": 30,
+      "document_id": 7,
+      "ordinal": 2,
+      "path": "handbook/opening-hours.md",
+      "title": "Opening hours and contact",
+      "heading_path": [
+        "Opening hours and contact",
+        "Open-workshop evening"
+      ],
+      "line_start": 19,
+      "line_end": 23,
+      "tokens": 60,
+      "dense_rank": 6,
+      "sparse_rank": null,
+      "distance": 0.5928254425525665,
+      "text_rank": null,
+      "rrf": 0.015151515151515152,
+      "score": 0.0011891507310792804
+    },
+    {
+      "id": "3:2",
+      "chunk_id": 11,
+      "document_id": 3,
+      "ordinal": 2,
+      "path": "policies/warranty.md",
+      "title": "Warranty policy",
+      "heading_path": [
+        "Warranty policy",
+        "How to make a claim"
+      ],
+      "line_start": 21,
+      "line_end": 28,
+      "tokens": 72,
+      "dense_rank": 20,
+      "sparse_rank": null,
+      "distance": 0.7226458489894867,
+      "text_rank": null,
+      "rrf": 0.0125,
+      "score": 0.0009434277890250087
+    },
+    {
+      "id": "1:4",
+      "chunk_id": 5,
+      "document_id": 1,
+      "ordinal": 4,
+      "path": "volunteers/onboarding.md",
+      "title": "Volunteer onboarding",
+      "heading_path": [
+        "Volunteer onboarding",
+        "Volunteer perks"
+      ],
+      "line_start": 26,
+      "line_end": 30,
+      "tokens": 35,
+      "dense_rank": 4,
+      "sparse_rank": null,
+      "distance": 0.5833930621508912,
+      "text_rank": null,
+      "rrf": 0.015625,
+      "score": 0.000906631350517273
+    },
+    {
+      "id": "1:0",
+      "chunk_id": 1,
+      "document_id": 1,
+      "ordinal": 0,
+      "path": "volunteers/onboarding.md",
+      "title": "Volunteer onboarding",
+      "heading_path": [
+        "Volunteer onboarding"
+      ],
+      "line_start": 1,
+      "line_end": 3,
+      "tokens": 21,
+      "dense_rank": 19,
+      "sparse_rank": null,
+      "distance": 0.7032510936260223,
+      "text_rank": null,
+      "rrf": 0.012658227848101266,
+      "score": 0.000788057514000684
+    },
+    {
+      "id": "7:4",
+      "chunk_id": 32,
+      "document_id": 7,
+      "ordinal": 4,
+      "path": "handbook/opening-hours.md",
+      "title": "Opening hours and contact",
+      "heading_path": [
+        "Opening hours and contact",
+        "Contact"
+      ],
+      "line_start": 30,
+      "line_end": 34,
+      "tokens": 55,
+      "dense_rank": 14,
+      "sparse_rank": null,
+      "distance": 0.6673155128955841,
+      "text_rank": null,
+      "rrf": 0.013513513513513514,
+      "score": 0.0006998388562351465
+    },
+    {
+      "id": "7:0",
+      "chunk_id": 28,
+      "document_id": 7,
+      "ordinal": 0,
+      "path": "handbook/opening-hours.md",
+      "title": "Opening hours and contact",
+      "heading_path": [
+        "Opening hours and contact"
+      ],
+      "line_start": 1,
+      "line_end": 3,
+      "tokens": 30,
+      "dense_rank": 13,
+      "sparse_rank": null,
+      "distance": 0.6667503913193702,
+      "text_rank": null,
+      "rrf": 0.0136986301369863,
+      "score": 0.0006874598911963403
+    },
+    {
+      "id": "6:3",
+      "chunk_id": 26,
+      "document_id": 6,
+      "ordinal": 3,
+      "path": "guides/wheel-truing.md",
+      "title": "Wheel truing procedure",
+      "heading_path": [
+        "Wheel truing procedure",
+        "Spoke tension"
+      ],
+      "line_start": 19,
+      "line_end": 22,
+      "tokens": 53,
+      "dense_rank": 22,
+      "sparse_rank": null,
+      "distance": 0.7476127298109092,
+      "text_rank": null,
+      "rrf": 0.012195121951219513,
+      "score": 0.0006358036189340055
+    },
+    {
+      "id": "6:4",
+      "chunk_id": 27,
+      "document_id": 6,
+      "ordinal": 4,
+      "path": "guides/wheel-truing.md",
+      "title": "Wheel truing procedure",
+      "heading_path": [
+        "Wheel truing procedure",
+        "Procedure"
+      ],
+      "line_start": 24,
+      "line_end": 32,
+      "tokens": 88,
+      "dense_rank": 25,
+      "sparse_rank": null,
+      "distance": 0.7535891982072109,
+      "text_rank": null,
+      "rrf": 0.011764705882352941,
+      "score": 0.0006277959328144789
+    },
+    {
+      "id": "6:1",
+      "chunk_id": 24,
+      "document_id": 6,
+      "ordinal": 1,
+      "path": "guides/wheel-truing.md",
+      "title": "Wheel truing procedure",
+      "heading_path": [
+        "Wheel truing procedure",
+        "Tools"
+      ],
+      "line_start": 5,
+      "line_end": 9,
+      "tokens": 46,
+      "dense_rank": 26,
+      "sparse_rank": null,
+      "distance": 0.7572381794452667,
+      "text_rank": null,
+      "rrf": 0.011627906976744186,
+      "score": 0.0006036434788256884
+    },
+    {
+      "id": "5:3",
+      "chunk_id": 21,
+      "document_id": 5,
+      "ordinal": 3,
+      "path": "meetings/2026-10-board-minutes.md",
+      "title": "Board meeting minutes, 8 October 2026",
+      "heading_path": [
+        "Board meeting minutes, 8 October 2026",
+        "Actions"
+      ],
+      "line_start": 18,
+      "line_end": 22,
+      "tokens": 51,
+      "dense_rank": 15,
+      "sparse_rank": null,
+      "distance": 0.6689708232879639,
+      "text_rank": null,
+      "rrf": 0.013333333333333334,
+      "score": 0.0005984463496133685
+    },
+    {
+      "id": "1:1",
+      "chunk_id": 2,
+      "document_id": 1,
+      "ordinal": 1,
+      "path": "volunteers/onboarding.md",
+      "title": "Volunteer onboarding",
+      "heading_path": [
+        "Volunteer onboarding",
+        "Shifts"
+      ],
+      "line_start": 5,
+      "line_end": 9,
+      "tokens": 39,
+      "dense_rank": 16,
+      "sparse_rank": null,
+      "distance": 0.6730304853301945,
+      "text_rank": null,
+      "rrf": 0.013157894736842105,
+      "score": 0.0005014770431444049
+    },
+    {
+      "id": "1:2",
+      "chunk_id": 3,
+      "document_id": 1,
+      "ordinal": 2,
+      "path": "volunteers/onboarding.md",
+      "title": "Volunteer onboarding",
+      "heading_path": [
+        "Volunteer onboarding",
+        "Training modules"
+      ],
+      "line_start": 11,
+      "line_end": 19,
+      "tokens": 65,
+      "dense_rank": 12,
+      "sparse_rank": null,
+      "distance": 0.6651129722595215,
+      "text_rank": null,
+      "rrf": 0.013888888888888888,
+      "score": 0.0004378105513751507
+    },
+    {
+      "id": "2:0",
+      "chunk_id": 6,
+      "document_id": 2,
+      "ordinal": 0,
+      "path": "inventory/parts-2026-q3.md",
+      "title": "Parts inventory, end of Q3 2026",
+      "heading_path": [
+        "Parts inventory, end of Q3 2026"
+      ],
+      "line_start": 1,
+      "line_end": 4,
+      "tokens": 53,
+      "dense_rank": 9,
+      "sparse_rank": null,
+      "distance": 0.6163898408412933,
+      "text_rank": null,
+      "rrf": 0.014492753623188406,
+      "score": 0.00042793952161446214
+    },
+    {
+      "id": "7:1",
+      "chunk_id": 29,
+      "document_id": 7,
+      "ordinal": 1,
+      "path": "handbook/opening-hours.md",
+      "title": "Opening hours and contact",
+      "heading_path": [
+        "Opening hours and contact",
+        "Workshop hours"
+      ],
+      "line_start": 5,
+      "line_end": 17,
+      "tokens": 126,
+      "dense_rank": 21,
+      "sparse_rank": null,
+      "distance": 0.7281544804573059,
+      "text_rank": null,
+      "rrf": 0.012345679012345678,
+      "score": 0.00038192144711501896
+    },
+    {
+      "id": "3:1",
+      "chunk_id": 10,
+      "document_id": 3,
+      "ordinal": 1,
+      "path": "policies/warranty.md",
+      "title": "Warranty policy",
+      "heading_path": [
+        "Warranty policy",
+        "What is not covered"
+      ],
+      "line_start": 14,
+      "line_end": 19,
+      "tokens": 38,
+      "dense_rank": 11,
+      "sparse_rank": null,
+      "distance": 0.6651071906089783,
+      "text_rank": null,
+      "rrf": 0.014084507042253521,
+      "score": 0.0003547850647009909
+    },
+    {
+      "id": "6:0",
+      "chunk_id": 23,
+      "document_id": 6,
+      "ordinal": 0,
+      "path": "guides/wheel-truing.md",
+      "title": "Wheel truing procedure",
+      "heading_path": [
+        "Wheel truing procedure"
+      ],
+      "line_start": 1,
+      "line_end": 3,
+      "tokens": 20,
+      "dense_rank": 8,
+      "sparse_rank": 4,
+      "distance": 0.6148393452167511,
+      "text_rank": 0.1,
+      "rrf": 0.030330882352941176,
+      "score": 0.00028476762236095965
+    },
+    {
+      "id": "4:2",
+      "chunk_id": 14,
+      "document_id": 4,
+      "ordinal": 2,
+      "path": "policies/safety.mdx",
+      "title": "Workshop safety rules",
+      "heading_path": [
+        "Workshop safety rules",
+        "Torque"
+      ],
+      "line_start": 20,
+      "line_end": 23,
+      "tokens": 47,
+      "dense_rank": 29,
+      "sparse_rank": null,
+      "distance": 0.7632564604282379,
+      "text_rank": null,
+      "rrf": 0.011235955056179775,
+      "score": 0.0002556498220656067
+    },
+    {
+      "id": "2:2",
+      "chunk_id": 8,
+      "document_id": 2,
+      "ordinal": 2,
+      "path": "inventory/parts-2026-q3.md",
+      "title": "Parts inventory, end of Q3 2026",
+      "heading_path": [
+        "Parts inventory, end of Q3 2026",
+        "Reordering"
+      ],
+      "line_start": 27,
+      "line_end": 31,
+      "tokens": 61,
+      "dense_rank": 10,
+      "sparse_rank": null,
+      "distance": 0.6371519051284726,
+      "text_rank": null,
+      "rrf": 0.014285714285714285,
+      "score": 0.00022010505199432373
+    },
+    {
+      "id": "4:5",
+      "chunk_id": 17,
+      "document_id": 4,
+      "ordinal": 5,
+      "path": "policies/safety.mdx",
+      "title": "Workshop safety rules",
+      "heading_path": [
+        "Workshop safety rules",
+        "First aid and fire"
+      ],
+      "line_start": 38,
+      "line_end": 43,
+      "tokens": 61,
+      "dense_rank": 24,
+      "sparse_rank": null,
+      "distance": 0.7533149123191833,
+      "text_rank": null,
+      "rrf": 0.011904761904761904,
+      "score": 0.00014865990669932216
+    },
+    {
+      "id": "5:4",
+      "chunk_id": 22,
+      "document_id": 5,
+      "ordinal": 4,
+      "path": "meetings/2026-10-board-minutes.md",
+      "title": "Board meeting minutes, 8 October 2026",
+      "heading_path": [
+        "Board meeting minutes, 8 October 2026",
+        "Next meeting"
+      ],
+      "line_start": 24,
+      "line_end": 26,
+      "tokens": 12,
+      "dense_rank": 28,
+      "sparse_rank": null,
+      "distance": 0.7608217298984528,
+      "text_rank": null,
+      "rrf": 0.011363636363636364,
+      "score": 0.000104004648164846
+    },
+    {
+      "id": "4:3",
+      "chunk_id": 15,
+      "document_id": 4,
+      "ordinal": 3,
+      "path": "policies/safety.mdx",
+      "title": "Workshop safety rules",
+      "heading_path": [
+        "Workshop safety rules",
+        "Chemicals"
+      ],
+      "line_start": 27,
+      "line_end": 30,
+      "tokens": 42,
+      "dense_rank": 27,
+      "sparse_rank": null,
+      "distance": 0.7579639251253645,
+      "text_rank": null,
+      "rrf": 0.011494252873563218,
+      "score": 9.759946988197044e-05
+    },
+    {
+      "id": "1:3",
+      "chunk_id": 4,
+      "document_id": 1,
+      "ordinal": 3,
+      "path": "volunteers/onboarding.md",
+      "title": "Volunteer onboarding",
+      "heading_path": [
+        "Volunteer onboarding",
+        "Keys and the door code"
+      ],
+      "line_start": 21,
+      "line_end": 24,
+      "tokens": 41,
+      "dense_rank": 18,
+      "sparse_rank": null,
+      "distance": 0.6925391554832458,
+      "text_rank": null,
+      "rrf": 0.01282051282051282,
+      "score": 8.902724948711693e-05
+    },
+    {
+      "id": "4:4",
+      "chunk_id": 16,
+      "document_id": 4,
+      "ordinal": 4,
+      "path": "policies/safety.mdx",
+      "title": "Workshop safety rules",
+      "heading_path": [
+        "Workshop safety rules",
+        "E-bike batteries"
+      ],
+      "line_start": 32,
+      "line_end": 36,
+      "tokens": 51,
+      "dense_rank": 30,
+      "sparse_rank": null,
+      "distance": 0.7745222002267838,
+      "text_rank": null,
+      "rrf": 0.011111111111111112,
+      "score": 3.5322718758834526e-05
+    }
+  ],
+  "dense_hits": 35,
+  "sparse_hits": 4,
+  "candidates_count": 30,
+  "reranked": true,
+  "degraded": null,
+  "best_score": 0.9905149936676025,
+  "timings": {
+    "embed_ms": 28.810159,
+    "dense_ms": 1.566915,
+    "sparse_ms": 0.728567,
+    "fetch_ms": 0.338083,
+    "rerank_ms": 2016.576141,
+    "total_ms": 2048.059935
+  },
+  "context": "Passages from the project's documents for \"How much is a full service?\", most relevant first. Cite a passage you use by its id in square brackets, e.g. [8:1].\n\n[8:1] handbook/service-menu.md — Service menu > Services (lines 11-26; relevance 0.99)\n## Services\n\n| Service | Price (EUR) | Time (min) | Notes |\n|---|---|---|---|\n| Puncture repair | 12 | 20 | Inner tube extra if needed |\n| Tube replacement | 15 | 20 | Standard tube included |\n| Brake adjustment (pair) | 18 | 30 | |\n| Brake pad replacement (pair) | 22 | 35 | Pads extra |\n| Gear indexing | 20 | 30 | |\n| Chain replacement | 16 | 25 | Chain extra |\n| Wheel truing | 25 | 45 | Per wheel |\n| Bottom bracket service | 38 | 60 | |\n| Hub service | 30 | 50 | Per wheel |\n| Full service | 89 | 150 | Includes a safety check |\n| Safety check | 10 | 15 | Free with any other service |\n| E-bike diagnostic | 35 | 40 | Bosch and Shimano Steps systems only |"
+}

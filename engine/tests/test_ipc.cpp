@@ -90,6 +90,11 @@ TEST(Ipc, ServerAnswersAndCleansUp) {
     // A second server on a live socket is refused.
     EXPECT_THROW(ipc::Server(path, [](auto&, auto&) {}), ipc::IpcError);
   }
+  // The server thread sees the three closes asynchronously; under load it
+  // can lag behind (stopping first made this test flaky under ctest -j8).
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (closed.load() < 3 && std::chrono::steady_clock::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
   server.stop();
   t.join();
   EXPECT_EQ(closed.load(), 3);  // two clients and the second server's probe

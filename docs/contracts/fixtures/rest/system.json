@@ -1,0 +1,194 @@
+{
+  "server": {
+    "version": "0.1.0",
+    "git_revision": "3cf60a1490-dirty",
+    "pid": 474426,
+    "uptime_s": 3.515508348,
+    "host": "127.0.0.1",
+    "port": 52963
+  },
+  "engines": {
+    "llm": {
+      "role": "llm",
+      "enabled": true,
+      "state": "ready",
+      "pid": 474451,
+      "socket": "/tmp/doli-test-r9cG9j/doli-llm.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 3.50710599,
+      "ready_for_s": 0.008146216,
+      "last_ping_ms": null,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Inkling-2-Mini-UD-Q4_K_M.gguf"
+        ],
+        "mode": "64k",
+        "max_ctx": 65536,
+        "drafter": false,
+        "eos": 200006,
+        "vision": true,
+        "tier_b_every": 16,
+        "load_s": 3.505186372,
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "llm",
+        "engine_build": "3cf60a1490-dirty"
+      },
+      "last_pong": null
+    },
+    "aux": {
+      "role": "aux",
+      "enabled": true,
+      "state": "ready",
+      "pid": 474454,
+      "socket": "/tmp/doli-test-r9cG9j/doli-aux.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 0.326844759,
+      "ready_for_s": 3.188416807,
+      "last_ping_ms": null,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "qwen3-reranker-0.6b-q8_0.gguf"
+        ],
+        "embedding_dim": 1024,
+        "load_s": 0.324955852,
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "aux",
+        "engine_build": "3cf60a1490-dirty"
+      },
+      "last_pong": null
+    }
+  },
+  "llm": {
+    "models": [
+      "Inkling-2-Mini-UD-Q4_K_M.gguf"
+    ],
+    "mode": "64k",
+    "max_ctx": 65536,
+    "drafter": false,
+    "eos": 200006,
+    "vision": true,
+    "tier_b_every": 16,
+    "load_s": 3.505186372,
+    "global_kv": "f16",
+    "ubatch": 1024,
+    "resident_tokens": 0,
+    "plan": {
+      "mode": "64k",
+      "feasible": true,
+      "head": "edge",
+      "core": {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3080 Ti",
+        "sm": 86,
+        "free_mib": 11006,
+        "reserved_mib": 400,
+        "weights_mib": 7013,
+        "head_mib": 0,
+        "kv_mib": 1778,
+        "scratch_mib": 577,
+        "staging_mib": 0,
+        "total_mib": 9370,
+        "margin_mib": 1236,
+        "layers": [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17],
+        "t2_expert_layers": []
+      },
+      "edge": {
+        "index": 1,
+        "name": "NVIDIA TITAN V",
+        "sm": 70,
+        "free_mib": 10314,
+        "reserved_mib": 400,
+        "weights_mib": 7877,
+        "head_mib": 467,
+        "kv_mib": 592,
+        "scratch_mib": 577,
+        "staging_mib": 0,
+        "total_mib": 9515,
+        "margin_mib": 399,
+        "layers": [0, 1, 2, 3, 4, 5, 18, 19, 20, 21, 22, 23],
+        "t2_expert_layers": []
+      },
+      "t2": {
+        "kv_mib": 0,
+        "experts_mib": 0,
+        "pcie_mib_per_token": 0,
+        "kv_host_blocks": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      },
+      "t3": "unused"
+    },
+    "last_load_s": 0.0
+  },
+  "devices": [
+    {
+      "index": 0,
+      "name": "NVIDIA GeForce RTX 3080 Ti",
+      "pci_bus_id": "00000000:01:00.0",
+      "memory_used_mib": 10658.0,
+      "memory_total_mib": 12288.0,
+      "temperature_c": 45,
+      "utilization_gpu": 99,
+      "power_w": 110.576
+    },
+    {
+      "index": 1,
+      "name": "NVIDIA TITAN V",
+      "pci_bus_id": "00000000:03:00.0",
+      "memory_used_mib": 11494.0,
+      "memory_total_mib": 12288.0,
+      "temperature_c": 42,
+      "utilization_gpu": 0,
+      "power_w": 42.056
+    }
+  ],
+  "queue": {
+    "active": null,
+    "waiting": [],
+    "preparing": []
+  },
+  "live": {
+    "tps": 0,
+    "frames": 0,
+    "lost": 0,
+    "ring": false,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3080 Ti",
+        "pci_bus_id": "00000000:01:00.0",
+        "memory_used_mib": 8296.0,
+        "memory_total_mib": 12288.0,
+        "temperature_c": 45,
+        "utilization_gpu": 1,
+        "power_w": 104.793
+      },
+      {
+        "index": 1,
+        "name": "NVIDIA TITAN V",
+        "pci_bus_id": "00000000:03:00.0",
+        "memory_used_mib": 10320.0,
+        "memory_total_mib": 12288.0,
+        "temperature_c": 42,
+        "utilization_gpu": 85,
+        "power_w": 42.143
+      }
+    ],
+    "engines": {
+      "llm": "starting",
+      "aux": "ready"
+    }
+  },
+  "context_mode": "64k"
+}

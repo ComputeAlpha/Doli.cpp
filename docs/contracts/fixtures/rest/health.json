@@ -1,0 +1,79 @@
+{
+  "status": "ok",
+  "server": {
+    "version": "0.1.0",
+    "git_revision": "3cf60a1490-dirty",
+    "pid": 474426,
+    "uptime_s": 3.515261106
+  },
+  "database": {
+    "ok": true,
+    "latency_ms": 0.04974,
+    "schema_version": 5,
+    "error": null
+  },
+  "engines": {
+    "llm": {
+      "role": "llm",
+      "enabled": true,
+      "state": "ready",
+      "pid": 474451,
+      "socket": "/tmp/doli-test-r9cG9j/doli-llm.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 3.50710599,
+      "ready_for_s": 0.007897714,
+      "last_ping_ms": null,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Inkling-2-Mini-UD-Q4_K_M.gguf"
+        ],
+        "mode": "64k",
+        "max_ctx": 65536,
+        "drafter": false,
+        "eos": 200006,
+        "vision": true,
+        "tier_b_every": 16,
+        "load_s": 3.505186372,
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "llm",
+        "engine_build": "3cf60a1490-dirty"
+      },
+      "last_pong": null
+    },
+    "aux": {
+      "role": "aux",
+      "enabled": true,
+      "state": "ready",
+      "pid": 474454,
+      "socket": "/tmp/doli-test-r9cG9j/doli-aux.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 0.326844759,
+      "ready_for_s": 3.188166755,
+      "last_ping_ms": null,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "qwen3-reranker-0.6b-q8_0.gguf"
+        ],
+        "embedding_dim": 1024,
+        "load_s": 0.324955852,
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "aux",
+        "engine_build": "3cf60a1490-dirty"
+      },
+      "last_pong": null
+    }
+  }
+}

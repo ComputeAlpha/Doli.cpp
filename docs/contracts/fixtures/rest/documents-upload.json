@@ -1,0 +1,52 @@
+{
+  "documents": [
+    {
+      "id": 1,
+      "path": "volunteers/onboarding.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 2,
+      "path": "inventory/parts-2026-q3.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 3,
+      "path": "policies/warranty.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 4,
+      "path": "policies/safety.mdx",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 5,
+      "path": "meetings/2026-10-board-minutes.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 6,
+      "path": "guides/wheel-truing.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 7,
+      "path": "handbook/opening-hours.md",
+      "status": "pending",
+      "change": "created"
+    },
+    {
+      "id": 8,
+      "path": "handbook/service-menu.md",
+      "status": "pending",
+      "change": "created"
+    }
+  ]
+}

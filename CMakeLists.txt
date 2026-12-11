@@ -12,6 +12,7 @@ option(DOLI_ENABLE_CUDA   "Build the CUDA backend (sm_70 + sm_86)"          ON)
 option(DOLI_BUILD_TESTS   "Build engine tests"                              ON)
 option(DOLI_WERROR        "Treat compiler warnings as errors"               ON)
 option(DOLI_USE_CCACHE    "Use ccache when available"                       ON)
+option(DOLI_BUILD_SERVER  "Build doli-server (needs Drogon, libpq; spec 7)"  ON)
 set(DOLI_CPU_ARCH "znver4" CACHE STRING
     "-march value for host code (Ryzen 9600X: znver4 is the newest GCC 13 knows; Zen 5 is a superset)")
 set(DOLI_CUDA_VERSION_REQUIRED "12.8" CACHE STRING
@@ -56,6 +57,10 @@ endif()
 # Subprojects
 # ---------------------------------------------------------------------------
 add_subdirectory(engine)
+if(DOLI_BUILD_SERVER)
+  include(DoliDrogon)
+  add_subdirectory(server)
+endif()
 
 # ---------------------------------------------------------------------------
 # Summary
@@ -71,5 +76,6 @@ if(DOLI_ENABLE_CUDA)
 else()
   message(STATUS "  CUDA          : disabled")
 endif()
+message(STATUS "  Server        : ${DOLI_BUILD_SERVER}")
 message(STATUS "  Tests         : ${DOLI_BUILD_TESTS}")
 message(STATUS "")

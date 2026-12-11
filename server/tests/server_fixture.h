@@ -1,0 +1,84 @@
+#pragma once
+// doli-server under test (label db): the real server binary with fake
+// engines (tests/fake_engine.cpp) and a throw-away database.
+
+#include <gtest/gtest.h>
+
+#include <fstream>
+#include <memory>
+#include <sstream>
+
+#include "http_client.h"
+#include "test_support.h"
+
+namespace doli::server::test {
+
+using namespace std::chrono_literals;
+
+// --- The server under test ------------------------------------------------------------
+
+struct Server {
+  test::TempDir dir;
+  test::TempDatabase db;
+  int port = test::free_port();
+  std::unique_ptr<Child> child;
+
+  explicit Server(int token_ms = 2, bool aux = false, std::string conninfo = {}) : conninfo_(std::move(conninfo)) {
+    const auto cfg = dir.path() / "server.json";
+    std::ofstream(cfg) << R"({"engines": {"ping_interval_ms": 200, "ping_timeout_ms": 100,
+                              "restart": {"backoff_initial_ms": 50},
+                              "llm": {"args": ["--token-ms", ")"
+                       << token_ms << R"(", "--args-file", ")" << (dir.path() / "llm-args.txt").string()
+                       << R"("]}}})";
+    start(cfg, test::fake_engine_bin(), aux, 10s);
+  }
+
+  // The real engines (label gpu): models from deploy/models.md, both roles.
+  struct Real {};
+  explicit Server(Real) {
+    const auto cfg = dir.path() / "server.json";
+    std::ofstream(cfg) << R"({"engines": {"llm": {"startup_timeout_ms": 300000}, "aux": {"startup_timeout_ms": 120000}}})";
+    start(cfg, test::engine_bin(), true, 300s);
+  }
+
+  void start(const std::filesystem::path& cfg, const std::string& engine, bool aux, std::chrono::seconds wait) {
+    std::vector<std::string> args{test::server_bin(), "--config", cfg.string(), "--port", std::to_string(port), "--db",
+                                  conninfo_.empty() ? db.conninfo() : conninfo_, "--engine-bin", engine, "--socket-dir",
+                                  dir.path().string(), "--log-dir", (dir.path() / "logs").string(), "--runs-dir",
+                                  (dir.path() / "runs").string()};
+    if (!aux) args.push_back("--no-aux");  // the fake aux engine: embed, rerank (documents)
+    child = std::make_unique<Child>(args, dir.path() / "server.log");
+    const bool up = eventually(
+        [&] {
+          auto r = test::http_request(port, "GET", "/api/health");
+          return r && r->status == 200 && json::parse(r->body).at("status").as_string() == "ok";
+        },
+        wait);
+    EXPECT_TRUE(up) << log();
+  }
+  std::string conninfo_;  // another database than `db` (e.g. a cluster the test runs)
+  std::string log() const {
+    std::ifstream f(dir.path() / "server.log");
+    std::stringstream ss;
+    ss << f.rdbuf();
+    return ss.str();
+  }
+  std::int64_t new_chat(const std::string& body = "{}") {
+    const auto r = request(port, "POST", "/api/chats", body);
+    EXPECT_EQ(r.status, 201) << r.body;
+    return J(r).at("id").as_int();
+  }
+  Response say(std::int64_t chat, const std::string& text, const std::function<bool(const SseEvent&)>& on = {}) {
+    json::Value b = json::Object{};
+    b.set("content", text);
+    return request(port, "POST", "/api/chats/" + std::to_string(chat) + "/messages", json::dump(b), on);
+  }
+  json::Value get(const std::string& path) {
+    const auto r = request(port, "GET", path);
+    EXPECT_EQ(r.status, 200) << path << ": " << r.body;
+    return r.status == 200 ? J(r) : json::Value();
+  }
+  std::int64_t llm_pid() { return get("/api/system").at("engines").at("llm").at("pid").as_int(); }
+};
+
+}  // namespace doli::server::test

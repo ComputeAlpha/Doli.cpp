@@ -1,0 +1,11 @@
+{
+  "id": 2,
+  "project_id": 1,
+  "title": "Prices",
+  "context_mode": "64k",
+  "reasoning_effort": null,
+  "web_search_enabled": false,
+  "created_at": "2026-12-11T13:07:50.297678+05:30",
+  "updated_at": "2026-12-11T13:08:16.721555+05:30",
+  "message_count": 15
+}

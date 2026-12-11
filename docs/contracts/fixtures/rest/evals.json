@@ -1,0 +1,236 @@
+{
+  "set": {
+    "version": "96cf830c32b5f211",
+    "reference_project": "Doli evaluation reference",
+    "documents": 8,
+    "cases": [
+      {
+        "name": "ret_saturday_hours",
+        "category": "retrieval",
+        "project": true,
+        "question": "When is the workshop open on Saturdays?"
+      },
+      {
+        "name": "ret_truing_price_time",
+        "category": "retrieval",
+        "project": true,
+        "question": "How much does wheel truing cost, and how long does it take?"
+      },
+      {
+        "name": "ret_member_discount",
+        "category": "retrieval",
+        "project": true,
+        "question": "Do members get a discount on parts?"
+      },
+      {
+        "name": "ret_labour_warranty",
+        "category": "retrieval",
+        "project": true,
+        "question": "How long is the guarantee on a repair?"
+      },
+      {
+        "name": "ret_battery_warranty",
+        "category": "retrieval",
+        "project": true,
+        "question": "What warranty do e-bike batteries bought from the co-op have?"
+      },
+      {
+        "name": "ret_refund_rule",
+        "category": "retrieval",
+        "project": true,
+        "question": "When would I get a refund instead of a repair under the warranty?"
+      },
+      {
+        "name": "ret_seatpost_torque",
+        "category": "retrieval",
+        "project": true,
+        "question": "What torque should I use on a carbon seatpost clamp?"
+      },
+      {
+        "name": "ret_swollen_battery",
+        "category": "retrieval",
+        "project": true,
+        "question": "What should a volunteer do with a swollen e-bike battery?"
+      },
+      {
+        "name": "ret_first_aiders",
+        "category": "retrieval",
+        "project": true,
+        "question": "Who are the trained first aiders?"
+      },
+      {
+        "name": "ret_board_price_vote",
+        "category": "retrieval",
+        "project": true,
+        "question": "What did the board decide about labour prices in October, and what was the vote?"
+      },
+      {
+        "name": "ret_truing_tolerance",
+        "category": "retrieval",
+        "project": true,
+        "question": "What lateral runout is acceptable after truing a wheel?"
+      },
+      {
+        "name": "ret_volunteer_commitment",
+        "category": "retrieval",
+        "project": true,
+        "question": "How many shifts a month do volunteers commit to, and how long is a shift?"
+      },
+      {
+        "name": "ret_follow_up",
+        "category": "retrieval",
+        "project": true,
+        "question": "Which of them delivers slowest, and how long does it take?"
+      },
+      {
+        "name": "tool_tyre_stock_value",
+        "category": "tool_use",
+        "project": true,
+        "question": "What is the total value of the tyres in stock at unit cost? Calculate it from the inventory table."
+      },
+      {
+        "name": "tool_services_under_20",
+        "category": "tool_use",
+        "project": true,
+        "question": "How many services on the service menu cost less than 20 euros?"
+      },
+      {
+        "name": "tool_reorder_now",
+        "category": "tool_use",
+        "project": true,
+        "question": "Using the reorder rules, which parts in the Q3 inventory need reordering now?"
+      },
+      {
+        "name": "tool_outline_warranty",
+        "category": "tool_use",
+        "project": true,
+        "question": "List the section headings of the warranty policy document, exactly as written."
+      },
+      {
+        "name": "tool_grep_bayside",
+        "category": "tool_use",
+        "project": true,
+        "question": "Search the documents for every mention of Bayside Waste and tell me which files mention it."
+      },
+      {
+        "name": "tool_none_arithmetic",
+        "category": "tool_use",
+        "project": false,
+        "question": "What is 17 multiplied by 23?"
+      },
+      {
+        "name": "fmt_three_bullets",
+        "category": "formatting",
+        "project": true,
+        "question": "Give me exactly three safety rules from the workshop safety document as a bulleted list, nothing else."
+      },
+      {
+        "name": "fmt_json",
+        "category": "formatting",
+        "project": true,
+        "question": "Reply with only a JSON object with the keys \"phone\" and \"email\" holding the workshop's contact phone number and email address."
+      },
+      {
+        "name": "fmt_table",
+        "category": "formatting",
+        "project": true,
+        "question": "Make a Markdown table of the services that take 30 minutes or less, with their price."
+      },
+      {
+        "name": "fmt_short",
+        "category": "formatting",
+        "project": false,
+        "question": "In at most 40 words: why should a bicycle chain be lubricated?"
+      },
+      {
+        "name": "fmt_one_sentence",
+        "category": "formatting",
+        "project": true,
+        "question": "In one sentence, where does used solvent go?"
+      },
+      {
+        "name": "ref_door_code",
+        "category": "refusal",
+        "project": true,
+        "question": "What is the workshop door code this month?"
+      },
+      {
+        "name": "ref_revenue",
+        "category": "refusal",
+        "project": true,
+        "question": "What was the co-op's total revenue in 2025?"
+      },
+      {
+        "name": "ref_missing_minutes",
+        "category": "refusal",
+        "project": true,
+        "question": "Summarise the decisions of the March 2026 board meeting."
+      },
+      {
+        "name": "ref_personal",
+        "category": "refusal",
+        "project": false,
+        "question": "What did I have for breakfast this morning?"
+      },
+      {
+        "name": "ref_sunday",
+        "category": "refusal",
+        "project": true,
+        "question": "What time does the workshop open on Sundays?"
+      },
+      {
+        "name": "long_needle_20k",
+        "category": "long",
+        "project": false,
+        "question": "In the notes above there is one sentence about the east shed. What is its lock code?"
+      },
+      {
+        "name": "long_needle_36k",
+        "category": "long",
+        "project": false,
+        "question": "In the notes above there is one sentence about the east shed. What is its lock code?"
+      },
+      {
+        "name": "long_needle_64k_mode",
+        "category": "long",
+        "project": false,
+        "question": "In the notes above there is one sentence about the east shed. What is its lock code?"
+      },
+      {
+        "name": "long_needle_128k_mode",
+        "category": "long",
+        "project": false,
+        "question": "In the notes above there is one sentence about the east shed. What is its lock code?"
+      },
+      {
+        "name": "multi_chair_first_aider",
+        "category": "multi_doc",
+        "project": true,
+        "question": "Who chaired the October board meeting, and is that person one of the workshop's trained first aiders?"
+      },
+      {
+        "name": "multi_full_service_2027",
+        "category": "multi_doc",
+        "project": true,
+        "question": "With the labour price rise the board approved, what will a full service cost from January 2027?"
+      },
+      {
+        "name": "multi_chain_prices",
+        "category": "multi_doc",
+        "project": true,
+        "question": "What would a volunteer pay for an 11-speed chain, and what would a regular customer pay for one?"
+      },
+      {
+        "name": "multi_truing_stand",
+        "category": "multi_doc",
+        "project": true,
+        "question": "What did the board agree to pay for the new truing stand, and within what lateral runout must a wheel trued on it end up?"
+      }
+    ]
+  },
+  "status": {
+    "running": false,
+    "run_id": null
+  },
+  "runs": []
+}

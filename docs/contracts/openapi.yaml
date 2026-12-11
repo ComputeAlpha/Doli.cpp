@@ -1,0 +1,2033 @@
+openapi: 3.1.0
+info:
+  title: Doli server API
+  version: "1.0.0"
+  description: |
+    The HTTP API of `doli-server` (spec 7.3), frozen at the end of Phase 2
+    (M2.5). The server binds to 127.0.0.1 and has no authentication.
+
+    Conventions:
+    - Bodies are JSON (`application/json; charset=utf-8`) unless stated.
+    - Errors are `{"error": {"code", "message"}}` with a 4xx/5xx status
+      (`Error`). Codes used by every route: `bad_request` (400),
+      `not_found` (404, also for a path id that is not a positive integer),
+      `conflict` (409, unique violation), `database` and `internal` (500),
+      `unavailable` (503, the feature is not running),
+      `database_unavailable` (503, PostgreSQL is down or restarting; any
+      route that reads the database, after at most `database.timeout_ms`).
+    - Times are RFC 3339 strings with an offset, as PostgreSQL writes them.
+    - Ids are positive 64-bit integers.
+    - Server-sent event streams are described per event in
+      `x-sse-events` (event name -> schema of its `data` line) and in
+      docs/contracts/sse.md, which also covers ordering and termination.
+    - Unknown fields in request bodies are rejected with 400.
+
+    Checked by server/tests/test_api_contract.cpp, which calls every
+    operation and validates each response strictly (an object schema that
+    lists `properties` admits no other field unless it says
+    `additionalProperties`).
+servers:
+  - url: http://127.0.0.1:8420
+
+tags:
+  - name: Health
+  - name: Chats
+  - name: Generation
+  - name: Projects
+  - name: Tables
+  - name: Documents
+  - name: Runs
+  - name: Analytics
+  - name: Live
+  - name: System
+  - name: Settings
+  - name: Prompts
+  - name: Evaluation
+  - name: Page
+
+paths:
+  /api/health:
+    get:
+      tags: [Health]
+      operationId: getHealth
+      summary: Liveness of the server, database and engines
+      responses:
+        "200":
+          description: Always 200; `status` says whether everything is up.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+
+  # --- Chats ------------------------------------------------------------------
+  /api/chats:
+    get:
+      tags: [Chats]
+      operationId: listChats
+      summary: Chats, most recently updated first (evaluation chats are not listed)
+      parameters:
+        - {name: project_id, in: query, schema: {type: integer}, description: only this project's chats}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 500, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        "200":
+          description: A page of chats and the total count.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [chats, total]
+                properties:
+                  chats: {type: array, items: {$ref: "#/components/schemas/Chat"}}
+                  total: {type: integer}
+        "400": {$ref: "#/components/responses/BadRequest"}
+    post:
+      tags: [Chats]
+      operationId: createChat
+      summary: Create a chat (ad hoc without project_id, project chat with it)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChatFields"}
+      responses:
+        "201":
+          description: The new chat. `context_mode` defaults to the setting.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Chat"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/chats/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Chats]
+      operationId: getChat
+      responses:
+        "200":
+          description: The chat.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Chat"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    patch:
+      tags: [Chats]
+      operationId: updateChat
+      summary: Change chat fields (also drops the chat's cached prefix)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ChatFields"}
+      responses:
+        "200":
+          description: The updated chat.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Chat"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [Chats]
+      operationId: deleteChat
+      summary: Delete a chat with its messages and images
+      responses:
+        "204": {description: Deleted.}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+  /api/chats/{id}/messages:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Chats]
+      operationId: listMessages
+      summary: Stored messages in id order (user, assistant rounds, tool results, pinned summaries)
+      parameters:
+        - {name: after_id, in: query, schema: {type: integer}, description: only messages with a larger id}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 5000, default: 500}}
+      responses:
+        "200":
+          description: The messages.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [messages]
+                properties:
+                  messages: {type: array, items: {$ref: "#/components/schemas/Message"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    post:
+      tags: [Generation]
+      operationId: sendMessage
+      summary: Send a user message and stream the turn
+      description: |
+        Stores the user message (and images), queues the turn and answers
+        with a server-sent event stream (docs/contracts/sse.md). Closing the
+        connection cancels the turn. One turn per chat at a time (409
+        `chat_busy`). Also accepts `multipart/form-data` with a `content`
+        field, an `options` field (JSON object of the other fields) and
+        image files.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/NewMessage"}
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                content: {type: string}
+                options: {type: string, description: "JSON object: the other NewMessage fields"}
+                files: {type: array, items: {type: string, format: binary}}
+      responses:
+        "200":
+          description: The turn as server-sent events.
+          headers:
+            X-Job-Id: {schema: {type: integer}, description: the queue job; cancel it with /api/generation/cancel}
+            X-User-Message-Id: {schema: {type: integer}}
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-sse-events:
+                queue: {$ref: "#/components/schemas/EvQueue"}
+                status: {$ref: "#/components/schemas/EvStatus"}
+                reasoning: {$ref: "#/components/schemas/EvText"}
+                token: {$ref: "#/components/schemas/EvText"}
+                tool_call: {$ref: "#/components/schemas/EvToolCall"}
+                tool_result: {$ref: "#/components/schemas/EvToolResult"}
+                citation: {$ref: "#/components/schemas/Passage"}
+                stats: {$ref: "#/components/schemas/EvStats"}
+                done: {$ref: "#/components/schemas/EvDone"}
+                error: {$ref: "#/components/schemas/EvError"}
+        "400":
+          description: "`bad_request`, `bad_image` or `too_many_images` (a chat holds at most 8 images)."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/images/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Chats]
+      operationId: getImage
+      summary: An image of a user message, as uploaded
+      responses:
+        "200":
+          description: The image bytes (cacheable, immutable).
+          content:
+            image/png: {schema: {type: string, format: binary}}
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/webp: {schema: {type: string, format: binary}}
+            image/gif: {schema: {type: string, format: binary}}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  # --- Generation control -----------------------------------------------------
+  /api/generation/cancel:
+    post:
+      tags: [Generation]
+      operationId: cancelGeneration
+      summary: Cancel a queued or running job
+      description: By `job_id`, by `chat_id` (that chat's job), or with an empty body the active job.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                job_id: {type: integer}
+                chat_id: {type: integer}
+      responses:
+        "200":
+          description: Whether a job was cancelled.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelled, job_id]
+                properties:
+                  cancelled: {type: boolean}
+                  job_id: {type: [integer, "null"]}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/queue:
+    get:
+      tags: [Generation]
+      operationId: getQueue
+      summary: The generation queue
+      responses:
+        "200":
+          description: Active job, jobs preparing (retrieval) and waiting.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Queue"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  # --- Projects ---------------------------------------------------------------
+  /api/projects:
+    get:
+      tags: [Projects]
+      operationId: listProjects
+      summary: Projects, most recently updated first (the evaluation project is not listed)
+      responses:
+        "200":
+          description: The projects.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [projects]
+                properties:
+                  projects: {type: array, items: {$ref: "#/components/schemas/Project"}}
+    post:
+      tags: [Projects]
+      operationId: createProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf: [{$ref: "#/components/schemas/ProjectFields"}]
+              required: [name]
+      responses:
+        "201":
+          description: The new project.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Project"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/projects/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Projects]
+      operationId: getProject
+      responses:
+        "200":
+          description: The project.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Project"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    patch:
+      tags: [Projects]
+      operationId: updateProject
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/ProjectFields"}
+      responses:
+        "200":
+          description: The updated project.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Project"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [Projects]
+      operationId: deleteProject
+      summary: Delete a project with its chats, documents and tables
+      responses:
+        "204": {description: Deleted.}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+
+  # --- Tables (table_query) ----------------------------------------------------
+  /api/projects/{id}/tables:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Tables]
+      operationId: listTables
+      summary: The project's tables (CSV uploads and Markdown tables from documents)
+      responses:
+        "200":
+          description: The tables, and whether the read-only sandbox is available.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tables, sandbox]
+                properties:
+                  tables: {type: array, items: {$ref: "#/components/schemas/Table"}}
+                  sandbox: {type: boolean}
+        "404": {$ref: "#/components/responses/NotFound"}
+    post:
+      tags: [Tables]
+      operationId: uploadTables
+      summary: Import CSV files as tables
+      description: |
+        JSON `{csv, name?, file_name?, replace?}` or `multipart/form-data`
+        with CSV files and optional `name` (one file) and `replace` fields.
+        Errors carry the table error code (`bad_csv`, `conflict` 409,
+        `not_found` 404, `unavailable` 503, others 400).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [csv]
+              properties:
+                csv: {type: string}
+                name: {type: string}
+                file_name: {type: string}
+                replace: {type: boolean}
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                replace: {type: string, enum: ["true", "false", "1", "0"]}
+                file: {type: array, items: {type: string, format: binary}}
+      responses:
+        "201":
+          description: The imported tables.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tables]
+                properties:
+                  tables: {type: array, items: {$ref: "#/components/schemas/Table"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/projects/{id}/tables/{name}:
+    parameters:
+      - {$ref: "#/components/parameters/Id"}
+      - {name: name, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [Tables]
+      operationId: getTable
+      summary: A table with its first 20 rows
+      responses:
+        "200":
+          description: The table and a preview (values as text, null for SQL NULL).
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: "#/components/schemas/Table"}]
+                required: [preview]
+                properties:
+                  preview:
+                    type: array
+                    items: {type: array, items: {type: [string, "null"]}}
+                unevaluatedProperties: false
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [Tables]
+      operationId: deleteTable
+      responses:
+        "204": {description: Deleted.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  # --- Documents and search ---------------------------------------------------
+  /api/projects/{id}/documents:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Documents]
+      operationId: listDocuments
+      summary: The project's documents by path, with counts by status
+      responses:
+        "200":
+          description: The documents.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documents, counts]
+                properties:
+                  documents: {type: array, items: {$ref: "#/components/schemas/Document"}}
+                  counts:
+                    type: object
+                    required: [pending, indexing, ready, error]
+                    properties:
+                      pending: {type: integer}
+                      indexing: {type: integer}
+                      ready: {type: integer}
+                      error: {type: integer}
+        "404": {$ref: "#/components/responses/NotFound"}
+    post:
+      tags: [Documents]
+      operationId: uploadDocuments
+      summary: Add or replace .md/.mdx documents (indexed in the background)
+      description: |
+        JSON `{path, content}` or `{documents: [{path, content}, ...]}`, or
+        `multipart/form-data` with files, an optional `paths` field (JSON
+        array, one relative path per file, for folders) and an optional
+        `prefix`. At most 500 files of 4 MiB each; UTF-8 only. A document
+        whose content is unchanged is not re-indexed (`change: unchanged`).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - {$ref: "#/components/schemas/NewDocument"}
+                - type: object
+                  required: [documents]
+                  properties:
+                    documents: {type: array, items: {$ref: "#/components/schemas/NewDocument"}, minItems: 1, maxItems: 500}
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                paths: {type: string, description: JSON array of relative paths, one per file}
+                prefix: {type: string}
+                files: {type: array, items: {type: string, format: binary}}
+      responses:
+        "202":
+          description: Accepted; poll the documents list for status.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [documents]
+                properties:
+                  documents:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, path, status, change]
+                      properties:
+                        id: {type: integer}
+                        path: {type: string}
+                        status: {$ref: "#/components/schemas/DocumentStatus"}
+                        change: {type: string, enum: [created, updated, unchanged]}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/documents/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Documents]
+      operationId: getDocument
+      summary: A document with its outline, chunks and (on request) content
+      parameters:
+        - {name: content, in: query, schema: {type: string, enum: ["true", "1", "false", "0"]}, description: include the text}
+      responses:
+        "200":
+          description: The document.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DocumentDetail"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [Documents]
+      operationId: deleteDocument
+      summary: Delete a document with its chunks and tables
+      responses:
+        "204": {description: Deleted.}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/documents/{id}/reindex:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    post:
+      tags: [Documents]
+      operationId: reindexDocument
+      summary: Index the document again (`full` also re-embeds unchanged chunks)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full: {type: boolean, default: false}
+      responses:
+        "202":
+          description: The document, now pending.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Document"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/projects/{id}/search:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    post:
+      tags: [Documents]
+      operationId: searchProject
+      summary: Debug view of hybrid retrieval with every score
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [query]
+              properties:
+                query: {type: string, minLength: 1, maxLength: 4000}
+                k: {type: integer, minimum: 1, maximum: 50, description: passages kept (default the rerank_keep setting)}
+                rerank: {type: boolean, default: true}
+      responses:
+        "200":
+          description: Passages kept, all fused candidates, timings and the context block the model would get.
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: "#/components/schemas/SearchResult"}]
+                required: [context]
+                properties:
+                  context: {type: string}
+                unevaluatedProperties: false
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "500": {$ref: "#/components/responses/Internal"}
+
+  # --- Runs and analytics -----------------------------------------------------
+  /api/runs:
+    get:
+      tags: [Runs]
+      operationId: listRuns
+      summary: Engine runs (one per generate), newest first
+      parameters:
+        - {name: chat_id, in: query, schema: {type: integer}}
+        - {name: kind, in: query, schema: {$ref: "#/components/schemas/RunKind"}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        "200":
+          description: The runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs]
+                properties:
+                  runs: {type: array, items: {$ref: "#/components/schemas/RunSummary"}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/runs/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Runs]
+      operationId: getRun
+      responses:
+        "200":
+          description: The run with its aggregates (null until computed).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Run"}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/runs/{id}/frames:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Runs]
+      operationId: getRunFrames
+      summary: A range of the run's telemetry frames (binary, docs/contracts/telemetry.md)
+      parameters:
+        - {name: start, in: query, schema: {type: integer, minimum: 0, default: 0}}
+        - {name: count, in: query, schema: {type: integer, minimum: 0, maximum: 16384, default: 16384}}
+      responses:
+        "200":
+          description: |
+            `X-Frame-Count` frames of `X-Frame-Size` bytes each, starting at
+            frame `X-Frame-Start`, of `X-Frame-Total` (version `X-Frame-Version`).
+          headers:
+            X-Frame-Size: {schema: {type: integer}}
+            X-Frame-Start: {schema: {type: integer}}
+            X-Frame-Count: {schema: {type: integer}}
+            X-Frame-Total: {schema: {type: integer}}
+            X-Frame-Version: {schema: {type: integer}}
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404":
+          description: "`not_found` (no run) or `no_trace` (the run has no trace file)."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/runs/{id}/replay:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    post:
+      tags: [Runs]
+      operationId: replayRun
+      summary: Re-run a run's generate with its seed and compare the tokens
+      responses:
+        "200":
+          description: The comparison; the replay is a new run of kind `replay`.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/ReplayResult"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: "`not_replayable`, `mode_mismatch` or `cancelled`."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/analytics/experts:
+    get:
+      tags: [Analytics]
+      operationId: analyticsExperts
+      summary: Expert usage per layer visit over the filtered runs
+      parameters:
+        - {$ref: "#/components/parameters/RunFilterRun"}
+        - {$ref: "#/components/parameters/RunFilterChat"}
+        - {$ref: "#/components/parameters/RunFilterProject"}
+        - {$ref: "#/components/parameters/RunFilterFrom"}
+        - {$ref: "#/components/parameters/RunFilterTo"}
+        - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterLimit"}
+      responses:
+        "200":
+          description: Counts per visit and expert, by token class.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AnalyticsExperts"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/analytics/loop:
+    get:
+      tags: [Analytics]
+      operationId: analyticsLoop
+      summary: Looped-block statistics (router entropy, residual norms, pass-to-pass change)
+      parameters:
+        - {$ref: "#/components/parameters/RunFilterRun"}
+        - {$ref: "#/components/parameters/RunFilterChat"}
+        - {$ref: "#/components/parameters/RunFilterProject"}
+        - {$ref: "#/components/parameters/RunFilterFrom"}
+        - {$ref: "#/components/parameters/RunFilterTo"}
+        - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterLimit"}
+      responses:
+        "200":
+          description: Means per layer visit.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AnalyticsLoop"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/analytics/throughput:
+    get:
+      tags: [Analytics]
+      operationId: analyticsThroughput
+      summary: Where decode time goes, per stage and hop
+      parameters:
+        - {$ref: "#/components/parameters/RunFilterRun"}
+        - {$ref: "#/components/parameters/RunFilterChat"}
+        - {$ref: "#/components/parameters/RunFilterProject"}
+        - {$ref: "#/components/parameters/RunFilterFrom"}
+        - {$ref: "#/components/parameters/RunFilterTo"}
+        - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterLimit"}
+      responses:
+        "200":
+          description: Milliseconds per token by stage, GPU shares, speculative stats.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AnalyticsThroughput"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/analytics/coactivation:
+    get:
+      tags: [Analytics]
+      operationId: analyticsCoactivation
+      summary: Expert pairs chosen together at one layer visit (from trace files)
+      description: Give `visit` (0-47), or `layer` (0-23) with `pass` (1-3 for the looped layers 6-17, else 0).
+      parameters:
+        - {name: run_id, in: query, schema: {type: integer}}
+        - {name: chat_id, in: query, schema: {type: integer}}
+        - {name: project_id, in: query, schema: {type: integer}}
+        - {name: from, in: query, schema: {type: string, format: date-time}}
+        - {name: to, in: query, schema: {type: string, format: date-time}}
+        - {name: kind, in: query, schema: {type: string, default: chat}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, default: 50}}
+        - {name: visit, in: query, schema: {type: integer, minimum: 0, maximum: 47}}
+        - {name: layer, in: query, schema: {type: integer, minimum: 0, maximum: 23}}
+        - {name: pass, in: query, schema: {type: integer, minimum: 0, maximum: 3}}
+        - {name: top, in: query, schema: {type: integer, default: 200}}
+      responses:
+        "200":
+          description: The strongest pairs.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AnalyticsCoactivation"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+
+  # --- Live -------------------------------------------------------------------
+  /api/live:
+    get:
+      tags: [Live]
+      operationId: liveFeed
+      summary: Live telemetry as server-sent events (decimated frames, device readings, TPS)
+      responses:
+        "200":
+          description: A `stats` event at once, then `frame` events while tokens are decoded and `stats` every second.
+          content:
+            text/event-stream:
+              schema: {type: string}
+              x-sse-events:
+                stats: {$ref: "#/components/schemas/LiveStats"}
+                frame: {$ref: "#/components/schemas/LiveFrame"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  # --- System -----------------------------------------------------------------
+  /api/system:
+    get:
+      tags: [System]
+      operationId: getSystem
+      summary: Server, engines, the LLM engine's own status and plan, devices, queue
+      responses:
+        "200":
+          description: The system state.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/System"}
+  /api/system/engine/restart:
+    post:
+      tags: [System]
+      operationId: restartEngine
+      summary: Restart an engine
+      description: |
+        The LLM engine restarts through the queue (after the active turn)
+        unless `now`; the aux engine restarts at once. An immediate restart
+        answers with the engine's status once it is ready (503 if not).
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: {type: string, enum: [llm, aux], default: llm}
+                now: {type: boolean, default: false}
+      responses:
+        "200":
+          description: "The outcome (`ok: true`)."
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/EngineStatusOk"}
+                  - {$ref: "#/components/schemas/JobOutcome"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "503":
+          description: "The engine did not come back (status body with `ok: false`) or is unavailable (error)."
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - {$ref: "#/components/schemas/EngineStatusOk"}
+                  - {$ref: "#/components/schemas/Error"}
+  /api/system/context-mode:
+    post:
+      tags: [System]
+      operationId: setContextMode
+      summary: Switch the LLM engine's context mode (through the queue)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode: {$ref: "#/components/schemas/ContextMode"}
+                drafter: {type: [boolean, "null"], description: "MTP drafter on/off; null: the mode's default"}
+      responses:
+        "200":
+          description: The switch's outcome.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/JobOutcome"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/Conflict"}
+        "500": {$ref: "#/components/responses/Internal"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  # --- Settings ---------------------------------------------------------------
+  /api/settings:
+    get:
+      tags: [Settings]
+      operationId: getSettings
+      responses:
+        "200":
+          description: All settings (the web search key is never returned, only `api_key_set`).
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Settings"}
+    put:
+      tags: [Settings]
+      operationId: updateSettings
+      summary: Merge a partial settings object and apply what changed
+      description: |
+        Validated as a whole before anything changes. A changed
+        `context_mode` or `drafter` queues a mode switch; a changed
+        `kv_precision` or `telemetry.tier_b_every` queues an engine restart;
+        `telemetry.live_fps` applies at once. `applied` lists what was done.
+        `web_search.api_key` is write-only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/SettingsPatch"}
+      responses:
+        "200":
+          description: The settings after the change.
+          content:
+            application/json:
+              schema:
+                allOf: [{$ref: "#/components/schemas/Settings"}]
+                required: [applied]
+                properties:
+                  applied:
+                    type: array
+                    items:
+                      oneOf:
+                        - {type: string, enum: [live_fps]}
+                        - {type: object, required: [set_mode_job], properties: {set_mode_job: {type: integer}}}
+                        - {type: object, required: [restart_job], properties: {restart_job: {type: integer}}}
+                unevaluatedProperties: false
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "500": {$ref: "#/components/responses/Internal"}
+
+  # --- Prompts ----------------------------------------------------------------
+  /api/prompts:
+    get:
+      tags: [Prompts]
+      operationId: listPrompts
+      summary: Prompt versions by name, newest first
+      parameters:
+        - {name: name, in: query, schema: {type: string}, description: "only this name (persona, tools, summarise)"}
+      responses:
+        "200":
+          description: The versions with their run counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [prompts]
+                properties:
+                  prompts:
+                    type: array
+                    items:
+                      allOf: [{$ref: "#/components/schemas/PromptVersion"}]
+                      required: [runs]
+                      properties:
+                        runs: {type: integer}
+                      unevaluatedProperties: false
+    post:
+      tags: [Prompts]
+      operationId: createPrompt
+      summary: Add a prompt version (optionally active at once)
+      description: A `tools` body is a JSON object of tool name to description, over the built-in descriptions.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, body]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 100}
+                body: {type: string}
+                note: {type: string}
+                activate: {type: boolean, default: false}
+      responses:
+        "201":
+          description: The new version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromptVersion"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+  /api/prompts/{id}/activate:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    post:
+      tags: [Prompts]
+      operationId: activatePrompt
+      summary: Make a version the active one of its name
+      responses:
+        "200":
+          description: The activated version.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/PromptVersion"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  # --- Evaluation -------------------------------------------------------------
+  /api/evals:
+    get:
+      tags: [Evaluation]
+      operationId: getEvals
+      summary: The compiled-in evaluation set, the runner's status and the last 20 runs
+      responses:
+        "200":
+          description: Set, status, runs.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [set, status, runs]
+                properties:
+                  set: {$ref: "#/components/schemas/EvalSet"}
+                  status: {$ref: "#/components/schemas/EvalStatus"}
+                  runs: {type: array, items: {$ref: "#/components/schemas/EvalRun"}}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/evals/runs:
+    post:
+      tags: [Evaluation]
+      operationId: startEvalRun
+      summary: Start an evaluation run (one at a time)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/EvalRequest"}
+      responses:
+        "202":
+          description: Started; poll the run.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id]
+                properties:
+                  id: {type: integer}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409":
+          description: "`eval_running`: another run is in progress."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+  /api/evals/runs/{id}:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    get:
+      tags: [Evaluation]
+      operationId: getEvalRun
+      responses:
+        "200":
+          description: The run and its results so far.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run, results]
+                properties:
+                  run: {$ref: "#/components/schemas/EvalRun"}
+                  results: {type: array, items: {$ref: "#/components/schemas/EvalResult"}}
+        "404": {$ref: "#/components/responses/NotFound"}
+  /api/evals/runs/{id}/cancel:
+    parameters: [{$ref: "#/components/parameters/Id"}]
+    post:
+      tags: [Evaluation]
+      operationId: cancelEvalRun
+      responses:
+        "202":
+          description: Cancelling; the run ends after the current case.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [cancelling]
+                properties:
+                  cancelling: {type: boolean, const: true}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: "`not_running`."
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "503": {$ref: "#/components/responses/Unavailable"}
+
+  # --- Minimal chat page --------------------------------------------------------
+  /:
+    get:
+      tags: [Page]
+      operationId: chatPage
+      summary: The minimal chat page (until the Phase 3 frontend)
+      responses:
+        "200":
+          description: One self-contained HTML file.
+          content:
+            text/html: {schema: {type: string}}
+
+components:
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema: {type: integer, minimum: 1}
+
+    RunFilterRun: {name: run_id, in: query, schema: {type: integer}, description: one run of any kind}
+    RunFilterChat: {name: chat_id, in: query, schema: {type: integer}}
+    RunFilterProject: {name: project_id, in: query, schema: {type: integer}}
+    RunFilterFrom: {name: from, in: query, schema: {type: string, format: date-time}}
+    RunFilterTo: {name: to, in: query, schema: {type: string, format: date-time}}
+    RunFilterKind: {name: kind, in: query, schema: {type: string, default: chat}, description: "run kind; empty: all"}
+    RunFilterLimit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1000}}
+
+  responses:
+    BadRequest:
+      description: Malformed or invalid input.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: No such resource.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Conflict:
+      description: "`chat_busy` (a turn is queued or running), `conflict` (unique violation) or `cancelled`."
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Internal:
+      description: Server or engine error.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Unavailable:
+      description: The feature or engine is not available.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: {type: string}
+            message: {type: string}
+
+    Timestamp: {type: string, format: date-time}
+    NullableTimestamp: {type: [string, "null"], format: date-time}
+    ContextMode: {type: string, enum: [32k, 64k, 128k]}
+    Effort:
+      description: "A named effort or a number in [0, 0.99]."
+      oneOf:
+        - {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+        - {type: number, minimum: 0, maximum: 0.99}
+
+    # --- Health / system ------------------------------------------------------
+    Health:
+      type: object
+      required: [status, server, database, engines]
+      properties:
+        status: {type: string, enum: [ok, degraded]}
+        server:
+          type: object
+          required: [version, git_revision, pid, uptime_s]
+          properties:
+            version: {type: string}
+            git_revision: {type: string}
+            pid: {type: integer}
+            uptime_s: {type: number}
+        database:
+          type: object
+          required: [ok, latency_ms, schema_version, error]
+          properties:
+            ok: {type: boolean}
+            latency_ms: {type: [number, "null"]}
+            schema_version: {type: [integer, "null"]}
+            error: {type: [string, "null"]}
+        engines: {$ref: "#/components/schemas/Engines"}
+    Engines:
+      type: object
+      description: Supervisor status per enabled role.
+      properties:
+        llm: {$ref: "#/components/schemas/EngineStatus"}
+        aux: {$ref: "#/components/schemas/EngineStatus"}
+    EngineStatus:
+      type: object
+      required: [role, enabled, state, pid, socket, starts, consecutive_failures, last_exit, last_error, load_s,
+                 ready_for_s, last_ping_ms, missed_pings, hello, last_pong]
+      properties:
+        role: {type: string, enum: [llm, aux]}
+        enabled: {type: boolean}
+        state: {type: string, enum: [stopped, starting, ready, backoff, failed, stopping, unknown]}
+        pid: {type: [integer, "null"]}
+        socket: {type: string}
+        starts: {type: integer}
+        consecutive_failures: {type: integer}
+        last_exit: {type: [string, "null"], description: "how the last process ended, e.g. 'exit 4' or 'signal 9'"}
+        last_error: {type: [string, "null"]}
+        load_s: {type: number}
+        ready_for_s: {type: number}
+        last_ping_ms: {type: [number, "null"]}
+        missed_pings: {type: integer}
+        next_start_in_s: {type: number, description: only in state backoff}
+        hello:
+          description: The engine's hello frame (docs/contracts/ipc.md), null before the first.
+          type: [object, "null"]
+          additionalProperties: true
+        last_pong:
+          type: [object, "null"]
+          additionalProperties: true
+    EngineStatusOk:
+      allOf: [{$ref: "#/components/schemas/EngineStatus"}]
+      required: [ok]
+      properties:
+        ok: {type: boolean}
+      unevaluatedProperties: false
+    JobOutcome:
+      description: The result of a queued control job (mode switch, restart); `ok` is true on 200.
+      type: object
+      required: [ok]
+      properties:
+        ok: {type: boolean}
+      additionalProperties: true
+    Device:
+      type: object
+      required: [index, name, pci_bus_id, memory_used_mib, memory_total_mib, temperature_c, utilization_gpu, power_w]
+      properties:
+        index: {type: integer}
+        name: {type: string}
+        pci_bus_id: {type: string}
+        memory_used_mib: {type: number}
+        memory_total_mib: {type: number}
+        temperature_c: {type: [integer, "null"]}
+        utilization_gpu: {type: [integer, "null"]}
+        power_w: {type: [number, "null"]}
+    System:
+      type: object
+      required: [server, engines, llm, devices]
+      properties:
+        server:
+          type: object
+          required: [version, git_revision, pid, uptime_s, host, port]
+          properties:
+            version: {type: string}
+            git_revision: {type: string}
+            pid: {type: integer}
+            uptime_s: {type: number}
+            host: {type: string}
+            port: {type: integer}
+        engines: {$ref: "#/components/schemas/Engines"}
+        llm:
+          description: |
+            The LLM engine's `status` result (docs/contracts/ipc.md: hello
+            fields plus mode, max_ctx, global_kv, drafter, plan, ...), an
+            object with `error` when the call failed, or null when the engine
+            is not connected.
+          type: [object, "null"]
+          additionalProperties: true
+        devices: {type: array, items: {$ref: "#/components/schemas/Device"}}
+        devices_error: {type: string, description: when NVML is not available}
+        queue: {$ref: "#/components/schemas/Queue"}
+        live: {$ref: "#/components/schemas/LiveStats"}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+    QueueEntry:
+      type: object
+      required: [job_id, kind]
+      properties:
+        job_id: {type: integer}
+        kind: {type: string, description: "chat, replay, mode, restart, eval, ..."}
+        chat_id: {type: integer}
+        user_message_id: {type: integer}
+        waited_ms: {type: number}
+        running_ms: {type: number}
+      additionalProperties: true
+    Queue:
+      type: object
+      required: [active, waiting, preparing]
+      properties:
+        active:
+          oneOf: [{$ref: "#/components/schemas/QueueEntry"}, {type: "null"}]
+        waiting: {type: array, items: {$ref: "#/components/schemas/QueueEntry"}}
+        preparing: {type: array, items: {$ref: "#/components/schemas/QueueEntry"}, description: turns retrieving before they queue}
+
+    # --- Chats and messages ---------------------------------------------------
+    Chat:
+      type: object
+      required: [id, project_id, title, context_mode, reasoning_effort, web_search_enabled, created_at, updated_at,
+                 message_count]
+      properties:
+        id: {type: integer}
+        project_id: {type: [integer, "null"], description: "null: an ad hoc chat"}
+        title: {type: string}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+        reasoning_effort: {type: [string, "null"], description: "the chat's effort override as text (a name or a number); null: the setting"}
+        web_search_enabled: {type: boolean}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+        message_count: {type: integer}
+    ChatFields:
+      type: object
+      properties:
+        title: {type: string, maxLength: 500}
+        project_id: {type: [integer, "null"]}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+        reasoning_effort:
+          oneOf: [{$ref: "#/components/schemas/Effort"}, {type: "null"}]
+        web_search_enabled: {type: boolean}
+    NewMessage:
+      type: object
+      properties:
+        content: {type: string, maxLength: 4194304, description: required unless there are images}
+        images:
+          type: array
+          description: base64 strings, data URLs, or {data} objects holding either
+          items:
+            oneOf:
+              - {type: string}
+              - {type: object, required: [data], properties: {data: {type: string}}}
+        reasoning_effort:
+          oneOf: [{$ref: "#/components/schemas/Effort"}, {type: "null"}]
+        think_harder: {type: boolean, description: "this message only: the think_harder effort"}
+        max_tokens: {type: integer, minimum: 16, maximum: 131072}
+        sampling: {$ref: "#/components/schemas/Sampler"}
+    Image:
+      type: object
+      required: [id, mime, width, height, tokens, bytes, url]
+      properties:
+        id: {type: integer}
+        mime: {type: string}
+        width: {type: integer, description: size given to the engine}
+        height: {type: integer}
+        tokens: {type: integer}
+        bytes: {type: integer}
+        url: {type: string}
+    ToolCall:
+      type: object
+      required: [id, name, arguments, valid]
+      properties:
+        id: {type: string, description: "call_<round>_<n>"}
+        name: {type: string}
+        arguments: {description: "the parsed arguments (an object when valid)"}
+        valid: {type: boolean, description: arguments parsed and matched the tool's schema}
+        raw: {type: string, description: only when not valid}
+    StoredToolResult:
+      type: object
+      required: [ok, data, error, ms, tokens, arguments]
+      properties:
+        ok: {type: boolean}
+        data: {description: the tool's structured result}
+        error: {type: [string, "null"]}
+        ms: {type: number}
+        tokens: {type: integer}
+        arguments: {}
+        auto: {type: boolean, description: "the automatic rag_search before round 1"}
+    Message:
+      type: object
+      required: [id, role, content, reasoning, tool_calls, citations, status, error, pinned, run_id, created_at,
+                 turn_of, round, tool_call_id, tool_name, tool_result, summary_through, images]
+      properties:
+        id: {type: integer}
+        role: {type: string, enum: [system, user, assistant, tool]}
+        content: {type: string}
+        reasoning: {type: [string, "null"]}
+        tool_calls:
+          oneOf: [{type: array, items: {$ref: "#/components/schemas/ToolCall"}}, {type: "null"}]
+        citations:
+          oneOf: [{type: array, items: {$ref: "#/components/schemas/Passage"}}, {type: "null"}]
+        status: {type: string, enum: [complete, cancelled, error]}
+        error: {type: [string, "null"]}
+        pinned: {type: boolean, description: a history summary (spec 7.6)}
+        run_id: {type: [integer, "null"]}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        turn_of: {type: [integer, "null"], description: the user message whose turn produced it}
+        round: {type: [integer, "null"], description: "agent round; 0 is the automatic retrieval"}
+        tool_call_id: {type: [string, "null"]}
+        tool_name: {type: [string, "null"]}
+        tool_result:
+          oneOf: [{$ref: "#/components/schemas/StoredToolResult"}, {type: "null"}]
+        summary_through: {type: [integer, "null"], description: "summaries: the last message summarised"}
+        images: {type: array, items: {$ref: "#/components/schemas/Image"}}
+
+    # --- Projects, tables, documents -----------------------------------------
+    Project:
+      type: object
+      required: [id, name, description, settings, eval, created_at, updated_at, chat_count, document_count,
+                 table_count]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        settings: {type: object, additionalProperties: true}
+        eval: {type: boolean, description: the evaluation reference project}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+        chat_count: {type: integer}
+        document_count: {type: integer}
+        table_count: {type: integer}
+    ProjectFields:
+      type: object
+      properties:
+        name: {type: string, minLength: 1, maxLength: 200}
+        description: {type: string, maxLength: 10000}
+        settings: {type: object, additionalProperties: true}
+    Table:
+      type: object
+      required: [id, project_id, name, source, source_name, row_count, columns]
+      properties:
+        id: {type: integer}
+        project_id: {type: integer}
+        name: {type: string, description: the SQL name table_query uses}
+        source: {type: string, enum: [csv, markdown]}
+        source_name: {type: string}
+        document_id: {type: [integer, "null"], description: markdown tables}
+        row_count: {type: integer}
+        columns:
+          type: array
+          items:
+            type: object
+            required: [name, type, source_name]
+            properties:
+              name: {type: string}
+              type: {type: string}
+              source_name: {type: string}
+    DocumentStatus: {type: string, enum: [pending, indexing, ready, error]}
+    NewDocument:
+      type: object
+      required: [path, content]
+      properties:
+        path: {type: string, description: "relative path ending in .md, .mdx or .markdown"}
+        content: {type: string}
+    Document:
+      type: object
+      required: [id, project_id, path, title, kind, status, error, bytes, line_count, token_count, chunk_count,
+                 content_hash, created_at, updated_at, indexed_at]
+      properties:
+        id: {type: integer}
+        project_id: {type: integer}
+        path: {type: string}
+        title: {type: string}
+        kind: {type: string, enum: [md, mdx]}
+        status: {$ref: "#/components/schemas/DocumentStatus"}
+        error: {type: [string, "null"]}
+        bytes: {type: integer}
+        line_count: {type: integer}
+        token_count: {type: integer}
+        chunk_count: {type: integer}
+        content_hash: {type: string}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        updated_at: {$ref: "#/components/schemas/Timestamp"}
+        indexed_at: {$ref: "#/components/schemas/NullableTimestamp"}
+    DocumentDetail:
+      allOf: [{$ref: "#/components/schemas/Document"}]
+      required: [front_matter, outline, index_params, chunks]
+      properties:
+        front_matter: {type: object, additionalProperties: true}
+        outline:
+          type: array
+          items:
+            type: object
+            required: [line, level, title, section_end]
+            properties:
+              line: {type: integer}
+              level: {type: integer}
+              title: {type: string}
+              section_end: {type: integer}
+        index_params:
+          type: [object, "null"]
+          additionalProperties: true
+          description: chunking parameters of the last index
+        chunks:
+          type: array
+          items:
+            type: object
+            required: [id, ordinal, heading_path, line_start, line_end, token_count]
+            properties:
+              id: {type: integer}
+              ordinal: {type: integer}
+              heading_path: {type: array, items: {type: string}}
+              line_start: {type: integer}
+              line_end: {type: integer}
+              token_count: {type: integer}
+        content: {type: string, description: "with ?content=true"}
+      unevaluatedProperties: false
+    Passage:
+      description: A retrieved passage; `id` is its citation id `<document>:<line>`.
+      type: object
+      required: [id, chunk_id, document_id, ordinal, path, title, heading_path, line_start, line_end, tokens,
+                 dense_rank, sparse_rank, distance, text_rank, rrf, score]
+      properties:
+        id: {type: string, pattern: "^[0-9]+:[0-9]+$"}
+        chunk_id: {type: integer}
+        document_id: {type: integer}
+        ordinal: {type: integer}
+        path: {type: string}
+        title: {type: string}
+        heading_path: {type: array, items: {type: string}}
+        line_start: {type: integer}
+        line_end: {type: integer}
+        tokens: {type: integer}
+        dense_rank: {type: [integer, "null"]}
+        sparse_rank: {type: [integer, "null"]}
+        distance: {type: [number, "null"], description: cosine distance}
+        text_rank: {type: [number, "null"]}
+        rrf: {type: number}
+        score: {type: [number, "null"], description: rerank score}
+        text: {type: string, description: "search debug view and tool data only"}
+    RetrievalTimings:
+      type: object
+      required: [embed_ms, dense_ms, sparse_ms, fetch_ms, total_ms]
+      properties:
+        embed_ms: {type: number}
+        dense_ms: {type: number}
+        sparse_ms: {type: number}
+        fetch_ms: {type: number}
+        rerank_ms: {type: number, description: only when reranked}
+        total_ms: {type: number}
+    SearchResult:
+      type: object
+      required: [query, passages, dense_hits, sparse_hits, candidates_count, reranked, degraded, best_score, timings]
+      properties:
+        query: {type: string}
+        passages: {type: array, items: {$ref: "#/components/schemas/Passage"}}
+        candidates: {type: array, items: {$ref: "#/components/schemas/Passage"}, description: debug view only}
+        dense_hits: {type: integer}
+        sparse_hits: {type: integer}
+        candidates_count: {type: integer}
+        reranked: {type: boolean}
+        degraded: {type: [string, "null"], description: "why retrieval ran without a step (e.g. no aux engine)"}
+        best_score: {type: [number, "null"]}
+        timings: {$ref: "#/components/schemas/RetrievalTimings"}
+
+    # --- Runs and analytics ---------------------------------------------------
+    RunKind: {type: string, enum: [chat, replay, eval, summary]}
+    RunSummary:
+      type: object
+      required: [id, chat_id, kind, replay_of, engine_run_id, engine_build, plan_id, context_mode, stop_reason,
+                 prompt_tokens, output_tokens, reused_tokens, reasoning_effort, decode_tps, ttft_ms, frame_count,
+                 error, created_at, has_aggregates]
+      properties:
+        id: {type: integer}
+        chat_id: {type: [integer, "null"]}
+        kind: {$ref: "#/components/schemas/RunKind"}
+        replay_of: {type: [integer, "null"]}
+        engine_run_id: {type: [string, "null"]}
+        engine_build: {type: string}
+        plan_id: {type: [string, "null"]}
+        context_mode: {type: [string, "null"]}
+        stop_reason: {type: [string, "null"]}
+        prompt_tokens: {type: [integer, "null"]}
+        output_tokens: {type: [integer, "null"]}
+        reused_tokens: {type: [integer, "null"]}
+        reasoning_effort: {type: [string, "null"]}
+        decode_tps: {type: [number, "null"]}
+        ttft_ms: {type: [number, "null"]}
+        frame_count: {type: [integer, "null"]}
+        error: {type: [string, "null"]}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        has_aggregates: {type: boolean}
+    Run:
+      type: object
+      required: [id, chat_id, kind, replay_of, prompt_version_id, engine_run_id, engine_build, seed, sampler, plan_id,
+                 context_mode, reasoning_effort, stop_reason, prompt_tokens, output_tokens, reused_tokens, timings,
+                 error, trace_path, frame_count, created_at, message_id, replays, aggregates]
+      properties:
+        id: {type: integer}
+        chat_id: {type: [integer, "null"]}
+        kind: {$ref: "#/components/schemas/RunKind"}
+        replay_of: {type: [integer, "null"]}
+        prompt_version_id: {type: [integer, "null"]}
+        engine_run_id: {type: [string, "null"]}
+        engine_build: {type: string}
+        seed: {type: [integer, "null"]}
+        sampler: {type: object, additionalProperties: true, description: "the sampling sent to the engine, with seed"}
+        plan_id: {type: [string, "null"]}
+        context_mode: {type: [string, "null"]}
+        reasoning_effort: {type: [string, "null"]}
+        stop_reason: {type: [string, "null"]}
+        prompt_tokens: {type: [integer, "null"]}
+        output_tokens: {type: [integer, "null"]}
+        reused_tokens: {type: [integer, "null"]}
+        timings:
+          type: object
+          additionalProperties: true
+          description: the engine's done timings plus ttft_ms, total_ms, render_ms, server_queue_ms
+        error: {type: [string, "null"]}
+        trace_path: {type: [string, "null"]}
+        frame_count: {type: [integer, "null"]}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+        message_id: {type: [integer, "null"]}
+        replays: {type: array, items: {type: integer}}
+        aggregates:
+          oneOf:
+            - type: object
+              required: [loop_stats, throughput_breakdown, computed_at]
+              properties:
+                loop_stats: {type: object, additionalProperties: true}
+                throughput_breakdown: {type: object, additionalProperties: true}
+                computed_at: {$ref: "#/components/schemas/Timestamp"}
+            - {type: "null"}
+    ReplayResult:
+      type: object
+      required: [ok, match, first_mismatch, original_tokens, replay_tokens, exact_expected, stop_reason, run_id,
+                 replay_of, timings]
+      properties:
+        ok: {type: boolean}
+        match: {type: boolean}
+        first_mismatch: {type: [integer, "null"]}
+        original_tokens: {type: integer}
+        replay_tokens: {type: integer}
+        exact_expected: {type: boolean, description: "false when the original ran with speculation or images"}
+        stop_reason: {type: string}
+        run_id: {type: integer}
+        replay_of: {type: integer}
+        timings: {type: object, additionalProperties: true}
+    AnalyticsFilter:
+      type: object
+      required: [run_id, chat_id, project_id, from, to, kind, limit]
+      properties:
+        run_id: {type: [integer, "null"]}
+        chat_id: {type: [integer, "null"]}
+        project_id: {type: [integer, "null"]}
+        from: {type: [string, "null"]}
+        to: {type: [string, "null"]}
+        kind: {type: [string, "null"]}
+        limit: {type: integer}
+    AnalyticsExperts:
+      type: object
+      required: [runs, filter]
+      properties:
+        runs: {type: integer}
+        visits: {type: integer}
+        experts: {type: integer}
+        tokens: {type: object, additionalProperties: {type: integer}, description: tokens per class (all, answer, reasoning, tool_call)}
+        classes:
+          type: object
+          description: "per class: visits x experts counts, flattened row-major"
+          additionalProperties: {type: array, items: {type: integer}}
+        filter: {$ref: "#/components/schemas/AnalyticsFilter"}
+    AnalyticsLoop:
+      type: object
+      required: [runs, filter]
+      properties:
+        runs: {type: integer}
+        frames: {type: integer}
+        tier_b_frames: {type: integer}
+        router_entropy: {type: array, items: {type: number}}
+        resid_norm: {type: array, items: {type: number}}
+        loop_delta: {type: object, additionalProperties: true}
+        routing_overlap: {type: object, additionalProperties: true}
+        filter: {$ref: "#/components/schemas/AnalyticsFilter"}
+    AnalyticsThroughput:
+      type: object
+      required: [runs, filter]
+      properties:
+        runs: {type: integer}
+        tokens: {type: integer}
+        rounds: {type: integer}
+        ms_per_token: {type: object, additionalProperties: {type: number}}
+        gpu_share: {type: object, additionalProperties: {type: number}}
+        stage_ms_total: {type: number}
+        round_ms_total: {type: number}
+        wall_ms_per_token: {type: number}
+        tokens_per_s: {type: number}
+        speculative: {type: object, additionalProperties: true}
+        spill: {type: object, additionalProperties: true}
+        filter: {$ref: "#/components/schemas/AnalyticsFilter"}
+    AnalyticsCoactivation:
+      type: object
+      required: [visit, runs, frames, experts, pairs, filter]
+      properties:
+        visit: {type: integer}
+        layer: {type: integer}
+        pass: {type: integer}
+        runs: {type: integer}
+        frames: {type: integer}
+        experts: {type: array, items: {type: integer}, description: how often each expert was chosen}
+        pairs:
+          type: array
+          description: "[expert a, expert b, count], strongest first"
+          items: {type: array, items: {type: integer}, minItems: 3, maxItems: 3}
+        filter: {$ref: "#/components/schemas/AnalyticsFilter"}
+
+    # --- Live feed --------------------------------------------------------------
+    LiveStats:
+      type: object
+      description: Once a second, and on connect (the last one).
+      properties:
+        tps: {type: number}
+        frames: {type: integer, description: frames read from the ring}
+        lost: {type: integer, description: frames the ring overwrote before they were read}
+        ring: {type: boolean, description: the engine's shared-memory ring is attached}
+        devices: {type: array, items: {$ref: "#/components/schemas/Device"}}
+        engines:
+          type: object
+          additionalProperties: {type: string}
+          description: engine state per role
+    LiveFrame:
+      description: |
+        One decoded token's telemetry frame (docs/contracts/telemetry.md)
+        as JSON, decimated to telemetry.live_fps; `skipped` counts frames
+        dropped since the previous one.
+      type: object
+      required: [pos, token, experts, skipped]
+      properties:
+        pos: {type: integer}
+        token: {type: integer}
+        next: {type: integer}
+        flags: {type: integer}
+        mtp: {type: object, additionalProperties: true}
+        t2_layers: {type: integer}
+        kv_host_blocks: {type: integer}
+        stage_ms: {type: array, items: {type: number}}
+        hop_ms: {type: array, items: {type: number}}
+        round_ms: {type: number}
+        experts: {type: array, items: {type: array, items: {type: integer}}, description: 48 layer visits x top-k}
+        gates: {type: array, items: {type: array, items: {type: number}}}
+        router_entropy: {type: array, items: {type: number}}
+        resid_norm: {type: array, items: {type: number}}
+        loop_delta: {type: array, items: {type: array, items: {type: number}}}
+        attn_entropy: {type: array, items: {type: array, items: {type: number}}}
+        kv_rows: {type: integer}
+        skipped: {type: integer}
+
+    # --- Chat stream events (docs/contracts/sse.md) -----------------------------
+    EvQueue:
+      type: object
+      required: [job_id, position, waiting]
+      properties:
+        job_id: {type: integer}
+        position: {type: integer, description: "0: running next"}
+        waiting: {type: integer}
+    EvText:
+      type: object
+      required: [text]
+      properties:
+        text: {type: string}
+    EvStatus:
+      description: Progress of the turn; `state` says which fields follow.
+      type: object
+      required: [state]
+      properties:
+        state:
+          type: string
+          enum: [waiting_for_engine, switching_mode, retrieving, retrieved, retrieval_failed, summarising, summarised,
+                 prompt, round, prefill, generating, tool, saving]
+        engine: {type: string, description: "waiting_for_engine: the engine's state"}
+        from: {type: string, description: switching_mode}
+        to: {type: string, description: switching_mode}
+        message: {type: string, description: retrieval_failed}
+        ms: {type: number, description: retrieved}
+        passages: {type: integer, description: retrieved}
+        candidates: {type: integer, description: retrieved}
+        best_score: {type: [number, "null"], description: retrieved}
+        degraded: {type: [string, "null"], description: retrieved}
+        timings: {$ref: "#/components/schemas/RetrievalTimings"}
+        messages: {type: integer, description: summarising, summarised}
+        tokens: {type: integer, description: summarising}
+        parts: {type: integer, description: summarising}
+        summary_message_id: {type: integer, description: summarised}
+        summary_through: {type: integer, description: summarised}
+        round: {type: integer, description: "round, tool, and prefill/generating after round 1"}
+        prompt_tokens: {type: integer, description: prefill}
+        image_tokens: {type: integer, description: prefill with images}
+        ttft_ms: {type: number, description: generating}
+        id: {type: string, description: "tool: the call id"}
+        name: {type: string, description: "tool: the tool"}
+    EvToolCall:
+      allOf: [{$ref: "#/components/schemas/ToolCall"}]
+      required: [round]
+      properties:
+        round: {type: integer, description: "0: the automatic retrieval"}
+        message_id: {type: integer, description: "round 0: the stored assistant message"}
+      unevaluatedProperties: false
+    EvToolResult:
+      type: object
+      required: [id, name, round, ok, content, data, error, ms, tokens, message_id]
+      properties:
+        id: {type: string}
+        name: {type: string}
+        round: {type: integer}
+        ok: {type: boolean}
+        content: {type: string, description: what the model reads}
+        data: {description: "structured result (rag_search: a SearchResult)"}
+        error: {type: [string, "null"], description: "error code (e.g. bad_arguments, timeout)"}
+        ms: {type: number}
+        tokens: {type: integer}
+        message_id: {type: integer, description: the stored tool message}
+    EvStats:
+      description: "Once per turn, before done: the last round's figures and the turn fields; before error, only the round's figures."
+      type: object
+      required: [prompt_tokens, reused_tokens, prompt_from_cache, output_tokens, reasoning_tokens, answer_tokens,
+                 tool_call_tokens, max_tokens, max_tokens_clamped, context_mode, max_ctx, timings]
+      properties:
+        prompt_tokens: {type: integer}
+        reused_tokens: {type: integer}
+        prompt_from_cache: {type: boolean}
+        output_tokens: {type: integer}
+        reasoning_tokens: {type: integer}
+        answer_tokens: {type: integer}
+        tool_call_tokens: {type: integer}
+        max_tokens: {type: integer}
+        max_tokens_clamped: {type: boolean}
+        context_mode: {type: string}
+        max_ctx: {type: integer}
+        timings:
+          type: object
+          additionalProperties: true
+          description: queue_ms, prefill_ms, generate_ms, prefill_tps, decode_tps, render_ms, ttft_ms, total_ms, speculative, vision_ms
+        images:
+          type: object
+          required: [count, tokens]
+          properties:
+            count: {type: integer}
+            tokens: {type: integer}
+        turn:
+          type: object
+          required: [rounds, output_tokens, tool_calls, tool_ms, tool_result_tokens, history_tokens, total_ms]
+          properties:
+            rounds: {type: integer}
+            output_tokens: {type: integer}
+            tool_calls: {type: integer}
+            tool_ms: {type: number}
+            tool_result_tokens: {type: integer}
+            history_tokens: {type: integer}
+            total_ms: {type: number}
+            summary_message_id: {type: integer}
+        effort:
+          type: object
+          required: [value, source]
+          properties:
+            value: {$ref: "#/components/schemas/Effort"}
+            source: {type: string, enum: [message, think_harder, chat, project, adhoc], description: "where it came from; project/adhoc: the setting for that chat type"}
+        budget:
+          type: object
+          required: [context, system_tools, retrieved, output, history]
+          properties:
+            context: {type: integer}
+            system_tools: {type: integer}
+            retrieved: {type: integer}
+            output: {type: integer}
+            history: {type: integer}
+        tools: {type: array, items: {type: string}, description: tools offered this turn}
+        retrieval:
+          type: object
+          required: [ms, passages, candidates, best_score, degraded, timings]
+          properties:
+            ms: {type: number}
+            passages: {type: integer}
+            candidates: {type: integer}
+            best_score: {type: [number, "null"]}
+            degraded: {type: [string, "null"]}
+            timings: {$ref: "#/components/schemas/RetrievalTimings"}
+    EvDone:
+      description: The last event of a turn that was not an error.
+      type: object
+      required: [job_id, user_message_id, message_id, run_id, stop_reason]
+      properties:
+        job_id: {type: integer}
+        user_message_id: {type: integer}
+        message_id: {type: [integer, "null"], description: "the final assistant message; null when cancelled before it"}
+        run_id: {type: [integer, "null"]}
+        run_ids: {type: array, items: {type: integer}, description: one per round}
+        rounds: {type: integer}
+        stop_reason: {type: string, enum: [stop, length, cancelled, context, tool_limit]}
+        citations: {type: array, items: {$ref: "#/components/schemas/Passage"}, description: passages the answer cites}
+    EvError:
+      description: The last event of a turn that failed.
+      type: object
+      required: [code, message, job_id, user_message_id, message_id]
+      properties:
+        code:
+          type: string
+          description: "context_overflow, not_found, database, internal, engine_unavailable, engine_disconnected, engine_timeout, engine_protocol, or an engine error code (docs/contracts/ipc.md)"
+        message: {type: string}
+        job_id: {type: integer}
+        user_message_id: {type: integer}
+        message_id: {type: [integer, "null"]}
+
+    # --- Settings ---------------------------------------------------------------
+    Sampler:
+      type: object
+      properties:
+        temperature: {type: number, minimum: 0}
+        top_k: {type: integer, minimum: 0}
+        top_p: {type: number, minimum: 0, maximum: 1}
+        min_p: {type: number, minimum: 0, maximum: 1}
+        repeat_penalty: {type: number}
+        presence_penalty: {type: number}
+        frequency_penalty: {type: number}
+        penalty_last_n: {type: integer}
+        seed: {type: integer, description: "per message only"}
+    Settings:
+      type: object
+      required: [sampler, max_tokens, context_mode, drafter, kv_precision, reasoning_effort, agent, budget, web_search,
+                 table_query, retrieval, telemetry, vision]
+      properties:
+        sampler:
+          allOf: [{$ref: "#/components/schemas/Sampler"}]
+          required: [temperature, top_k, top_p, min_p, repeat_penalty, presence_penalty, frequency_penalty, penalty_last_n]
+        max_tokens: {type: integer}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+        drafter: {type: [boolean, "null"], description: "null: the mode's default"}
+        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        reasoning_effort:
+          type: object
+          required: [adhoc, project, think_harder]
+          properties:
+            adhoc: {$ref: "#/components/schemas/Effort"}
+            project: {$ref: "#/components/schemas/Effort"}
+            think_harder: {$ref: "#/components/schemas/Effort"}
+        agent:
+          type: object
+          required: [max_tool_rounds, tool_result_tokens, summary_tokens]
+          properties:
+            max_tool_rounds: {type: integer}
+            tool_result_tokens: {type: integer}
+            summary_tokens: {type: integer}
+        budget:
+          type: object
+          required: [system_tools, retrieved]
+          properties:
+            system_tools: {type: integer}
+            retrieved: {type: integer}
+        web_search:
+          type: object
+          required: [api_key_set, base_url, max_results, timeout_ms, fetch_max_chars]
+          properties:
+            api_key_set: {type: boolean}
+            base_url: {type: string}
+            max_results: {type: integer}
+            timeout_ms: {type: integer}
+            fetch_max_chars: {type: integer}
+        table_query:
+          type: object
+          required: [statement_timeout_ms, max_rows]
+          properties:
+            statement_timeout_ms: {type: integer}
+            max_rows: {type: integer}
+        retrieval:
+          type: object
+          required: [auto, chunk_tokens, chunk_overlap, dense_k, sparse_k, fuse_keep, rerank_keep, rerank_max_tokens,
+                     min_score, context_tokens, ef_search, follow_up_words, ts_config, query_instruction]
+          properties:
+            auto: {type: boolean, description: retrieve before round 1 in project chats}
+            chunk_tokens: {type: integer}
+            chunk_overlap: {type: integer}
+            dense_k: {type: integer}
+            sparse_k: {type: integer}
+            fuse_keep: {type: integer}
+            rerank_keep: {type: integer}
+            rerank_max_tokens: {type: integer}
+            min_score: {type: number}
+            context_tokens: {type: integer}
+            ef_search: {type: integer}
+            follow_up_words: {type: integer}
+            ts_config: {type: string}
+            query_instruction: {type: string}
+        telemetry:
+          type: object
+          required: [tier_b_every, live_fps]
+          properties:
+            tier_b_every: {type: integer}
+            live_fps: {type: integer}
+        vision:
+          type: object
+          required: [max_image_tokens]
+          properties:
+            max_image_tokens: {type: integer}
+    SettingsPatch:
+      description: Any subset of Settings (nested objects merge); `web_search.api_key` sets the key, `web_search.api_key_set` is read-only.
+      type: object
+      additionalProperties: false
+      properties:
+        sampler: {$ref: "#/components/schemas/Sampler"}
+        max_tokens: {type: integer}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+        drafter: {type: [boolean, "null"]}
+        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        reasoning_effort: {type: object}
+        agent: {type: object}
+        budget: {type: object}
+        web_search:
+          type: object
+          properties:
+            api_key: {type: string}
+            base_url: {type: string}
+            max_results: {type: integer}
+            timeout_ms: {type: integer}
+            fetch_max_chars: {type: integer}
+        table_query: {type: object}
+        retrieval: {type: object}
+        telemetry: {type: object}
+        vision: {type: object}
+
+    # --- Prompts ----------------------------------------------------------------
+    PromptVersion:
+      type: object
+      required: [id, name, body, active, note, created_at]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        body: {type: string}
+        active: {type: boolean}
+        note: {type: string}
+        created_at: {$ref: "#/components/schemas/Timestamp"}
+
+    # --- Evaluation ---------------------------------------------------------------
+    EvalSet:
+      type: object
+      required: [version, reference_project, documents, cases]
+      properties:
+        version: {type: string}
+        reference_project: {type: string}
+        documents: {type: integer}
+        cases:
+          type: array
+          items:
+            type: object
+            required: [name, category, project, question]
+            properties:
+              name: {type: string}
+              category: {type: string, enum: [retrieval, tool_use, formatting, refusal, long, multi_doc]}
+              project: {type: boolean}
+              question: {type: string}
+    EvalStatus:
+      type: object
+      required: [running]
+      properties:
+        running: {type: boolean}
+        run_id: {type: [integer, "null"]}
+        config: {type: integer, description: index of the configuration in progress}
+        case: {type: string}
+        done: {type: integer}
+        total: {type: integer}
+    EvalConfig:
+      type: object
+      properties:
+        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        context_mode: {$ref: "#/components/schemas/ContextMode"}
+    EvalRequest:
+      type: object
+      properties:
+        categories: {type: array, items: {type: string}}
+        cases: {type: array, items: {type: string}}
+        configs: {type: array, items: {$ref: "#/components/schemas/EvalConfig"}, maxItems: 4}
+    EvalRun:
+      type: object
+      required: [id, status, request, set_version, summary, error, started_at, finished_at]
+      properties:
+        id: {type: integer}
+        status: {type: string, enum: [running, done, cancelled, failed]}
+        request: {$ref: "#/components/schemas/EvalRequest"}
+        set_version: {type: string}
+        summary:
+          type: object
+          additionalProperties: true
+          description: "{configs: [per configuration: config, total, passed, rate, skipped, categories, tool_calls, citation_precision, expected_cited_rate, ttft_ms_mean, decode_tps_mean]}"
+        error: {type: [string, "null"]}
+        started_at: {$ref: "#/components/schemas/Timestamp"}
+        finished_at: {$ref: "#/components/schemas/NullableTimestamp"}
+    EvalResult:
+      type: object
+      required: [case, category, config, passed, score, answer, details, engine_build, prompt_version_id, run_id,
+                 created_at]
+      properties:
+        case: {type: string}
+        category: {type: string}
+        config: {type: object, additionalProperties: true, description: "kv_precision, context_mode, global_kv, index, prompt_versions"}
+        passed: {type: boolean}
+        score: {type: [number, "null"]}
+        answer: {type: string}
+        details:
+          type: object
+          additionalProperties: true
+          description: "checks, tools, tool_calls, citations, citation_precision, ttft_ms, decode_tps, total_ms, chat_id, error, stop_reason, retrieval, turn, prompt_tokens, rounds"
+        engine_build: {type: string}
+        prompt_version_id: {type: [integer, "null"]}
+        run_id: {type: [integer, "null"]}
+        created_at: {$ref: "#/components/schemas/Timestamp"}

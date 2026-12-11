@@ -30,12 +30,13 @@ cmake --build --preset release
 
 ## Tests
 
-Every test has a label: `unit` (no hardware), `cpu-model` (needs GGUF files under `~/models`, or `DOLI_MODEL_DIR`), `gpu`, `bench`.
+Every test has a label: `unit` (no hardware), `cpu-model` (needs GGUF files under `~/models`, or `DOLI_MODEL_DIR`), `gpu`, `bench`, `db` (a throw-away PostgreSQL database; setup in `deploy/postgres.md`).
 
 ```bash
 ctest --preset unit               # no hardware needed
 ctest --preset gpu                # needs the GPUs
 ctest --preset cpu-model          # reads the model files
+ctest --preset db                 # needs PostgreSQL + pgvector (deploy/postgres.md)
 ctest --preset all                # everything except benchmarks
 ctest --preset asan               # after: cmake --preset asan && cmake --build --preset asan
 ```
@@ -78,4 +79,4 @@ deploy/        toolchain pin, model files by phase; later systemd units
 docs/          spec, plan, inventory, milestone reports, contracts (wire formats)
 ```
 
-`server/` (Phase 2) and `web/` (Phase 3) are added on their own branches.
+`server/` (Phase 2): `doli-server`, the HTTP API, engine supervisor and data layer; see `deploy/postgres.md` and `deploy/systemd/`. `web/` (Phase 3) is added on its own branch.

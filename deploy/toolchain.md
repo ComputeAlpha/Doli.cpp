@@ -19,6 +19,10 @@ Volta. CMake refuses any toolkit other than 12.8 unless
 | spdlog | 1.12.0 | `libspdlog-dev` |
 | ccache | 4.9.1 | Optional |
 | clang-format | 18.1.3 | Optional |
+| Drogon | 1.9.14 | Built from source by `deploy/build-drogon.sh` into `~/.local/opt/doli-deps` (static, PostgreSQL only). 1.8.7 (`libdrogon-dev`) cannot stream SSE without blocking an IO thread. Without it, configure warns and skips doli-server and its HTTP tests |
+| libjpeg-turbo, libpng | 2.1.5, 1.6.43 | `libjpeg-turbo8-dev libpng-dev`; image input |
+| PostgreSQL | 16.16 | `postgresql-16`; client `libpq-dev` |
+| pgvector | 0.6.0 | `postgresql-16-pgvector`; HNSW needs ≥ 0.5 |
 
 ## Build targets
 
@@ -37,6 +41,11 @@ PCI bus order (`CUDA_DEVICE_ORDER=PCI_BUS_ID`) so they match `nvidia-smi`.
 ```bash
 sudo apt install build-essential g++-13 cmake ninja-build git \
   libgtest-dev libspdlog-dev ccache clang-format
+# doli-server (Phase 2): PostgreSQL 16 + pgvector, image codecs, Markdown parser
+sudo apt install libpq-dev libjpeg-turbo8-dev libpng-dev nlohmann-json3-dev libcmark-gfm-dev \
+  uuid-dev zlib1g-dev libssl-dev postgresql-16 postgresql-16-pgvector   # then deploy/postgres.md
+deploy/build-drogon.sh            # Drogon 1.9.14 + Trantor into ~/.local/opt/doli-deps (as yourself, not sudo)
+# libdrogon-dev (1.8.7) is no longer used: `sudo apt remove libdrogon-dev` is safe
 # CUDA 12.8 from NVIDIA's repository, pinned:
 sudo apt install cuda-toolkit-12-8
 sudo apt-mark hold cuda-toolkit-12-8 nvidia-driver-580

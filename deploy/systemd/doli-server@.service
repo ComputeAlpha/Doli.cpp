@@ -1,0 +1,45 @@
+# doli-server, run as the Unix user given after the @ (peer authentication
+# to PostgreSQL, models under that user's ~/models):
+#
+#   sudo cp deploy/systemd/doli-server@.service /etc/systemd/system/
+#   sudo cp deploy/doli-server.example.json /etc/doli/server.json   # then edit
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now doli-server@$USER
+#   journalctl -u doli-server@$USER -f
+#
+# Paths assume the build is installed under /opt/doli (packaging is M3.5).
+# Until then, point ExecStart and engines.binary at build/release/bin.
+#
+# The server starts and supervises both doli-engine roles itself (spec 4);
+# systemd only restarts the server. Engine output goes to the journal with
+# the server's unless engines.log_dir is set.
+
+[Unit]
+Description=Doli server (API, engine supervisor) for %i
+Documentation=file:///opt/doli/docs/doli_spec.md
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=simple
+User=%i
+# Engine sockets: /run/doli-%i (created and removed by systemd, mode 0700).
+RuntimeDirectory=doli-%i
+RuntimeDirectoryMode=0700
+StateDirectory=doli-%i
+ExecStart=/opt/doli/bin/doli-server --config /etc/doli/server.json \
+    --socket-dir /run/doli-%i --runs-dir /var/lib/doli-%i/runs
+# SIGTERM: the server stops listening, then shuts the engines down
+# (shutdown op, SIGTERM, then SIGKILL after engines.stop_timeout_ms).
+KillMode=mixed
+TimeoutStopSec=30
+Restart=on-failure
+RestartSec=2
+# Exit 1 (configuration) and 2 (command line) need a human.
+RestartPreventExitStatus=1 2
+# GPUs and pinned host memory for the LLM role.
+LimitMEMLOCK=infinity
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

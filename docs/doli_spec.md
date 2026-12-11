@@ -435,18 +435,23 @@ Drogon (HTTP, SSE, async PostgreSQL client), nlohmann/json or Drogon's JSON, spd
 
 | Area | Endpoints |
 |---|---|
-| Chats | `GET/POST /api/chats`, `GET/PATCH/DELETE /api/chats/{id}`, `GET /api/chats/{id}/messages` |
+| Chats | `GET/POST /api/chats`, `GET/PATCH/DELETE /api/chats/{id}`, `GET /api/chats/{id}/messages`, `GET /api/images/{id}` (an image attached to a user message) |
 | Generation | `POST /api/chats/{id}/messages` → SSE stream: `queue`, `status`, `reasoning`, `token`, `tool_call`, `tool_result`, `citation`, `stats`, `done`, `error` |
 | Control | `POST /api/generation/cancel`, `GET /api/queue` |
 | Projects | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` |
+| Tables | `GET/POST /api/projects/{id}/tables` (CSV upload), `GET/DELETE /api/projects/{id}/tables/{name}` (M2.2) |
 | Documents | `POST /api/projects/{id}/documents` (multipart .md/.mdx, folders), `GET /api/projects/{id}/documents`, `GET/DELETE /api/documents/{id}`, `POST /api/documents/{id}/reindex` |
 | Search | `POST /api/projects/{id}/search` (debug view of hybrid retrieval with scores) |
 | Runs | `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/frames` (binary, ranged), `POST /api/runs/{id}/replay` |
 | Analytics | `GET /api/analytics/experts`, `/coactivation`, `/loop`, `/throughput` with run/project/time filters |
 | Live | `GET /api/live` → SSE: token frames (decimated), device memory, temperatures, TPS |
-| System | `GET /api/system` (plan, devices, engine state), `POST /api/system/engine/restart`, `POST /api/system/context-mode` |
-| Settings | `GET/PUT /api/settings` (sampler defaults, context mode, web search key, telemetry tier B rate) |
+| System | `GET /api/health` (database and engines; always 200, `status` is `ok` or `degraded`), `GET /api/system` (plan, devices, engine state), `POST /api/system/engine/restart`, `POST /api/system/context-mode` |
+| Settings | `GET/PUT /api/settings` (sampler defaults, context mode, global KV precision `kv_precision` (M2.4), web search key, telemetry tier B rate) |
 | Prompts | `GET/POST /api/prompts`, `POST /api/prompts/{id}/activate` |
+| Evaluation | `GET /api/evals`, `POST /api/evals/runs`, `GET /api/evals/runs/{id}`, `POST /api/evals/runs/{id}/cancel` (added in M2.4; spec 8.4) |
+| Chat page | `GET /` — minimal chat page until the Phase 3 frontend (M2.4) |
+
+The contract for every endpoint is [`contracts/openapi.yaml`](contracts/openapi.yaml), with the event streams in [`contracts/sse.md`](contracts/sse.md) and recorded examples in [`contracts/fixtures/`](contracts/fixtures/) (M2.5). Errors are `{"error": {"code", "message"}}`; when PostgreSQL cannot be reached a request gets 503 `database_unavailable` within `database.timeout_ms` (default 5 s).
 
 Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and document tools bound to one project).
 
@@ -457,7 +462,7 @@ Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and docum
 1. Accept `.md` / `.mdx`. MDX: strip `import`/`export` lines and JSX blocks, keep prose and fenced code.
 2. Parse to a heading tree with cmark-gfm. Preserve front matter as metadata.
 3. Chunk by heading section with a token cap (default 512, overlap 64). Code fences and tables are never split mid-block where avoidable. Each chunk stores its heading path, line range and document id.
-4. Embed with Qwen3-Embedding-0.6B on CPU (1,024-dim vectors, document side without instruction prefix) **[verify]**.
+4. Embed with Qwen3-Embedding-0.6B on CPU (1,024-dim vectors, document side without instruction prefix; verified in M1.6, P2-b).
 5. Store text, `tsvector`, and vector in one transaction. Content hash per document allows incremental re-index.
 
 **Query**
@@ -481,9 +486,9 @@ Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and docum
 
 | Tool | Notes |
 |---|---|
-| `web_search(query)` | Ollama web search API. Enabled per chat; the model decides when to call it. Needs an API key in settings. The only outbound network call. **[verify]** endpoint and limits at implementation |
+| `web_search(query)` | Ollama web search API. Enabled per chat; the model decides when to call it. Needs an API key in settings. The only outbound network call. **[decision 2026-12-09]** `POST https://ollama.com/api/web_search` `{query, max_results ≤ 10}`, Bearer key; no published limits, so Doli caps result size and retries one 429 |
 | `web_fetch(url)` | Optional, same provider, same toggle |
-| `table_query(sql)` | **[decision, open]** Data analysis over CSV files and Markdown tables loaded into a per-project PostgreSQL schema, executed with a read-only role and statement timeout |
+| `table_query(sql)` | **[decision 2026-12-09]** Data analysis over CSV files and Markdown tables loaded into a per-project PostgreSQL schema, executed with a read-only role and statement timeout. CSV in M2.2, Markdown tables with ingest in M2.3. The role is a separate login per project (not `SET ROLE`), so SQL cannot switch back to the server's role |
 
 ### 7.6 Agent loop
 
@@ -652,7 +657,7 @@ Absolute TPS numbers are set after Phase 0 baselines; none are assumed here.
 
 ## 13. Open decisions
 
-1. Data analysis scope for `table_query`: CSV + Markdown tables via PostgreSQL as proposed, or something broader.
+1. ~~Data analysis scope for `table_query`~~: closed 2026-12-09, as proposed (7.5).
 2. KV snapshot to disk for instant chat switching: after Phase 6 or never.
 3. WebGL library: regl or three.js.
 4. Whether the embedding table lives in host RAM by default.
@@ -671,7 +676,7 @@ doli/
     tools/        # bench, validate, inventory, replay CLI
     tests/
   server/
-    api/  queue/  agent/  rag/  tools/  db/  supervisor/
+    api/  queue/  agent/  rag/  tools/  db/  supervisor/  config/
     migrations/
     tests/
   web/
