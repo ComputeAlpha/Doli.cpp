@@ -435,20 +435,23 @@ Drogon (HTTP, SSE, async PostgreSQL client), nlohmann/json or Drogon's JSON, spd
 
 | Area | Endpoints |
 |---|---|
-| Chats | `GET/POST /api/chats`, `GET/PATCH/DELETE /api/chats/{id}`, `GET /api/chats/{id}/messages` |
+| Chats | `GET/POST /api/chats`, `GET/PATCH/DELETE /api/chats/{id}`, `GET /api/chats/{id}/messages`, `GET /api/images/{id}` (an image attached to a user message) |
 | Generation | `POST /api/chats/{id}/messages` → SSE stream: `queue`, `status`, `reasoning`, `token`, `tool_call`, `tool_result`, `citation`, `stats`, `done`, `error` |
 | Control | `POST /api/generation/cancel`, `GET /api/queue` |
 | Projects | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` |
+| Tables | `GET/POST /api/projects/{id}/tables` (CSV upload), `GET/DELETE /api/projects/{id}/tables/{name}` (M2.2) |
 | Documents | `POST /api/projects/{id}/documents` (multipart .md/.mdx, folders), `GET /api/projects/{id}/documents`, `GET/DELETE /api/documents/{id}`, `POST /api/documents/{id}/reindex` |
 | Search | `POST /api/projects/{id}/search` (debug view of hybrid retrieval with scores) |
 | Runs | `GET /api/runs`, `GET /api/runs/{id}`, `GET /api/runs/{id}/frames` (binary, ranged), `POST /api/runs/{id}/replay` |
 | Analytics | `GET /api/analytics/experts`, `/coactivation`, `/loop`, `/throughput` with run/project/time filters |
 | Live | `GET /api/live` → SSE: token frames (decimated), device memory, temperatures, TPS |
-| System | `GET /api/system` (plan, devices, engine state), `POST /api/system/engine/restart`, `POST /api/system/context-mode` |
+| System | `GET /api/health` (database and engines; always 200, `status` is `ok` or `degraded`), `GET /api/system` (plan, devices, engine state), `POST /api/system/engine/restart`, `POST /api/system/context-mode` |
 | Settings | `GET/PUT /api/settings` (sampler defaults, context mode, global KV precision `kv_precision` (M2.4), web search key, telemetry tier B rate) |
 | Prompts | `GET/POST /api/prompts`, `POST /api/prompts/{id}/activate` |
 | Evaluation | `GET /api/evals`, `POST /api/evals/runs`, `GET /api/evals/runs/{id}`, `POST /api/evals/runs/{id}/cancel` (added in M2.4; spec 8.4) |
 | Chat page | `GET /` — minimal chat page until the Phase 3 frontend (M2.4) |
+
+The contract for every endpoint is [`contracts/openapi.yaml`](contracts/openapi.yaml), with the event streams in [`contracts/sse.md`](contracts/sse.md) and recorded examples in [`contracts/fixtures/`](contracts/fixtures/) (M2.5). Errors are `{"error": {"code", "message"}}`; when PostgreSQL cannot be reached a request gets 503 `database_unavailable` within `database.timeout_ms` (default 5 s).
 
 Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and document tools bound to one project).
 

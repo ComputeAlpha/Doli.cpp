@@ -1,0 +1,713 @@
+: doli
+
+event: queue
+data: {"job_id":1,"position":1,"waiting":1}
+
+event: status
+data: {"state":"prompt"}
+
+event: status
+data: {"state":"prefill","prompt_tokens":342}
+
+event: status
+data: {"state":"generating","ttft_ms":331.085386}
+
+event: reasoning
+data: {"text":"The"}
+
+event: reasoning
+data: {"text":" user"}
+
+event: reasoning
+data: {"text":" asks"}
+
+event: reasoning
+data: {"text":" \""}
+
+event: reasoning
+data: {"text":"In"}
+
+event: reasoning
+data: {"text":" three"}
+
+event: reasoning
+data: {"text":" short"}
+
+event: reasoning
+data: {"text":" bullet"}
+
+event: reasoning
+data: {"text":" points"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" why"}
+
+event: reasoning
+data: {"text":" do"}
+
+event: reasoning
+data: {"text":" bic"}
+
+event: reasoning
+data: {"text":"ycle"}
+
+event: reasoning
+data: {"text":" chains"}
+
+event: reasoning
+data: {"text":" wear"}
+
+event: reasoning
+data: {"text":" out"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":"\""}
+
+event: reasoning
+data: {"text":" This"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" necessarily"}
+
+event: reasoning
+data: {"text":" tied"}
+
+event: reasoning
+data: {"text":" to"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" But"}
+
+event: reasoning
+data: {"text":" I"}
+
+event: reasoning
+data: {"text":" have"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":" given"}
+
+event: reasoning
+data: {"text":" in"}
+
+event: reasoning
+data: {"text":" this"}
+
+event: reasoning
+data: {"text":" conversation"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" system"}
+
+event: reasoning
+data: {"text":" prompt"}
+
+event: reasoning
+data: {"text":" says"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" chat"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" pass"}
+
+event: reasoning
+data: {"text":"ages"}
+
+event: reasoning
+data: {"text":" given"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" have"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" tools"}
+
+event: reasoning
+data: {"text":" listed"}
+
+event: reasoning
+data: {"text":" explicitly"}
+
+event: reasoning
+data: {"text":" besides"}
+
+event: reasoning
+data: {"text":" mention"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" Ground"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" says"}
+
+event: reasoning
+data: {"text":" if"}
+
+event: reasoning
+data: {"text":" pass"}
+
+event: reasoning
+data: {"text":"ages"}
+
+event: reasoning
+data: {"text":" do"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" search"}
+
+event: reasoning
+data: {"text":" again"}
+
+event: reasoning
+data: {"text":" or"}
+
+event: reasoning
+data: {"text":" read"}
+
+event: reasoning
+data: {"text":" doc"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" However"}
+
+event: reasoning
+data: {"text":" this"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"specific"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" follow"}
+
+event: reasoning
+data: {"text":" format"}
+
+event: reasoning
+data: {"text":" exactly"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" three"}
+
+event: reasoning
+data: {"text":" short"}
+
+event: reasoning
+data: {"text":" bullet"}
+
+event: reasoning
+data: {"text":" points"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" nothing"}
+
+event: reasoning
+data: {"text":" around"}
+
+event: reasoning
+data: {"text":" it"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" No"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ations"}
+
+event: reasoning
+data: {"text":" since"}
+
+event: reasoning
+data: {"text":" none"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Answer"}
+
+event: reasoning
+data: {"text":" con"}
+
+event: reasoning
+data: {"text":"cise"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"\n\n"}
+
+event: reasoning
+data: {"text":"Need"}
+
+event: reasoning
+data: {"text":" ensure"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" extra"}
+
+event: reasoning
+data: {"text":" text"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"Bullet"}
+
+event: reasoning
+data: {"text":" points"}
+
+event: reasoning
+data: {"text":" exactly"}
+
+event: reasoning
+data: {"text":" three"}
+
+event: reasoning
+data: {"text":" short"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Why"}
+
+event: reasoning
+data: {"text":" chains"}
+
+event: reasoning
+data: {"text":" wear"}
+
+event: reasoning
+data: {"text":" out"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" friction"}
+
+event: reasoning
+data: {"text":"/"}
+
+event: reasoning
+data: {"text":"abras"}
+
+event: reasoning
+data: {"text":"ion"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" repeated"}
+
+event: reasoning
+data: {"text":" mesh"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" with"}
+
+event: reasoning
+data: {"text":" teeth"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" stretch"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" elong"}
+
+event: reasoning
+data: {"text":"ated"}
+
+event: reasoning
+data: {"text":" pin"}
+
+event: reasoning
+data: {"text":"s"}
+
+event: reasoning
+data: {"text":"/"}
+
+event: reasoning
+data: {"text":"roll"}
+
+event: reasoning
+data: {"text":"ers"}
+
+event: reasoning
+data: {"text":" and"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"worn"}
+
+event: reasoning
+data: {"text":" links"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" lubric"}
+
+event: reasoning
+data: {"text":"ation"}
+
+event: reasoning
+data: {"text":" loss"}
+
+event: reasoning
+data: {"text":"/"}
+
+event: reasoning
+data: {"text":"dirt"}
+
+event: reasoning
+data: {"text":"/"}
+
+event: reasoning
+data: {"text":"wear"}
+
+event: reasoning
+data: {"text":" and"}
+
+event: reasoning
+data: {"text":" corrosion"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Keep"}
+
+event: reasoning
+data: {"text":" short"}
+
+event: reasoning
+data: {"text":"."}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":" Repeat"}
+
+event: token
+data: {"text":"ed"}
+
+event: token
+data: {"text":" friction"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" abras"}
+
+event: token
+data: {"text":"ion"}
+
+event: token
+data: {"text":" against"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"sprocket"}
+
+event: token
+data: {"text":" teeth"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":"\n"}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":" Link"}
+
+event: token
+data: {"text":"/"}
+
+event: token
+data: {"text":"roll"}
+
+event: token
+data: {"text":"er"}
+
+event: token
+data: {"text":" wear"}
+
+event: token
+data: {"text":" causing"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":" elong"}
+
+event: token
+data: {"text":"ation"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" stretch"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":"\n"}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":" "}
+
+event: token
+data: {"text":"Dirt"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" moisture"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" poor"}
+
+event: token
+data: {"text":" lubric"}
+
+event: token
+data: {"text":"ation"}
+
+event: token
+data: {"text":" acceler"}
+
+event: token
+data: {"text":"ating"}
+
+event: token
+data: {"text":" corrosion"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" damage"}
+
+event: token
+data: {"text":"."}
+
+event: status
+data: {"state":"saving"}
+
+event: stats
+data: {"prompt_tokens":342,"reused_tokens":0,"prompt_from_cache":false,"output_tokens":237,"reasoning_tokens":188,"answer_tokens":42,"tool_call_tokens":0,"max_tokens":8192,"max_tokens_clamped":false,"context_mode":"64k","max_ctx":65536,"timings":{"queue_ms":0.01709,"prefill_ms":328.029617,"generate_ms":3278.679061,"prefill_tps":1042.5887855120106,"decode_tps":71.9802077633118,"server_queue_ms":0.01424,"render_ms":0.307033,"ttft_ms":331.084566,"total_ms":3609.647875,"speculative":{"drafted":0,"accepted":0}},"turn":{"rounds":1,"output_tokens":237,"tool_calls":0,"tool_ms":0.0,"tool_result_tokens":0,"history_tokens":17,"total_ms":3618.238996},"effort":{"value":"low","source":"chat"},"budget":{"context":65536,"system_tools":3072,"retrieved":12288,"output":8192,"history":41984},"tools":[]}
+
+event: done
+data: {"job_id":1,"citations":[],"user_message_id":1,"message_id":2,"run_id":1,"run_ids":[1],"rounds":1,"stop_reason":"stop"}
+

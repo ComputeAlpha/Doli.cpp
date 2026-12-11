@@ -3,6 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <sstream>
+
+#include <fstream>
+
+#include <filesystem>
+
 #include <map>
 
 #include "rag/chunker.h"
@@ -305,6 +311,53 @@ TEST(RagUnits, FollowUpQueryCarriesThePreviousQuestion) {
   // The previous message is clipped at a word boundary.
   const auto q = rag::follow_up_query(std::string(300, 'a') + " " + std::string(300, 'b'), "why?", 12);
   EXPECT_EQ(q, std::string(300, 'a') + "\nwhy?");
+}
+
+TEST(Markdown, TableInsideAListItemIsItsOwnBlock) {
+  const std::string text =
+      "# Wire\n\n1. First step.\n2. `done` with these fields:\n\n   | Field | Meaning |\n   |---|---|\n"
+      "   | a | one |\n   | b | two |\n\nAfter the table.\n";
+  const auto d = parse_document(text, false, "w.md");
+  ASSERT_EQ(d.tables.size(), 1u);
+  // No two blocks overlap, and they are in line order.
+  for (std::size_t k = 1; k < d.blocks.size(); ++k)
+    EXPECT_GT(d.blocks[k].line_start, d.blocks[k - 1].line_end) << k;
+  ChunkOptions o;
+  o.max_tokens = 512;
+  const auto chunks = chunk_document(d, words, o);
+  std::string all;
+  for (const auto& c : chunks) all += c.text + "\n";
+  EXPECT_EQ(all.find("| a | one |"), all.rfind("| a | one |"));  // the table once
+  EXPECT_NE(all.find("2. `done` with these fields:"), std::string::npos);
+}
+
+// Every Markdown file of this repository chunks into valid line ranges
+// (the chunks table checks line_end >= line_start), at several caps.
+TEST(Chunker, RepositoryDocsGiveValidRanges) {
+  namespace fs = std::filesystem;
+  int files = 0;
+  for (const char* dir : {"docs", "deploy", "eval"}) {
+    for (const auto& e : fs::recursive_directory_iterator(fs::path(DOLI_SOURCE_DIR) / dir)) {
+      const auto ext = e.path().extension();
+      if (ext != ".md" && ext != ".mdx") continue;
+      std::ifstream f(e.path());
+      std::stringstream ss;
+      ss << f.rdbuf();
+      const auto d = parse_document(ss.str(), ext == ".mdx", e.path().filename().string());
+      ++files;
+      for (int cap : {512, 128, 48}) {
+        ChunkOptions o;
+        o.max_tokens = cap;
+        o.overlap = cap / 8;
+        for (const auto& c : chunk_document(d, words, o)) {
+          ASSERT_GE(c.line_start, 1) << e.path() << " cap " << cap << ": " << c.text.substr(0, 200);
+          ASSERT_GE(c.line_end, c.line_start) << e.path() << " cap " << cap << ": " << c.text.substr(0, 200);
+          ASSERT_LE(c.line_end, static_cast<int>(d.lines.size())) << e.path();
+        }
+      }
+    }
+  }
+  EXPECT_GE(files, 25);
 }
 
 }  // namespace

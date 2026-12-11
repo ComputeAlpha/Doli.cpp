@@ -14,6 +14,7 @@
 //   regex_absent  "re"          the answer does not match
 //   cites         [path, ...]   the answer cites at least one passage of
 //                               these documents (precision is reported)
+//   cites_all     [path, ...]   the answer cites every one of these documents
 //   tools         [name, ...]   each tool was called by the model
 //   tools_any     [name, ...]   at least one of them was called
 //   no_tools      true          the model called no tool

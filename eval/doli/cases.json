@@ -102,6 +102,31 @@
     {"name": "long_needle_36k", "category": "long", "project": false,
      "long": {"tokens": 36000, "position": 0.7, "seed": 11},
      "question": "In the notes above there is one sentence about the east shed. What is its lock code?",
-     "expect": {"contains": [["4-7-1-9", "4719"]]}}
+     "expect": {"contains": [["4-7-1-9", "4719"]]}},
+    {"name": "long_needle_64k_mode", "category": "long", "project": false, "min_ctx": 65536,
+     "long": {"tokens": 51000, "position": 0.55, "seed": 19},
+     "question": "In the notes above there is one sentence about the east shed. What is its lock code?",
+     "expect": {"contains": [["4-7-1-9", "4719"]]}},
+    {"name": "long_needle_128k_mode", "category": "long", "project": false, "min_ctx": 131072,
+     "long": {"tokens": 108000, "position": 0.45, "seed": 23},
+     "question": "In the notes above there is one sentence about the east shed. What is its lock code?",
+     "expect": {"contains": [["4-7-1-9", "4719"]]}},
+
+    {"name": "multi_chair_first_aider", "category": "multi_doc", "project": true,
+     "question": "Who chaired the October board meeting, and is that person one of the workshop's trained first aiders?",
+     "expect": {"contains": ["Ines Okafor"], "regex": "(?i)\\b(yes|is (also )?(one of the|a) (trained )?first aider)",
+                "cites_all": ["meetings/2026-10-board-minutes.md", "policies/safety.mdx"]}},
+    {"name": "multi_full_service_2027", "category": "multi_doc", "project": true,
+     "question": "With the labour price rise the board approved, what will a full service cost from January 2027?",
+     "expect": {"contains": [["96.12", "96,12"]],
+                "cites_all": ["meetings/2026-10-board-minutes.md", "handbook/service-menu.md"]}},
+    {"name": "multi_chain_prices", "category": "multi_doc", "project": true,
+     "question": "What would a volunteer pay for an 11-speed chain, and what would a regular customer pay for one?",
+     "expect": {"contains": [["27.50", "27.5"], ["30.25"]],
+                "cites_all": ["inventory/parts-2026-q3.md", "volunteers/onboarding.md"]}},
+    {"name": "multi_truing_stand", "category": "multi_doc", "project": true,
+     "question": "What did the board agree to pay for the new truing stand, and within what lateral runout must a wheel trued on it end up?",
+     "expect": {"contains": ["640", "0.5 mm"],
+                "cites_all": ["meetings/2026-10-board-minutes.md", "guides/wheel-truing.md"]}}
   ]
 }

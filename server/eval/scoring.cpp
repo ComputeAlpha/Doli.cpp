@@ -80,7 +80,7 @@ std::vector<std::string> lines_of(const std::string& s) {
   return out;
 }
 
-const std::set<std::string> kChecks = {"contains", "absent",    "regex",    "regex_absent", "cites",
+const std::set<std::string> kChecks = {"contains", "absent",    "regex",    "regex_absent", "cites", "cites_all",
                                        "tools",    "tools_any", "no_tools", "refusal",      "bullets",
                                        "json_keys", "table",    "max_words", "max_sentences"};
 
@@ -198,7 +198,7 @@ void validate_expect(const json::Value& e) {
       }
     };
     if (k == "contains") strings(true);
-    else if (k == "absent" || k == "cites" || k == "tools" || k == "tools_any" || k == "json_keys") strings(false);
+    else if (k == "absent" || k == "cites" || k == "cites_all" || k == "tools" || k == "tools_any" || k == "json_keys") strings(false);
     else if (k == "regex" || k == "regex_absent") {
       if (!v.is_string()) throw std::invalid_argument("expect." + k + ": a string");
       try {
@@ -267,6 +267,18 @@ Score score(const json::Value& expect, const Outcome& o) {
                                                                       std::to_string(cited_paths.size()) +
                                                                       " citations from the expected documents";
       check("cites", s.cited_expected, detail);
+    } else if (k == "cites_all") {
+      int good = 0;
+      for (const auto& p : cited_paths)
+        for (const auto& w : v.as_array()) good += p == w.as_string();
+      if (!cited_paths.empty() && s.citation_precision < 0)
+        s.citation_precision = static_cast<double>(good) / static_cast<double>(cited_paths.size());
+      std::string missing;
+      for (const auto& p : v.as_array())
+        if (std::find(cited_paths.begin(), cited_paths.end(), p.as_string()) == cited_paths.end())
+          missing += (missing.empty() ? "" : ", ") + p.as_string();
+      if (missing.empty()) s.cited_expected = true;
+      check("cites_all", missing.empty(), missing.empty() ? "" : "not cited: " + missing);
     } else if (k == "tools" || k == "tools_any") {
       std::string missing;
       bool any = false;

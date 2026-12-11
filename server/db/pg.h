@@ -49,6 +49,10 @@ class PgResult {
 class PgConnection {
  public:
   // Connects (throws PgError). conninfo is a libpq connection string.
+  // Outside a transaction, a statement first checks that the server has not
+  // closed the connection (alive()) and connects again if it has, so a
+  // connection held across a PostgreSQL restart heals on its next use. A
+  // statement that fails is never retried.
   explicit PgConnection(const std::string& conninfo);
   ~PgConnection();
   PgConnection(const PgConnection&) = delete;
@@ -64,15 +68,22 @@ class PgConnection {
 
   // False once the connection is broken (server restart, network).
   bool ok() const noexcept;
+  // Like ok(), and also notices a socket the server closed while the
+  // connection sat idle (PostgreSQL restarted): reads what is pending
+  // without blocking. Outside a transaction only.
+  bool alive() noexcept;
 
  private:
   PgResult check(pg_result* r, const std::string& sql);
+  void connect();       // throws PgError; c_ is null on failure
+  void ensure_alive();  // reconnects when idle and closed by the server
+  std::string conninfo_;
   pg_conn* c_ = nullptr;
 };
 
-// A connection for one thread that reconnects when it finds the previous one
-// broken. A failed statement is not retried: the caller sees the error, and
-// the next call gets a fresh connection.
+// A connection for one thread, created on first use; the connection itself
+// reconnects in place (references to it stay valid). A failed statement is
+// not retried: the caller sees the error, and the next statement reconnects.
 class Db {
  public:
   explicit Db(std::string conninfo) : conninfo_(std::move(conninfo)) {}

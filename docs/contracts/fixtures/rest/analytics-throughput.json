@@ -1,0 +1,49 @@
+{
+  "runs": 7,
+  "tokens": 1360,
+  "rounds": 1360,
+  "ms_per_token": {
+    "head": 1.6018419580424532,
+    "pass1": 2.414599515760646,
+    "pass2": 2.9108035722199608,
+    "pass3": 2.929660980666385,
+    "prefix": 1.9621807771570543,
+    "sample": 0.0009838389724737841,
+    "suffix": 2.027684139416498,
+    "hop_core_edge": 0.2783590235583046,
+    "hop_edge_core": -0.13489135320719203
+  },
+  "gpu_share": {
+    "head": 0.11449711490150546,
+    "pass1": 0.17259173216752452,
+    "pass2": 0.2080596087465881,
+    "pass3": 0.20940750630339414,
+    "prefix": 0.14025356045376,
+    "suffix": 0.1449356365833052,
+    "hop_core_edge": 0.019896660181866324,
+    "hop_edge_core": -0.00964181933794376
+  },
+  "stage_ms_total": 19028.062535517754,
+  "round_ms_total": 19129.951230049133,
+  "wall_ms_per_token": 14.066140610330246,
+  "tokens_per_s": 71.09270607359029,
+  "speculative": {
+    "rounds": 0,
+    "drafted": 0,
+    "accepted": 0,
+    "acceptance": 0.0
+  },
+  "spill": {
+    "t2_layers_mean": 0.0,
+    "kv_host_blocks_max": 0
+  },
+  "filter": {
+    "run_id": null,
+    "chat_id": null,
+    "project_id": null,
+    "from": null,
+    "to": null,
+    "kind": "chat",
+    "limit": 1000
+  }
+}

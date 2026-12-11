@@ -254,17 +254,19 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Eval runner storing `eval_results` per engine build and prompt version; 8-bit vs FP16 KV quality A/B (spec risk table).
 - Minimal chat page (spec section 10 note): a single static HTML file served by the server for daily use and manual testing. Deliberately not part of the React app; deleted when Phase 3 lands.
 
-**Status (2026-12-11):** built and tested; nine decisions previewed in the report, waiting for you (gate thresholds, harder cases, built-in prompts by hash, KV `auto`, follow-up retrieval heuristic, `doc_grep` regex fallback, evaluation inside the server, keeping evaluation chats, chat page at `/`). Evaluation set: 8 reference documents, 31 cases; with the real models both FP16 and 8-bit global KV pass 31/31 (citation precision 0.96, no tool or grammar errors, 68–70 tok/s); the first run's 5 failures led to two general fixes (follow-up retrieval, `doc_grep` regex fallback) and four looser case checks. 237 unit+db tests pass 3×, clean under ASan/UBSan; real-model tests pass. Report: `docs/reports/m2.4-doli-eval.md`.
+**Status (2026-12-11):** done; decisions 1–9 accepted as recommended [decision 2026-12-11] (gate thresholds below; harder cases added and compared, see the report). Evaluation set: 8 reference documents, 37 cases (retrieval, tool use, formatting, refusal, multi-document, needles up to 124K tokens); 64k FP16, 64k 8-bit and 128k all pass every case. A chunker bug (tables inside list items) found and fixed. pgvector 1.0.0 in use (global HNSW index with iterative scans). 239 unit+db tests pass 3×, clean under ASan/UBSan; real-model tests pass. Report: `docs/reports/m2.4-doli-eval.md`.
 
 ### M2.5 Hand-off
 
 - Write and freeze `docs/contracts/openapi.yaml` and `docs/contracts/sse.md`; generate a typed client stub to prove the schema is complete.
 - Recorded SSE fixtures (chat stream, live feed) and sample frame-range files for frontend development without the GPU.
 
+**Status (2026-12-11):** done, decisions pending. OpenAPI (48 operations) and `sse.md` frozen, checked against the server by `test_api_contract` and against the real engines by `test_fixtures_engine`; TypeScript stub type-checks. Fixtures in `docs/contracts/fixtures/`. Latency report and the DB restart and cancel storm tests done (gate items 3 and 4); the DB restart test found and fixed three bugs (no database timeout, stale connections after a restart, test client EINTR). 243 unit+db tests pass 3×, 80 gpu/cpu-model tests pass. Report: `docs/reports/m2.5-hand-off.md`.
+
 ### Phase 2 gate (merge to `main`)
 
 1. All `unit`, `db` and integration tests pass; every 7.3 endpoint has at least one integration test.
-2. Retrieval evaluation passes agreed thresholds (set at M2.4 start); project chats cite correctly.
+2. Retrieval evaluation passes agreed thresholds; project chats cite correctly. **[decision 2026-12-11]** Thresholds: overall pass ≥ 90%, retrieval category ≥ 90%, expected document cited ≥ 90%, citation precision ≥ 0.90, refusal cases 100%, tool-call validity 100%, no grammar violations.
 3. Latency report: retrieval breakdown (embed/search/rerank), queue wait, TTFT through the API vs engine-direct.
 4. Failure tests: engine kill mid-generation, DB restart, cancel storm.
 5. Contracts frozen; fixtures committed.

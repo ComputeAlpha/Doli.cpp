@@ -16,6 +16,8 @@
 #include "chat/images.h"
 #include "common/json.h"
 #include "db/pg.h"
+#include "http_client.h"
+#include "server_fixture.h"
 #include "test_support.h"
 
 namespace doli::server {
@@ -25,235 +27,16 @@ using namespace std::chrono_literals;
 using test::Child;
 using test::eventually;
 
-// --- A small HTTP/1.1 client with SSE support -------------------------------------
+using test::Conn;
+using test::find_event;
+using test::J;
+using test::last_text;
+using test::request;
+using test::request_as;
+using test::Response;
+using test::SseEvent;
 
-struct SseEvent {
-  std::string event;
-  json::Value data;
-};
-
-struct Response {
-  int status = 0;
-  std::map<std::string, std::string> headers;  // lower-case names
-  std::string body;                            // de-chunked
-  std::vector<SseEvent> events;
-};
-
-class Conn {
- public:
-  explicit Conn(int port) {
-    fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    a.sin_port = htons(static_cast<std::uint16_t>(port));
-    if (::connect(fd_, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) {
-      ::close(fd_);
-      fd_ = -1;
-    }
-    timeval tv{20, 0};
-    if (fd_ >= 0) ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-  }
-  ~Conn() { close(); }
-  void close() {
-    if (fd_ >= 0) ::close(fd_);
-    fd_ = -1;
-  }
-  bool ok() const { return fd_ >= 0; }
-
-  void send(const std::string& method, const std::string& path, const std::string& body,
-            const std::string& ctype = "application/json") {
-    std::string req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n";
-    if (!body.empty() || method == "POST" || method == "PUT" || method == "PATCH") {
-      req += "Content-Type: " + ctype + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
-    }
-    req += "\r\n" + body;
-    ::send(fd_, req.data(), req.size(), MSG_NOSIGNAL);
-  }
-
-  // Reads the response. For SSE, on_event is called per event and may stop
-  // reading (return false); reading also stops after `done` or `error`.
-  Response read(const std::function<bool(const SseEvent&)>& on_event = {}) {
-    Response r;
-    std::string raw;
-    // Headers.
-    while (raw.find("\r\n\r\n") == std::string::npos) {
-      if (!fill(raw)) return r;
-    }
-    const auto sep = raw.find("\r\n\r\n");
-    std::istringstream hs(raw.substr(0, sep));
-    std::string line;
-    std::getline(hs, line);
-    if (line.size() >= 12) r.status = std::atoi(line.substr(9, 3).c_str());
-    while (std::getline(hs, line)) {
-      if (!line.empty() && line.back() == '\r') line.pop_back();
-      const auto c = line.find(':');
-      if (c == std::string::npos) continue;
-      std::string k = line.substr(0, c);
-      for (auto& ch : k) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-      r.headers[k] = line.substr(line.find_first_not_of(' ', c + 1));
-    }
-    raw.erase(0, sep + 4);
-    if (r.status == 204 || r.status == 304) return r;  // never a body
-    if (const auto cl = r.headers.find("content-length"); cl != r.headers.end()) {
-      const std::size_t want = std::stoul(cl->second);
-      while (raw.size() < want && fill(raw)) {
-      }
-      r.body = raw.substr(0, want);
-      return r;
-    }
-    const bool chunked = r.headers["transfer-encoding"] == "chunked";
-    const bool sse = r.headers["content-type"].rfind("text/event-stream", 0) == 0;
-    std::string text;  // decoded body not yet parsed as SSE
-    bool ended = false;
-    for (;;) {
-      if (chunked) {
-        // Decode whole chunks from raw; the zero-length chunk ends the body.
-        for (;;) {
-          const auto nl = raw.find("\r\n");
-          if (nl == std::string::npos) break;
-          const std::size_t len = std::stoul(raw.substr(0, nl), nullptr, 16);
-          if (len == 0) {
-            ended = true;
-            break;
-          }
-          if (raw.size() < nl + 2 + len + 2) break;
-          text += raw.substr(nl + 2, len);
-          raw.erase(0, nl + 2 + len + 2);
-        }
-      } else {
-        text += raw;
-        raw.clear();
-      }
-      if (sse) {
-        for (;;) {
-          const auto end = text.find("\n\n");
-          if (end == std::string::npos) break;
-          const std::string block = text.substr(0, end);
-          r.body += text.substr(0, end + 2);
-          text.erase(0, end + 2);
-          SseEvent ev;
-          std::istringstream bs(block);
-          std::string l;
-          bool has = false;
-          while (std::getline(bs, l)) {
-            if (l.rfind("event: ", 0) == 0) ev.event = l.substr(7);
-            if (l.rfind("data: ", 0) == 0) {
-              ev.data = json::parse(l.substr(6));
-              has = true;
-            }
-          }
-          if (!has) continue;  // a comment
-          r.events.push_back(ev);
-          if ((on_event && !on_event(ev)) || ev.event == "done" || ev.event == "error") return r;
-        }
-      }
-      if (ended || !fill(raw)) {
-        r.body += text;
-        return r;
-      }
-    }
-  }
-
- private:
-  bool fill(std::string& raw) {
-    char buf[8192];
-    const ssize_t n = ::recv(fd_, buf, sizeof buf, 0);
-    if (n <= 0) return false;
-    raw.append(buf, static_cast<std::size_t>(n));
-    return true;
-  }
-  int fd_ = -1;
-};
-
-Response request(int port, const std::string& method, const std::string& path, const std::string& body = {},
-                 const std::function<bool(const SseEvent&)>& on_event = {}) {
-  Conn c(port);
-  if (!c.ok()) return {};
-  const auto t0 = std::chrono::steady_clock::now();
-  c.send(method, path, body);
-  auto r = c.read(on_event);
-  const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-  if (ms > 2000 && !on_event) std::printf("[slow: %s %s -> %d in %.0f ms]\n", method.c_str(), path.c_str(), r.status, ms);
-  return r;
-}
-
-// A request with its own content type (multipart bodies).
-Response request_as(int port, const std::string& method, const std::string& path, const std::string& body,
-                    const std::string& ctype) {
-  Conn c(port);
-  if (!c.ok()) return {};
-  c.send(method, path, body, ctype);
-  return c.read();
-}
-
-json::Value J(const Response& r) { return json::parse(r.body); }
-
-std::string last_text(const Response& r, const std::string& event) {
-  std::string s;
-  for (const auto& e : r.events)
-    if (e.event == event) s += e.data.at("text").as_string();
-  return s;
-}
-
-const SseEvent* find_event(const Response& r, const std::string& name) {
-  for (const auto& e : r.events)
-    if (e.event == name) return &e;
-  return nullptr;
-}
-
-// --- The server under test ------------------------------------------------------------
-
-struct Server {
-  test::TempDir dir;
-  test::TempDatabase db;
-  int port = test::free_port();
-  std::unique_ptr<Child> child;
-
-  explicit Server(int token_ms = 2, bool aux = false) {
-    const auto cfg = dir.path() / "server.json";
-    std::ofstream(cfg) << R"({"engines": {"ping_interval_ms": 200, "ping_timeout_ms": 100,
-                              "restart": {"backoff_initial_ms": 50},
-                              "llm": {"args": ["--token-ms", ")"
-                       << token_ms << R"(", "--args-file", ")" << (dir.path() / "llm-args.txt").string()
-                       << R"("]}}})";
-    std::vector<std::string> args{test::server_bin(), "--config", cfg.string(), "--port", std::to_string(port), "--db",
-                                  db.conninfo(), "--engine-bin", test::fake_engine_bin(), "--socket-dir",
-                                  dir.path().string(), "--log-dir", (dir.path() / "logs").string(), "--runs-dir",
-                                  (dir.path() / "runs").string()};
-    if (!aux) args.push_back("--no-aux");  // the fake aux engine: embed, rerank (documents)
-    child = std::make_unique<Child>(args, dir.path() / "server.log");
-    const bool up = eventually(
-        [&] {
-          auto r = test::http_request(port, "GET", "/api/health");
-          return r && r->status == 200 && json::parse(r->body).at("status").as_string() == "ok";
-        },
-        10s);
-    EXPECT_TRUE(up) << log();
-  }
-  std::string log() const {
-    std::ifstream f(dir.path() / "server.log");
-    std::stringstream ss;
-    ss << f.rdbuf();
-    return ss.str();
-  }
-  std::int64_t new_chat(const std::string& body = "{}") {
-    const auto r = request(port, "POST", "/api/chats", body);
-    EXPECT_EQ(r.status, 201) << r.body;
-    return J(r).at("id").as_int();
-  }
-  Response say(std::int64_t chat, const std::string& text, const std::function<bool(const SseEvent&)>& on = {}) {
-    json::Value b = json::Object{};
-    b.set("content", text);
-    return request(port, "POST", "/api/chats/" + std::to_string(chat) + "/messages", json::dump(b), on);
-  }
-  json::Value get(const std::string& path) {
-    const auto r = request(port, "GET", path);
-    EXPECT_EQ(r.status, 200) << path << ": " << r.body;
-    return r.status == 200 ? J(r) : json::Value();
-  }
-  std::int64_t llm_pid() { return get("/api/system").at("engines").at("llm").at("pid").as_int(); }
-};
+using test::Server;
 
 class ServerApi : public ::testing::Test {
  protected:

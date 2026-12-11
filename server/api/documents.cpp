@@ -119,7 +119,7 @@ std::optional<std::vector<NewDoc>> parse_documents(const HttpRequestPtr& req, co
 
 void internal(const Callback& cb, const std::exception& e) {
   log::error("http: documents: {}", e.what());
-  cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+  cb(exception_response(e));
 }
 
 }  // namespace

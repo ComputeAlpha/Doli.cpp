@@ -136,6 +136,8 @@ void apply_json(Config& cfg, const json::Value& doc) {
           [&](const json::Value& x, const std::string& p) { cfg.db_conninfo = get_string(x, p); });
     rd.on("connections",
           [&](const json::Value& x, const std::string& p) { cfg.db_connections = get_int(x, p, 1, 64); });
+    rd.on("timeout_ms",
+          [&](const json::Value& x, const std::string& p) { cfg.db_timeout_ms = get_int(x, p, 100, 600000); });
     rd.run();
   });
   top.on("engines", [&](const json::Value& v, const std::string& w) {
@@ -241,6 +243,7 @@ json::Value to_json(const Config& cfg) {
   json::Value db = json::Object{};
   db.set("conninfo", has_password ? std::string("(contains a password; not shown)") : cfg.db_conninfo);
   db.set("connections", cfg.db_connections);
+  db.set("timeout_ms", cfg.db_timeout_ms);
 
   json::Value o = json::Object{};
   o.set("host", cfg.host);

@@ -1,11 +1,13 @@
 #include "api/http.h"
 
 #include <drogon/HttpAppFramework.h>
+#include <drogon/orm/Exception.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 
 #include <list>
 
 #include "common/log.h"
+#include "db/pg.h"
 
 namespace doli::server {
 
@@ -77,6 +79,17 @@ std::optional<std::int64_t> path_id(const std::string& s, const Callback& cb) {
   return v;
 }
 
+drogon::HttpResponsePtr exception_response(const std::exception& e) {
+  if (const auto* pe = dynamic_cast<const db::PgError*>(&e)) {
+    const auto& st = pe->sqlstate();
+    if (st.rfind("08", 0) == 0 || st == "57P01" || st == "57P02" || st == "57P03") {
+      log::warn("http: database unavailable: {}", e.what());
+      return json_error(drogon::k503ServiceUnavailable, "database_unavailable", e.what());
+    }
+  }
+  return json_error(drogon::k500InternalServerError, "internal", e.what());
+}
+
 drogon::HttpResponsePtr db_error_response(const drogon::orm::DrogonDbException& e) {
   std::string state;
   if (const auto* se = dynamic_cast<const drogon::orm::SqlError*>(&e.base())) state = se->sqlState();
@@ -85,6 +98,13 @@ drogon::HttpResponsePtr db_error_response(const drogon::orm::DrogonDbException& 
   if (state == "23503") return json_error(drogon::k404NotFound, "not_found", "a referenced row does not exist");
   if (state == "23514" || state == "22P02" || state == "22003" || state == "22007" || state == "22008") {
     return json_error(drogon::k400BadRequest, "bad_request", msg);
+  }
+  // No connection (PostgreSQL down or restarting): temporary.
+  if (dynamic_cast<const drogon::orm::TimeoutError*>(&e) != nullptr ||
+      dynamic_cast<const drogon::orm::BrokenConnection*>(&e.base()) != nullptr || state.rfind("08", 0) == 0 ||
+      state == "57P01" || state == "57P03") {
+    log::warn("http: database unavailable: {}", msg);
+    return json_error(drogon::k503ServiceUnavailable, "database_unavailable", msg);
   }
   log::error("http: database: {}", msg);
   return json_error(drogon::k500InternalServerError, "database", msg);
@@ -124,7 +144,7 @@ void sql_exec(AppContext& ctx, const SharedCallback& cb, const std::string& sql,
     try {
       then(r);
     } catch (const std::exception& e) {
-      (*cb)(json_error(drogon::k500InternalServerError, "internal", e.what()));
+      (*cb)(exception_response(e));
     }
   };
   binder >> [cb](const drogon::orm::DrogonDbException& e) { (*cb)(db_error_response(e)); };

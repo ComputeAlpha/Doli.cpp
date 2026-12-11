@@ -57,6 +57,8 @@ TEST(EvalScoring, CitationsAndPrecision) {
   EXPECT_TRUE(s.passed);
   EXPECT_TRUE(s.cited_expected);
   EXPECT_DOUBLE_EQ(s.citation_precision, 0.5);
+  EXPECT_FALSE(run(R"({"cites_all": ["handbook/opening-hours.md", "policies/safety.mdx"]})", o).passed);
+  EXPECT_TRUE(run(R"({"cites_all": ["handbook/opening-hours.md", "policies/warranty.md"]})", o).passed);
   const auto none = run(R"({"cites": ["handbook/opening-hours.md"]})", answer("Saturday 9 to 2."));
   EXPECT_FALSE(none.passed);
   EXPECT_DOUBLE_EQ(none.citation_precision, -1);
@@ -147,7 +149,8 @@ TEST(EvalSet, BuiltinSetIsComplete) {
   EXPECT_GE(cats["tool_use"], 5);
   EXPECT_GE(cats["formatting"], 4);
   EXPECT_GE(cats["refusal"], 4);
-  EXPECT_EQ(cats["long"], 2);
+  EXPECT_EQ(cats["long"], 4);
+  EXPECT_GE(cats["multi_doc"], 4);
 }
 
 TEST(EvalSet, RejectsBadCases) {

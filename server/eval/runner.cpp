@@ -72,6 +72,10 @@ double mean(const std::vector<double>& v) {
 
 json::Value num_or_null(double v) { return v < 0 ? json::Value() : json::Value(v); }
 
+std::int64_t mode_ctx(const std::string& m) {
+  return m == "32k" ? 32768 : m == "64k" ? 65536 : m == "128k" ? 131072 : 0;
+}
+
 }  // namespace
 
 json::Value RunRequest::to_json() const {
@@ -108,9 +112,15 @@ RunRequest parse_request(const json::Value& body, const EvalSet& set) {
       for (const auto& c : v.as_array()) {
         if (!c.is_object()) throw std::invalid_argument("configs: objects");
         for (const auto& [ck, cv] : c.as_object()) {
-          if (ck != "kv_precision") throw std::invalid_argument("configs: unknown field " + ck);
-          if (!cv.is_string() || (cv.as_string() != "auto" && cv.as_string() != "f16" && cv.as_string() != "q8_0"))
-            throw std::invalid_argument("configs.kv_precision: auto, f16 or q8_0");
+          if (ck == "kv_precision") {
+            if (!cv.is_string() || (cv.as_string() != "auto" && cv.as_string() != "f16" && cv.as_string() != "q8_0"))
+              throw std::invalid_argument("configs.kv_precision: auto, f16 or q8_0");
+          } else if (ck == "context_mode") {
+            if (!cv.is_string() || mode_ctx(cv.as_string()) == 0)
+              throw std::invalid_argument("configs.context_mode: 32k, 64k or 128k");
+          } else {
+            throw std::invalid_argument("configs: unknown field " + ck);
+          }
         }
         r.configs.push_back(c);
       }
@@ -305,18 +315,32 @@ bool EvalRunner::wait_indexed(db::PgConnection& c, std::int64_t project, std::st
 
 bool EvalRunner::apply_config(const json::Value& config, std::string& error) {
   if (!s_.settings) return true;
-  const auto* kv = config.find("kv_precision");
-  if (!kv) return true;
-  if (s_.settings->get().at("kv_precision").as_string() == kv->as_string()) return true;
+  const json::Value cur = s_.settings->get();
   json::Value patch = json::Object{};
-  patch.set("kv_precision", *kv);
+  bool kv_changed = false, mode_changed = false;
+  if (const auto* kv = config.find("kv_precision"); kv && cur.at("kv_precision").as_string() != kv->as_string()) {
+    patch.set("kv_precision", *kv);
+    kv_changed = true;
+  }
+  if (const auto* m = config.find("context_mode"); m && cur.at("context_mode").as_string() != m->as_string()) {
+    patch.set("context_mode", *m);
+    mode_changed = true;
+  }
+  if (!kv_changed && !mode_changed) return true;
   s_.settings->update(patch);
+  const json::Value now = s_.settings->get();
   auto done = std::make_shared<std::promise<json::Value>>();
-  s_.queue->submit(std::make_shared<RestartJob>(s_, "evaluation: kv_precision " + kv->as_string(),
-                                                [done](const json::Value& o) { done->set_value(o); }));
+  auto cb = [done](const json::Value& o) { done->set_value(o); };
+  // The engine's flags carry both, so a KV change restarts it in the new
+  // mode; a mode change alone is a set_mode.
+  if (kv_changed) {
+    s_.queue->submit(std::make_shared<RestartJob>(s_, "evaluation: " + json::dump(patch), cb));
+  } else {
+    s_.queue->submit(std::make_shared<ModeJob>(s_, now.at("context_mode").as_string(), now.at("drafter"), cb));
+  }
   const auto o = done->get_future().get();
   if (!o.at("ok").as_bool()) {
-    error = "restart for kv_precision " + kv->as_string() + " failed: " + o.at("message").as_string();
+    error = "applying " + json::dump(patch) + " failed: " + o.at("message").as_string();
     return false;
   }
   return true;
@@ -326,9 +350,10 @@ EvalRunner::CaseRun EvalRunner::run_case(db::PgConnection& c, std::int64_t run_i
                                          const EvalCase& e) {
   CaseRun cr;
   const auto chat = std::stoll(
-      c.exec("INSERT INTO chats (title, project_id, eval_run_id) VALUES ($1, $2, $3) RETURNING id",
+      c.exec("INSERT INTO chats (title, project_id, eval_run_id, context_mode) VALUES ($1, $2, $3, $4) RETURNING id",
              Params{"eval: " + e.name, e.project ? std::optional<std::string>(std::to_string(project)) : std::nullopt,
-                    std::to_string(run_id)})
+                    std::to_string(run_id),
+                    s_.settings ? s_.settings->get().at("context_mode").as_string() : std::string("64k")})
           .at(0, 0));
   cr.chat_id = chat;
   std::vector<std::string> messages = e.turns;
@@ -457,7 +482,11 @@ void EvalRunner::run(std::int64_t id, RunRequest req) {
     const bool any_project = std::any_of(cases.begin(), cases.end(), [](const EvalCase* e) { return e->project; });
     if (any_project && !wait_indexed(c, project, index_error) && !cancelled()) throw std::runtime_error(index_error);
     if (!index_error.empty()) summary.set("index_warning", index_error);
-    const std::string kv_before = s_.settings ? s_.settings->get().at("kv_precision").as_string() : "auto";
+    json::Value before = json::Object{};
+    if (s_.settings) {
+      before.set("kv_precision", s_.settings->get().at("kv_precision"));
+      before.set("context_mode", s_.settings->get().at("context_mode"));
+    }
     json::Value per = json::Array{};
     for (std::size_t ci = 0; ci < req.configs.size() && !cancelled(); ++ci) {
       {
@@ -477,8 +506,16 @@ void EvalRunner::run(std::int64_t id, RunRequest req) {
         log::warn("eval: engine status: {}", ex.what());
       }
       std::vector<CaseResult> results;
+      const std::int64_t ctx = s_.settings ? mode_ctx(s_.settings->get().at("context_mode").as_string()) : 0;
+      json::Value skipped = json::Array{};
       for (const EvalCase* e : cases) {
         if (cancelled()) break;
+        if (e->min_ctx > 0 && ctx > 0 && ctx < e->min_ctx) {
+          skipped.push_back(e->name);
+          std::lock_guard lk(mu_);
+          ++done_;
+          continue;
+        }
         {
           std::lock_guard lk(mu_);
           current_case_ = e->name;
@@ -491,7 +528,7 @@ void EvalRunner::run(std::int64_t id, RunRequest req) {
         res.category = e->category;
         res.passed = sc.passed;
         res.citation_precision = sc.citation_precision;
-        res.has_cites_check = e->expect.find("cites") != nullptr;
+        res.has_cites_check = e->expect.find("cites") != nullptr || e->expect.find("cites_all") != nullptr;
         res.cited_expected = sc.cited_expected;
         res.tool_calls = static_cast<std::int64_t>(cr.outcome.tools.size());
         res.tool_errors = cr.outcome.tool_errors;
@@ -532,8 +569,10 @@ void EvalRunner::run(std::int64_t id, RunRequest req) {
         ++done_;
       }
       json::Value s = summarize(results);
+      s.set("skipped", skipped);
       json::Value cfg = config;
       cfg.set("global_kv", global_kv);
+      if (s_.settings) cfg.set("context_mode", s_.settings->get().at("context_mode"));
       s.set("config", cfg);
       per.push_back(s);
       json::Value partial = json::Object{};
@@ -542,11 +581,9 @@ void EvalRunner::run(std::int64_t id, RunRequest req) {
     }
     summary.set("configs", per);
     // Back to the settings the run found.
-    if (s_.settings && s_.settings->get().at("kv_precision").as_string() != kv_before) {
-      json::Value back = json::Object{};
-      back.set("kv_precision", kv_before);
-      std::string ignored;
-      if (!apply_config(back, ignored)) log::warn("eval: restoring kv_precision: {}", ignored);
+    if (s_.settings) {
+      std::string err;
+      if (!apply_config(before, err)) log::warn("eval: restoring the settings: {}", err);
     }
     if (cancelled()) status = "cancelled";
   } catch (const std::exception& ex) {

@@ -285,7 +285,7 @@ void post_message(AppContext& ctx, const HttpRequestPtr& req, Callback cb, std::
     } catch (const std::exception& e) {
       s.busy.release(chat_id);
       log::error("http: new message for chat {}: {}", chat_id, e.what());
-      cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+      cb(exception_response(e));
     }
   });
 }
@@ -405,9 +405,7 @@ void register_chat_routes(AppContext& ctx) {
                      return;
                    }
                    if (ctx.serving) ctx.serving->tokens.erase(id);
-                   auto resp = drogon::HttpResponse::newHttpResponse();
-                   resp->setStatusCode(drogon::k204NoContent);
-                   (*scb)(resp);
+                   (*scb)(drogon::HttpResponse::newHttpResponse(drogon::k204NoContent, drogon::CT_NONE));
                  });
       },
       {Delete});
@@ -473,7 +471,7 @@ void register_chat_routes(AppContext& ctx) {
             resp->setBody(base64_decode(r.at(0, 1)));
             cb(resp);
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },

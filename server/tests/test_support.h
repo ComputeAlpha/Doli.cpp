@@ -7,16 +7,19 @@
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <signal.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
@@ -66,6 +69,8 @@ class TempDatabase {
     static std::atomic<int> counter{0};
     name_ = "doli_test_" + std::to_string(::getpid()) + "_" + std::to_string(counter++);
     db::PgConnection admin(admin_conninfo());
+    static std::once_flag swept;
+    std::call_once(swept, [&] { drop_stale(admin); });
     admin.exec("CREATE DATABASE " + admin.quote_ident(name_));
   }
   ~TempDatabase() {
@@ -80,6 +85,25 @@ class TempDatabase {
   std::string conninfo() const { return "dbname=" + name_; }
 
  private:
+  // Drops databases left behind by test processes that are gone (killed, or
+  // crashed before the destructor ran): doli_test_<pid>_<n> where no process
+  // <pid> exists on this machine. Errors are ignored.
+  static void drop_stale(db::PgConnection& admin) {
+    try {
+      const auto r = admin.exec("SELECT datname FROM pg_database WHERE datname ~ '^doli_test_[0-9]+_[0-9]+$'");
+      for (int i = 0; i < r.rows(); ++i) {
+        const auto name = r.at(i, 0);
+        const auto pid = std::stol(name.substr(10, name.find('_', 10) - 10));
+        if (pid == ::getpid() || ::kill(static_cast<pid_t>(pid), 0) == 0 || errno != ESRCH) continue;
+        try {
+          admin.exec("DROP DATABASE IF EXISTS " + admin.quote_ident(name) + " WITH (FORCE)");
+        } catch (const std::exception&) {
+        }
+      }
+    } catch (const std::exception&) {
+    }
+  }
+
   std::string name_;
 };
 
@@ -101,8 +125,15 @@ class Child {
     std::vector<char*> argv;
     for (auto& a : args) argv.push_back(a.data());
     argv.push_back(nullptr);
+    const pid_t parent = ::getpid();
     pid_ = ::fork();
     if (pid_ == 0) {
+      // When the test process dies without running the destructor (a crash,
+      // a timeout kill), the server gets SIGTERM and stops its engines rather
+      // than holding the GPUs. (Sent when the forking thread exits: create
+      // children from the test's main thread.)
+      ::prctl(PR_SET_PDEATHSIG, SIGTERM);
+      if (::getppid() != parent) ::_exit(127);
       if (!log.empty()) {
         if (std::FILE* f = std::freopen(log.c_str(), "a", stderr)) ::dup2(::fileno(f), STDOUT_FILENO);
       }
@@ -213,7 +244,10 @@ inline std::optional<HttpReply> http_request(int port, const std::string& method
   std::string raw;
   char buf[4096];
   for (;;) {
-    const ssize_t n = ::recv(fd, buf, sizeof buf, 0);
+    ssize_t n;
+    do {
+      n = ::recv(fd, buf, sizeof buf, 0);
+    } while (n < 0 && errno == EINTR);
     if (n <= 0) break;
     raw.append(buf, static_cast<std::size_t>(n));
   }

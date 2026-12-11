@@ -257,6 +257,7 @@ int main(int argc, char** argv) {
   ctx.config = cfg;
   ctx.supervisor = &supervisor;
   ctx.db = drogon::orm::DbClient::newPgClient(cfg.db_conninfo, static_cast<std::size_t>(cfg.db_connections));
+  ctx.db->setTimeout(cfg.db_timeout_ms / 1000.0);
   ctx.serving = &serving;
   ctx.settings = &settings;
   ctx.live = &live;

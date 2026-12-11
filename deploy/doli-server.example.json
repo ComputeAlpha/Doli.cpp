@@ -2,7 +2,7 @@
   "port": 8420,
   "http_threads": 4,
   "log_level": "info",
-  "database": {"conninfo": "dbname=doli", "connections": 4},
+  "database": {"conninfo": "dbname=doli", "connections": 4, "timeout_ms": 5000},
   "engines": {
     "binary": "/opt/doli/bin/doli-engine",
     "ping_interval_ms": 5000,

@@ -5,7 +5,7 @@
 //
 // A case:
 //   name, category    unique name; retrieval, tool_use, formatting,
-//                     refusal or long
+//                     refusal, long or multi_doc
 //   project           true: asked in a chat of the reference project
 //   question          the message that is scored
 //   turns             earlier user messages, answered first, not scored
@@ -14,8 +14,11 @@
 //                     needle sentence at `position` (0..1)
 //   effort            reasoning effort override (default: the chat type's)
 //   max_tokens        default 2048
+//   min_ctx           skipped (and listed) in configurations whose context
+//                     is smaller
 //   expect            checks (eval/scoring.h)
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
@@ -32,6 +35,7 @@ struct EvalCase {
   json::Value long_spec;  // null or {tokens, position, seed}
   json::Value effort;     // null or a name/number
   int max_tokens = 2048;
+  std::int64_t min_ctx = 0;
   json::Value expect;
   json::Value input_json() const;  // stored in eval_cases.input
 };

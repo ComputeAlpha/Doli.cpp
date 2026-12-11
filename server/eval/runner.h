@@ -9,10 +9,12 @@
 //   2. syncs the reference project (projects.eval) with the set's documents
 //      and waits until they are indexed;
 //   3. for each configuration (e.g. {"kv_precision": "f16"} and
-//      {"kv_precision": "q8_0"} for the KV A/B): applies it (a changed KV
-//      precision restarts the LLM engine through the queue), runs every
-//      selected case in a fresh chat marked with the run (chats.eval_run_id),
-//      and scores the final answer;
+//      {"kv_precision": "q8_0"} for the KV A/B, {"context_mode": "128k"}):
+//      applies it (a changed KV precision restarts the LLM engine, a changed
+//      mode alone switches it, both through the queue), runs every selected
+//      case in a fresh chat of that mode marked with the run
+//      (chats.eval_run_id), and scores the final answer; cases whose
+//      min_ctx exceeds the mode are skipped and listed;
 //   4. restores the settings it changed and writes the summary.
 //
 // Results record the engine build, the persona version (and all prompt
@@ -45,7 +47,7 @@ namespace doli::server::eval {
 struct RunRequest {
   std::vector<std::string> categories;  // empty: all
   std::vector<std::string> cases;       // empty: every case of the categories
-  std::vector<json::Value> configs;     // each {kv_precision?}; empty: one, the current settings
+  std::vector<json::Value> configs;     // each {kv_precision?, context_mode?}; empty: one, the current settings
   json::Value to_json() const;
 };
 

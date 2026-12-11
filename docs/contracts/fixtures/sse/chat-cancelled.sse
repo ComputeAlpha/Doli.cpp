@@ -1,0 +1,1103 @@
+: doli
+
+event: queue
+data: {"job_id":4,"position":1,"waiting":1}
+
+event: status
+data: {"state":"prompt"}
+
+event: status
+data: {"state":"prefill","prompt_tokens":337}
+
+event: status
+data: {"state":"generating","ttft_ms":293.470431}
+
+event: reasoning
+data: {"text":"The"}
+
+event: reasoning
+data: {"text":" user"}
+
+event: reasoning
+data: {"text":" asks"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" long"}
+
+event: reasoning
+data: {"text":" detailed"}
+
+event: reasoning
+data: {"text":" history"}
+
+event: reasoning
+data: {"text":" of"}
+
+event: reasoning
+data: {"text":" the"}
+
+event: reasoning
+data: {"text":" bic"}
+
+event: reasoning
+data: {"text":"ycle"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" There"}
+
+event: reasoning
+data: {"text":" are"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":" mentioned"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" need"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" But"}
+
+event: reasoning
+data: {"text":" system"}
+
+event: reasoning
+data: {"text":" says"}
+
+event: reasoning
+data: {"text":" in"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" chat"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":"'"}
+
+event: reasoning
+data: {"text":"s"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" This"}
+
+event: reasoning
+data: {"text":" appears"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" necessarily"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" chat"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" pass"}
+
+event: reasoning
+data: {"text":"ages"}
+
+event: reasoning
+data: {"text":" given"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" invent"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ations"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" Ground"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" says"}
+
+event: reasoning
+data: {"text":" if"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":" don"}
+
+event: reasoning
+data: {"text":"'"}
+
+event: reasoning
+data: {"text":"t"}
+
+event: reasoning
+data: {"text":" contain"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" say"}
+
+event: reasoning
+data: {"text":" so"}
+
+event: reasoning
+data: {"text":" plain"}
+
+event: reasoning
+data: {"text":"ly"}
+
+event: reasoning
+data: {"text":" and"}
+
+event: reasoning
+data: {"text":" don"}
+
+event: reasoning
+data: {"text":"'"}
+
+event: reasoning
+data: {"text":"t"}
+
+event: reasoning
+data: {"text":" guess"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"/"}
+
+event: reasoning
+data: {"text":"context"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" provide"}
+
+event: reasoning
+data: {"text":" normal"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" system"}
+
+event: reasoning
+data: {"text":" persona"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" D"}
+
+event: reasoning
+data: {"text":"oli"}
+
+event: reasoning
+data: {"text":" local"}
+
+event: reasoning
+data: {"text":" assistant"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" be"}
+
+event: reasoning
+data: {"text":" warm"}
+
+event: reasoning
+data: {"text":" direct"}
+
+event: reasoning
+data: {"text":" con"}
+
+event: reasoning
+data: {"text":"cise"}
+
+event: reasoning
+data: {"text":" practical"}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" user"}
+
+event: reasoning
+data: {"text":" requests"}
+
+event: reasoning
+data: {"text":" long"}
+
+event: reasoning
+data: {"text":" detailed"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" There"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" tool"}
+
+event: reasoning
+data: {"text":" to"}
+
+event: reasoning
+data: {"text":" search"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" No"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":" provided"}
+
+event: reasoning
+data: {"text":" in"}
+
+event: reasoning
+data: {"text":" prompt"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" should"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" based"}
+
+event: reasoning
+data: {"text":" on"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" avoid"}
+
+event: reasoning
+data: {"text":" over"}
+
+event: reasoning
+data: {"text":"claim"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" instructions"}
+
+event: reasoning
+data: {"text":" say"}
+
+event: reasoning
+data: {"text":" ground"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" chat"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" if"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" pass"}
+
+event: reasoning
+data: {"text":"ages"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" say"}
+
+event: reasoning
+data: {"text":" do"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" guess"}
+
+event: reasoning
+data: {"text":" and"}
+
+event: reasoning
+data: {"text":" don"}
+
+event: reasoning
+data: {"text":"'"}
+
+event: reasoning
+data: {"text":"t"}
+
+event: reasoning
+data: {"text":" fill"}
+
+event: reasoning
+data: {"text":" gap"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" But"}
+
+event: reasoning
+data: {"text":" history"}
+
+event: reasoning
+data: {"text":" of"}
+
+event: reasoning
+data: {"text":" bic"}
+
+event: reasoning
+data: {"text":"ycle"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" data"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" We"}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" give"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" without"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ations"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" since"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" mention"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" user"}
+
+event: reasoning
+data: {"text":" likely"}
+
+event: reasoning
+data: {"text":" wants"}
+
+event: reasoning
+data: {"text":" generic"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Keep"}
+
+event: reasoning
+data: {"text":" con"}
+
+event: reasoning
+data: {"text":"cise"}
+
+event: reasoning
+data: {"text":"?"}
+
+event: reasoning
+data: {"text":" They"}
+
+event: reasoning
+data: {"text":" explicitly"}
+
+event: reasoning
+data: {"text":" request"}
+
+event: reasoning
+data: {"text":" long"}
+
+event: reasoning
+data: {"text":" detailed"}
+
+event: reasoning
+data: {"text":";"}
+
+event: reasoning
+data: {"text":" follow"}
+
+event: reasoning
+data: {"text":" format"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" provide"}
+
+event: reasoning
+data: {"text":" comprehensive"}
+
+event: reasoning
+data: {"text":" history"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" No"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ations"}
+
+event: reasoning
+data: {"text":" because"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" source"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Ensure"}
+
+event: reasoning
+data: {"text":" accuracy"}
+
+event: reasoning
+data: {"text":":"}
+
+event: reasoning
+data: {"text":" wheel"}
+
+event: reasoning
+data: {"text":"barrow"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"dandy"}
+
+event: reasoning
+data: {"text":" horse"}
+
+event: reasoning
+data: {"text":" ("}
+
+event: reasoning
+data: {"text":"drais"}
+
+event: reasoning
+data: {"text":"ine"}
+
+event: reasoning
+data: {"text":")"}
+
+event: reasoning
+data: {"text":" ~"}
+
+event: reasoning
+data: {"text":"181"}
+
+event: reasoning
+data: {"text":"7"}
+
+event: reasoning
+data: {"text":" Karl"}
+
+event: reasoning
+data: {"text":" Dra"}
+
+event: reasoning
+data: {"text":"is"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" bone"}
+
+event: reasoning
+data: {"text":"shak"}
+
+event: reasoning
+data: {"text":"er"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" safety"}
+
+event: reasoning
+data: {"text":" bic"}
+
+event: reasoning
+data: {"text":"ycle"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"188"}
+
+event: reasoning
+data: {"text":"5"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"penny"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"far"}
+
+event: reasoning
+data: {"text":"thing"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" etc"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"Mention"}
+
+event: reasoning
+data: {"text":" dates"}
+
+event: reasoning
+data: {"text":" approximate"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Need"}
+
+event: reasoning
+data: {"text":" be"}
+
+event: reasoning
+data: {"text":" careful"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"\n\n"}
+
+event: reasoning
+data: {"text":"Need"}
+
+event: reasoning
+data: {"text":" final"}
+
+event: reasoning
+data: {"text":" only"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Com"}
+
+event: reasoning
+data: {"text":"pose"}
+
+event: reasoning
+data: {"text":" long"}
+
+event: reasoning
+data: {"text":" detailed"}
+
+event: reasoning
+data: {"text":" history"}
+
+event: reasoning
+data: {"text":" with"}
+
+event: reasoning
+data: {"text":" sections"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Avoid"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ing"}
+
+event: reasoning
+data: {"text":" bracket"}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"ids"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" "}
+
+event: reasoning
+data: {"text":"Mention"}
+
+event: reasoning
+data: {"text":" if"}
+
+event: reasoning
+data: {"text":" they"}
+
+event: reasoning
+data: {"text":" want"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":"-"}
+
+event: reasoning
+data: {"text":"specific"}
+
+event: reasoning
+data: {"text":" sources"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" pull"}
+
+event: reasoning
+data: {"text":" from"}
+
+event: reasoning
+data: {"text":" docs"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" But"}
+
+event: reasoning
+data: {"text":" lead"}
+
+event: reasoning
+data: {"text":" with"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Ensure"}
+
+event: reasoning
+data: {"text":" no"}
+
+event: reasoning
+data: {"text":" fake"}
+
+event: reasoning
+data: {"text":" cit"}
+
+event: reasoning
+data: {"text":"ations"}
+
+event: reasoning
+data: {"text":"."}
+
+event: token
+data: {"text":"Sure"}
+
+event: token
+data: {"text":" —"}
+
+event: token
+data: {"text":" here"}
+
+event: token
+data: {"text":"’"}
+
+event: token
+data: {"text":"s"}
+
+event: token
+data: {"text":" a"}
+
+event: token
+data: {"text":" long"}
+
+event: token
+data: {"text":" overview"}
+
+event: token
+data: {"text":" of"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" bic"}
+
+event: token
+data: {"text":"ycle"}
+
+event: token
+data: {"text":"’"}
+
+event: token
+data: {"text":"s"}
+
+event: token
+data: {"text":" history"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":" Since"}
+
+event: token
+data: {"text":" no"}
+
+event: token
+data: {"text":" project"}
+
+event: token
+data: {"text":" documents"}
+
+event: token
+data: {"text":" or"}
+
+event: token
+data: {"text":" sources"}
+
+event: token
+data: {"text":" were"}
+
+event: token
+data: {"text":" provided"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" this"}
+
+event: token
+data: {"text":" is"}
+
+event: token
+data: {"text":" general"}
+
+event: token
+data: {"text":" background"}
+
+event: token
+data: {"text":" rather"}
+
+event: token
+data: {"text":" than"}
+
+event: token
+data: {"text":" a"}
+
+event: status
+data: {"state":"saving"}
+
+event: stats
+data: {"prompt_tokens":337,"reused_tokens":0,"prompt_from_cache":false,"output_tokens":365,"reasoning_tokens":328,"answer_tokens":32,"tool_call_tokens":0,"max_tokens":8192,"max_tokens_clamped":false,"context_mode":"64k","max_ctx":65536,"timings":{"queue_ms":0.00761,"prefill_ms":292.395441,"generate_ms":5078.864146,"prefill_tps":1152.5487498965485,"decode_tps":71.66956814284515,"server_queue_ms":0.00509,"render_ms":0.281703,"ttft_ms":293.469521,"total_ms":5372.281586,"speculative":{"drafted":0,"accepted":0}},"turn":{"rounds":1,"output_tokens":365,"tool_calls":0,"tool_ms":0.0,"tool_result_tokens":0,"history_tokens":14,"total_ms":5373.322115999999},"effort":{"value":"none","source":"message"},"budget":{"context":65536,"system_tools":3072,"retrieved":12288,"output":8192,"history":41984},"tools":[]}
+
+event: done
+data: {"job_id":4,"citations":[],"user_message_id":18,"message_id":19,"run_id":7,"run_ids":[7],"rounds":1,"stop_reason":"cancelled"}
+

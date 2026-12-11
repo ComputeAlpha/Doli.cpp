@@ -210,7 +210,7 @@ void register_project_routes(AppContext& ctx) {
             }
             cb(drogon::HttpResponse::newHttpResponse(drogon::k204NoContent, drogon::CT_NONE));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },
@@ -235,7 +235,7 @@ void register_project_routes(AppContext& ctx) {
             out.set("sandbox", sandbox_supported(db));
             cb(json_response(out));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },
@@ -262,7 +262,7 @@ void register_project_routes(AppContext& ctx) {
           } catch (const TableError& e) {
             cb(json_error(table_status(e.code()), e.code(), e.what()));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },
@@ -300,7 +300,7 @@ void register_project_routes(AppContext& ctx) {
             }
             cb(json_error(drogon::k404NotFound, "not_found", "no table " + name));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },
@@ -319,7 +319,7 @@ void register_project_routes(AppContext& ctx) {
           } catch (const TableError& e) {
             cb(json_error(table_status(e.code()), e.code(), e.what()));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },

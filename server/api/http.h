@@ -90,6 +90,11 @@ void sql_exec(AppContext& ctx, const SharedCallback& cb, const std::string& sql,
 // Maps a database error to a response.
 drogon::HttpResponsePtr db_error_response(const drogon::orm::DrogonDbException& e);
 
+// The response for an unexpected exception: 503 database_unavailable when
+// PostgreSQL cannot be reached (a db::PgError of class 08 or 57P), else 500
+// internal.
+drogon::HttpResponsePtr exception_response(const std::exception& e);
+
 // Runs fn on the blocking pool; fn responds through cb.
 void run_blocking(AppContext& ctx, std::function<void()> fn);
 

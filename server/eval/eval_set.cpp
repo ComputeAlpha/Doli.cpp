@@ -17,9 +17,9 @@ const char* const kNeedle = "The lock code for the east shed is 4-7-1-9.";
 
 namespace {
 
-const std::set<std::string> kCategories = {"retrieval", "tool_use", "formatting", "refusal", "long"};
+const std::set<std::string> kCategories = {"retrieval", "tool_use", "formatting", "refusal", "long", "multi_doc"};
 const std::set<std::string> kFields = {"name", "category", "project", "question", "turns",
-                                       "long", "effort",   "max_tokens", "expect"};
+                                       "long", "effort",   "max_tokens", "min_ctx", "expect"};
 
 std::uint64_t fnv(std::uint64_t h, const std::string& s) {
   for (unsigned char c : s) {
@@ -43,6 +43,7 @@ json::Value EvalCase::input_json() const {
   if (!long_spec.is_null()) v.set("long", long_spec);
   if (!effort.is_null()) v.set("effort", effort);
   v.set("max_tokens", static_cast<std::int64_t>(max_tokens));
+  if (min_ctx > 0) v.set("min_ctx", min_ctx);
   return v;
 }
 
@@ -101,6 +102,10 @@ EvalSet parse_set(const std::string& cases_json, std::vector<std::pair<std::stri
     if (const auto* mt = c.find("max_tokens")) {
       if (!mt->is_number() || mt->as_int() < 16 || mt->as_int() > 32768) throw bad("max_tokens: 16..32768");
       e.max_tokens = static_cast<int>(mt->as_int());
+    }
+    if (const auto* mc = c.find("min_ctx")) {
+      if (!mc->is_number() || mc->as_int() < 0) throw bad("min_ctx: a token count");
+      e.min_ctx = mc->as_int();
     }
     const auto* ex = c.find("expect");
     if (!ex) throw bad("expect");

@@ -63,6 +63,9 @@ struct Config {
   int http_threads = 4;
   std::string db_conninfo = "dbname=doli";  // Unix socket, peer authentication
   int db_connections = 4;
+  // Longest wait for a query of the HTTP pool, connection included: while
+  // PostgreSQL is down, requests fail after this (503) instead of queueing.
+  int db_timeout_ms = 5000;
   std::string log_level = "info";
   EnginesConfig engines;
 };

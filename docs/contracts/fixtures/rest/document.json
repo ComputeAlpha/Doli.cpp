@@ -1,0 +1,81 @@
+{
+  "id": 8,
+  "kind": "md",
+  "path": "handbook/service-menu.md",
+  "bytes": 1082,
+  "error": null,
+  "title": "Service menu and prices",
+  "chunks": [
+    {
+      "id": 33,
+      "ordinal": 0,
+      "line_end": 9,
+      "line_start": 6,
+      "token_count": 30,
+      "heading_path": [
+        "Service menu"
+      ]
+    },
+    {
+      "id": 34,
+      "ordinal": 1,
+      "line_end": 26,
+      "line_start": 11,
+      "token_count": 228,
+      "heading_path": [
+        "Service menu",
+        "Services"
+      ]
+    },
+    {
+      "id": 35,
+      "ordinal": 2,
+      "line_end": 32,
+      "line_start": 28,
+      "token_count": 57,
+      "heading_path": [
+        "Service menu",
+        "Discounts and surcharges"
+      ]
+    }
+  ],
+  "status": "ready",
+  "content": "---\ntitle: Service menu and prices\nupdated: 2026-09-01\n---\n\n# Service menu\n\nPrices are for labour only, in euros, unless the notes say otherwise. Times are the\nworkshop's planning estimate per job.\n\n## Services\n\n| Service | Price (EUR) | Time (min) | Notes |\n|---|---|---|---|\n| Puncture repair | 12 | 20 | Inner tube extra if needed |\n| Tube replacement | 15 | 20 | Standard tube included |\n| Brake adjustment (pair) | 18 | 30 | |\n| Brake pad replacement (pair) | 22 | 35 | Pads extra |\n| Gear indexing | 20 | 30 | |\n| Chain replacement | 16 | 25 | Chain extra |\n| Wheel truing | 25 | 45 | Per wheel |\n| Bottom bracket service | 38 | 60 | |\n| Hub service | 30 | 50 | Per wheel |\n| Full service | 89 | 150 | Includes a safety check |\n| Safety check | 10 | 15 | Free with any other service |\n| E-bike diagnostic | 35 | 40 | Bosch and Shimano Steps systems only |\n\n## Discounts and surcharges\n\n- Members get 15% off labour. The discount does not apply to parts.\n- Parts are sold at cost plus 10%.\n- Same-day (rush) service costs an extra €10 per bike, if the workshop has capacity.\n",
+  "outline": [
+    {
+      "line": 6,
+      "level": 1,
+      "title": "Service menu",
+      "section_end": 32
+    },
+    {
+      "line": 11,
+      "level": 2,
+      "title": "Services",
+      "section_end": 27
+    },
+    {
+      "line": 28,
+      "level": 2,
+      "title": "Discounts and surcharges",
+      "section_end": 32
+    }
+  ],
+  "created_at": "2026-12-11T13:07:43.421298+05:30",
+  "indexed_at": "2026-12-11T13:07:44.60038+05:30",
+  "line_count": 32,
+  "project_id": 1,
+  "updated_at": "2026-12-11T13:07:43.421298+05:30",
+  "chunk_count": 3,
+  "token_count": 341,
+  "content_hash": "695317b1e60c196c1eb20c8340b5b7c4ed6ab2daef82f932ebb733853cb53dd5",
+  "front_matter": {
+    "title": "Service menu and prices",
+    "updated": "2026-09-01"
+  },
+  "index_params": {
+    "ts_config": "english",
+    "chunk_tokens": 512,
+    "chunk_overlap": 64
+  }
+}

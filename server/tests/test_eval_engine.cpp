@@ -1,11 +1,13 @@
 // The evaluation set with the real engines (M2.4, gpu): the whole set in
-// 64k mode, as an A/B of FP16 and 8-bit global KV (spec 12 risk table).
+// 64k mode with FP16 and with 8-bit global KV, and in 128k mode (8-bit, its
+// default), for the KV comparison of the spec 12 risk table.
 // Prints each configuration's summary and every failed case; asserts only
 // that the run completed. Thresholds are the Phase 2 gate's, see
 // docs/reports/m2.4-doli-eval.md.
 //
 //   DOLI_EVAL_CASES=a,b      only these cases
-//   DOLI_EVAL_CONFIGS=f16    only this configuration (default: f16,q8_0)
+//   DOLI_EVAL_CONFIGS=64k/f16,128k/auto   configurations as MODE/KV, MODE or KV
+//                            (default: 64k/f16, 64k/q8_0, 128k/auto)
 
 #include <gtest/gtest.h>
 
@@ -73,11 +75,18 @@ TEST(EvalEngine, FullSetKvAB) {
     body.set("cases", a);
   }
   auto configs = split(std::getenv("DOLI_EVAL_CONFIGS"));
-  if (configs.empty()) configs = {"f16", "q8_0"};
+  if (configs.empty()) configs = {"64k/f16", "64k/q8_0", "128k/auto"};
   json::Value cs = json::Array{};
-  for (const auto& c : configs) {
+  for (const auto& c : configs) {  // MODE/KV, MODE or KV
     json::Value o = json::Object{};
-    o.set("kv_precision", c);
+    const auto slash = c.find('/');
+    const std::string a = c.substr(0, slash), b = slash == std::string::npos ? "" : c.substr(slash + 1);
+    if (a.back() == 'k') {
+      o.set("context_mode", a);
+      if (!b.empty()) o.set("kv_precision", b);
+    } else {
+      o.set("kv_precision", a);
+    }
     cs.push_back(o);
   }
   body.set("configs", cs);
@@ -96,7 +105,7 @@ TEST(EvalEngine, FullSetKvAB) {
   for (const auto& cfg_summary : summary.at("configs").as_array())
     std::printf("[ summary ] %s\n", json::dump(cfg_summary).c_str());
   const auto rs = c.exec(
-      "SELECT e.config->>'kv_precision', c.name, e.passed, e.score, e.output, e.details FROM eval_results e JOIN "
+      "SELECT (e.config->>'context_mode') || '/' || (e.config->>'global_kv'), c.name, e.passed, e.score, e.output, e.details FROM eval_results e JOIN "
       "eval_cases c ON c.id = e.case_id WHERE e.eval_run_id = $1 ORDER BY e.id",
       Params{std::to_string(id)});
   for (int i = 0; i < rs.rows(); ++i) {
@@ -113,9 +122,9 @@ TEST(EvalEngine, FullSetKvAB) {
       if (ch == '\n') ch = ' ';
     if (answer.size() > 260) answer = answer.substr(0, 260) + "...";
     const auto num = [&](const char* k) { return d.find(k) && d.at(k).is_number() ? d.at(k).as_double() : -1.0; };
-    std::printf("[ case ] %-5s %-26s %s %.2f ttft %.0f ms, %.1f tok/s, tools [%s]%s\n", rs.at(i, 0).c_str(),
-                rs.at(i, 1).c_str(), rs.at(i, 2) == "t" ? "pass" : "FAIL", std::stod(rs.at(i, 3)), num("ttft_ms"),
-                num("decode_tps"), tools.c_str(), failed.c_str());
+    std::printf("[ case ] %-12s %-26s %s %.2f prompt %.0f, ttft %.0f ms, %.1f tok/s, tools [%s]%s\n",
+                rs.at(i, 0).c_str(), rs.at(i, 1).c_str(), rs.at(i, 2) == "t" ? "pass" : "FAIL", std::stod(rs.at(i, 3)),
+                num("prompt_tokens"), num("ttft_ms"), num("decode_tps"), tools.c_str(), failed.c_str());
     if (rs.at(i, 2) != "t") {
       std::printf("           answer: %s\n", answer.c_str());
       if (d.at("tool_calls").is_array()) std::printf("           calls: %s\n", json::dump(d.at("tool_calls")).c_str());

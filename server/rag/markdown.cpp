@@ -435,7 +435,26 @@ Document parse_document(const std::string& text, bool mdx, const std::string& pa
       while (b.line_end > b.line_start && blank(d.lines[static_cast<std::size_t>(b.line_end - 1)])) --b.line_end;
       if (b.line_start < 1 || b.line_start > d.line_count()) continue;
       b.line_end = std::min(b.line_end, d.line_count());
-      blocks.push_back(b);
+      // A table inside a block (a list item holding a table: cmark saw blank
+      // lines there and kept the item open) belongs to the table alone: the
+      // block keeps the lines around it, possibly in two pieces. Blocks must
+      // not overlap, or the chunker would repeat the table and mix up ranges.
+      int from = b.line_start;
+      auto emit = [&](int x, int y) {
+        while (x <= y && blank(d.lines[static_cast<std::size_t>(x - 1)])) ++x;
+        while (y >= x && blank(d.lines[static_cast<std::size_t>(y - 1)])) --y;
+        if (x > y) return;
+        Block piece = b;
+        piece.line_start = x;
+        piece.line_end = y;
+        blocks.push_back(piece);
+      };
+      for (const auto& [ta, tb] : table_ranges) {
+        if (tb < from || ta > b.line_end) continue;
+        emit(from, ta - 1);
+        from = tb + 1;
+      }
+      emit(from, b.line_end);
     }
   }
   for (const auto& [a, b] : table_ranges) {

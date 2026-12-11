@@ -97,7 +97,7 @@ void analytics_route(AppContext& ctx, const HttpRequestPtr& req, Callback cb, co
       cb(json_error(bad_input ? drogon::k400BadRequest : drogon::k500InternalServerError,
                     bad_input ? "bad_request" : "database", e.what()));
     } catch (const std::exception& e) {
-      cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+      cb(exception_response(e));
     }
   });
 }
@@ -198,7 +198,7 @@ void register_run_routes(AppContext& ctx) {
             resp->setBody(an::read_frame_bytes(idx, s, n));
             cb(resp);
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },
@@ -289,7 +289,7 @@ void register_run_routes(AppContext& ctx) {
             out.set("filter", filter_json(f));
             cb(json_response(out));
           } catch (const std::exception& e) {
-            cb(json_error(drogon::k500InternalServerError, "internal", e.what()));
+            cb(exception_response(e));
           }
         });
       },

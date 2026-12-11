@@ -51,6 +51,25 @@ doli_server_test(test_eval           SOURCES test_eval.cpp           LABELS db)
 doli_server_test(test_eval_units     SOURCES test_eval_units.cpp     LABELS unit)
 doli_server_test(test_rag            SOURCES test_rag.cpp            LABELS db)
 doli_server_test(test_server_api     SOURCES test_server_api.cpp     LABELS db NEEDS_HTTP)
+doli_server_test(test_api_contract   SOURCES test_api_contract.cpp   LABELS db NEEDS_HTTP
+                 DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract")
+doli_server_test(test_failures       SOURCES test_failures.cpp       LABELS db NEEDS_HTTP)
+# Records docs/contracts/fixtures/ from the real engines (M2.5).
+doli_server_test(test_fixtures_engine SOURCES test_fixtures_engine.cpp LABELS gpu NEEDS_HTTP
+                 DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"
+                 PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 3600)
+# The latency report of the Phase 2 gate (M2.5).
+doli_server_test(test_latency_engine SOURCES test_latency_engine.cpp LABELS gpu NEEDS_HTTP
+                 DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"
+                 PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 7200)
+# The typed client stub type-checks against the contract (needs `npm ci` in
+# docs/contracts/ts-client once; skipped without it).
+if(DOLI_BUILD_TESTS)
+  add_test(NAME contract_ts_client
+           COMMAND sh -c "test -d node_modules || exit 77; npm run --silent check"
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/docs/contracts/ts-client")
+  set_tests_properties(contract_ts_client PROPERTIES LABELS unit SKIP_RETURN_CODE 77)
+endif()
 # Each case loads the LLM on both cards: never two at once.
 doli_server_test(test_rag_aux SOURCES test_rag_engine.cpp LABELS cpu-model
                  DEFINES DOLI_RAG_CASES_AUX=1)

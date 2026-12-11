@@ -1,5 +1,9 @@
 #include "db/pg.h"
 
+#include <sys/socket.h>
+
+#include <cerrno>
+
 #include <libpq-fe.h>
 
 namespace doli::server::db {
@@ -29,17 +33,26 @@ std::string PgResult::column_name(int col) const { return PQfname(r_, col); }
 
 unsigned PgResult::column_type(int col) const { return PQftype(r_, col); }
 
-PgConnection::PgConnection(const std::string& conninfo) : c_(PQconnectdb(conninfo.c_str())) {
+PgConnection::PgConnection(const std::string& conninfo) : conninfo_(conninfo) { connect(); }
+
+void PgConnection::connect() {
+  if (c_ != nullptr) PQfinish(c_);
+  c_ = PQconnectdb(conninfo_.c_str());
   if (c_ == nullptr) throw PgError("libpq: out of memory");
   if (PQstatus(c_) != CONNECTION_OK) {
     std::string msg = PQerrorMessage(c_);
     while (!msg.empty() && (msg.back() == '\n' || msg.back() == ' ')) msg.pop_back();
     PQfinish(c_);
     c_ = nullptr;
-    throw PgError("cannot connect to PostgreSQL (" + conninfo + "): " + msg);
+    throw PgError("cannot connect to PostgreSQL (" + conninfo_ + "): " + msg, "08006");
   }
   // Keep NOTICEs (e.g. "extension already exists") out of stderr.
   PQsetNoticeProcessor(c_, [](void*, const char*) {}, nullptr);
+}
+
+void PgConnection::ensure_alive() {
+  if (c_ != nullptr && alive()) return;  // alive() is true mid-transaction: the statement reports any error
+  connect();
 }
 
 PgConnection::~PgConnection() {
@@ -63,10 +76,14 @@ PgResult PgConnection::check(pg_result* r, const std::string& sql) {
   throw PgError(msg + " [in: " + head + (sql.size() > 80 ? "…" : "") + "]", state);
 }
 
-PgResult PgConnection::exec(const std::string& sql) { return check(PQexec(c_, sql.c_str()), sql); }
+PgResult PgConnection::exec(const std::string& sql) {
+  ensure_alive();
+  return check(PQexec(c_, sql.c_str()), sql);
+}
 
 PgResult PgConnection::exec(const std::string& sql,
                             const std::vector<std::optional<std::string>>& params) {
+  ensure_alive();
   std::vector<const char*> values;
   values.reserve(params.size());
   for (const auto& p : params) values.push_back(p ? p->c_str() : nullptr);
@@ -76,6 +93,7 @@ PgResult PgConnection::exec(const std::string& sql,
 }
 
 std::string PgConnection::quote_ident(const std::string& name) {
+  ensure_alive();
   char* q = PQescapeIdentifier(c_, name.c_str(), name.size());
   if (q == nullptr) throw PgError(PQerrorMessage(c_));
   std::string out(q);
@@ -85,11 +103,22 @@ std::string PgConnection::quote_ident(const std::string& name) {
 
 bool PgConnection::ok() const noexcept { return c_ && PQstatus(c_) == CONNECTION_OK; }
 
+bool PgConnection::alive() noexcept {
+  if (!ok()) return false;
+  if (PQtransactionStatus(c_) != PQTRANS_IDLE) return true;  // mid-transaction: the caller sees any error
+  // A closed socket reads as end of file. A server that shuts down first
+  // sends an error message, which one read takes in without the end of
+  // file behind it: peek at the socket after reading what is pending.
+  if (PQconsumeInput(c_) == 0 || PQstatus(c_) != CONNECTION_OK) return false;
+  char byte;
+  const ssize_t n = ::recv(PQsocket(c_), &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+  if (n == 0) return false;                                       // end of file
+  if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return false;
+  return true;
+}
+
 PgConnection& Db::conn() {
-  if (!c_ || !c_->ok()) {
-    c_.reset();
-    c_ = std::make_unique<PgConnection>(conninfo_);
-  }
+  if (!c_) c_ = std::make_unique<PgConnection>(conninfo_);
   return *c_;
 }
 
