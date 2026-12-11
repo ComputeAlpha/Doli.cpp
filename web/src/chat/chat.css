@@ -23,7 +23,6 @@
 .small { font-size: 12px; }
 .small-btn { margin-top: 8px; font-size: 12px; }
 .accent { color: var(--accent); }
-.spacer { flex: 1; }
 .btn.ghost { border-color: transparent; color: var(--text-2); }
 .btn.ghost:hover { border-color: var(--hairline); color: var(--text); }
 .btn.danger-hover:hover { color: var(--danger); border-color: rgba(255, 77, 94, 0.5); }

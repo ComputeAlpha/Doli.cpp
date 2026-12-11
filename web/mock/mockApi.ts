@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
+import { createControl } from "./control.ts";
 import { createLibrary } from "./library.ts";
 
 type Json = Record<string, unknown>;
@@ -119,6 +120,7 @@ export function createMockHandler(opts: MockOptions) {
     const s = await readBody(req);
     return s ? (JSON.parse(s) as Json) : {};
   };
+  const control = createControl({ rest, fixturesDir: dir, speed, jsonBody, send, error });
   const findChat = (id: string) => chats.find((c) => c.id === Number(id));
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * speed));
@@ -228,32 +230,9 @@ export function createMockHandler(opts: MockOptions) {
       (h.server as Json).uptime_s = (Date.now() - started) / 1000;
       send(res, 200, h);
     }],
-    ["GET", /^\/api\/system$/, fixture("system.json")],
     ["GET", /^\/api\/queue$/, (_q, res) => {
       const q = rest("queue.json");
       send(res, 200, q);
-    }],
-    ["GET", /^\/api\/settings$/, fixture("settings.json")],
-    ["GET", /^\/api\/prompts$/, fixture("prompts.json")],
-    ["GET", /^\/api\/evals$/, fixture("evals.json")],
-    ["GET", /^\/api\/runs$/, fixture("runs.json")],
-    ["GET", /^\/api\/runs\/(\d+)$/, fixture("run.json")],
-    ["GET", /^\/api\/runs\/(\d+)\/frames$/, (_q, res, _m, url) => {
-      const idx = JSON.parse(readFileSync(path.join(dir, "frames", "index.json"), "utf8")) as Json;
-      const bin = readFileSync(path.join(dir, "frames", idx.file as string));
-      const size = idx["x-frame-size"] as number;
-      const have = bin.length / size;
-      const start = Math.min(Number(url.searchParams.get("start") ?? 0), have);
-      const count = Math.min(Number(url.searchParams.get("count") ?? 16384), have - start);
-      res.writeHead(200, {
-        "Content-Type": "application/octet-stream",
-        "X-Frame-Size": String(size),
-        "X-Frame-Start": String(start),
-        "X-Frame-Count": String(count),
-        "X-Frame-Total": String(idx["x-frame-total"]),
-        "X-Frame-Version": String(idx["x-frame-version"]),
-      });
-      res.end(bin.subarray(start * size, (start + count) * size));
     }],
     ["GET", /^\/api\/analytics\/(experts|coactivation|loop|throughput)$/, (q, res, m, u) => fixture(`analytics-${m[1]}.json`)(q, res, m, u)],
 
@@ -319,6 +298,7 @@ export function createMockHandler(opts: MockOptions) {
     }],
 
     ...library.routes,
+    ...control.routes,
     ["GET", /^\/api\/live$/, live],
   ];
 

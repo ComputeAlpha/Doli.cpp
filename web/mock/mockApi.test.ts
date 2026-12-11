@@ -111,6 +111,8 @@ describe("mock API matches openapi.yaml", () => {
     ["/api/evals", "/api/evals"],
     ["/api/runs", "/api/runs"],
     ["/api/runs/1", "/api/runs/{id}"],
+    ["/api/runs/7", "/api/runs/{id}"],
+    ["/api/runs?kind=chat&chat_id=2&limit=2&offset=1", "/api/runs"],
     ["/api/chats", "/api/chats"],
     ["/api/chats/1", "/api/chats/{id}"],
     ["/api/chats/1/messages", "/api/chats/{id}/messages"],
@@ -269,8 +271,102 @@ describe("mock API matches openapi.yaml", () => {
   });
 
   it("an unrecorded route answers 503 unavailable in the contract's error shape", async () => {
-    const r = await call("GET", "/api/evals/runs/1");
+    const r = await call("GET", "/api/not-a-route");
     expect(r.status).toBe(503);
     check("get", "/api/evals", 503, r.body); // the contract's Unavailable error
+  });
+
+  it("settings: merge, range checks, write-only key, applied jobs", async () => {
+    let r = await call("PUT", "/api/settings", { sampler: { temperature: 0.7 }, telemetry: { live_fps: 30 }, web_search: { api_key: "k" } });
+    check("put", "/api/settings", 200, r.body);
+    const s = r.body as { sampler: { temperature: number; top_p: number }; web_search: { api_key_set: boolean }; applied: unknown[] };
+    expect(s.sampler).toMatchObject({ temperature: 0.7, top_p: 1 });
+    expect(s.web_search.api_key_set).toBe(true);
+    expect(s.applied).toEqual(["live_fps"]);
+    r = await call("PUT", "/api/settings", { kv_precision: "q8_0" });
+    expect((r.body as { applied: unknown[] }).applied).toEqual([{ restart_job: expect.any(Number) as number }]);
+    for (const bad of [{ sampler: { temperature: 9 } }, { sampler: { top_k: 1.5 } }, { nope: 1 }, { web_search: { base_url: "http://x" } }, { reasoning_effort: { adhoc: "huge" } }]) {
+      r = await call("PUT", "/api/settings", bad);
+      expect(r.status).toBe(400);
+      check("put", "/api/settings", 400, r.body);
+    }
+    r = await call("PUT", "/api/settings", { kv_precision: "auto", sampler: { temperature: 1 }, web_search: { api_key: "" } });
+    expect((r.body as { web_search: { api_key_set: boolean } }).web_search.api_key_set).toBe(false);
+  });
+
+  it("prompts: create, activate, tools body checked", async () => {
+    let r = await call("POST", "/api/prompts", { name: "summary", body: "Summarise.", note: "n" });
+    check("post", "/api/prompts", 201, r.body);
+    const id = (r.body as { id: number }).id;
+    r = await call("POST", `/api/prompts/${id}/activate`);
+    check("post", "/api/prompts/{id}/activate", 200, r.body);
+    r = await call("GET", "/api/prompts?name=summary");
+    check("get", "/api/prompts", 200, r.body);
+    expect((r.body as { prompts: { id: number; active: boolean }[] }).prompts.find((p) => p.id === id)?.active).toBe(true);
+    r = await call("POST", "/api/prompts", { name: "tools", body: "not json" });
+    expect(r.status).toBe(400);
+    r = await call("POST", "/api/prompts", { name: "tools", body: JSON.stringify({ rag_search: "Search." }) });
+    expect(r.status).toBe(201);
+    expect((await call("POST", "/api/prompts/999/activate")).status).toBe(404);
+  });
+
+  it("evaluation: run, progress, results, conflict, cancel", async () => {
+    let r = await call("POST", "/api/evals/runs", { categories: ["formatting"], configs: [{ kv_precision: "f16" }, { kv_precision: "q8_0" }] });
+    check("post", "/api/evals/runs", 202, r.body);
+    const id = (r.body as { id: number }).id;
+    expect((await call("POST", "/api/evals/runs", {})).status).toBe(409);
+    for (let i = 0; i < 100; i++) {
+      r = await call("GET", "/api/evals");
+      check("get", "/api/evals", 200, r.body);
+      if (!(r.body as { status: { running: boolean } }).status.running) break;
+      await new Promise((ok) => setTimeout(ok, 5));
+    }
+    r = await call("GET", `/api/evals/runs/${id}`);
+    check("get", "/api/evals/runs/{id}", 200, r.body);
+    const { run, results } = r.body as { run: { status: string; summary: { configs: { total: number }[] } }; results: unknown[] };
+    expect(run.status).toBe("done");
+    expect(run.summary.configs.map((c) => c.total)).toEqual([results.length / 2, results.length / 2]);
+    expect((await call("POST", `/api/evals/runs/${id}/cancel`)).status).toBe(409);
+    expect((await call("POST", "/api/evals/runs", { configs: [{ kv_precision: "fp8" }] })).status).toBe(400);
+  });
+
+  it("system: switch mode and restart", async () => {
+    let r = await call("POST", "/api/system/context-mode", { mode: "32k" });
+    check("post", "/api/system/context-mode", 200, r.body);
+    r = await call("GET", "/api/system");
+    check("get", "/api/system", 200, r.body);
+    expect((r.body as { context_mode: string }).context_mode).toBe("32k");
+    r = await call("POST", "/api/system/engine/restart", { role: "aux" });
+    check("post", "/api/system/engine/restart", 200, r.body);
+    r = await call("POST", "/api/system/engine/restart", {});
+    check("post", "/api/system/engine/restart", 200, r.body);
+    await call("POST", "/api/system/context-mode", { mode: "64k" });
+  });
+
+  it("runs: replay adds a replay run; cancelled runs refuse; no trace answers no_trace", async () => {
+    let r = await call("POST", "/api/runs/1/replay");
+    check("post", "/api/runs/{id}/replay", 200, r.body);
+    const rr = r.body as { run_id: number; match: boolean };
+    expect(rr.match).toBe(true);
+    r = await call("GET", "/api/runs/1");
+    expect((r.body as { replays: number[] }).replays).toContain(rr.run_id);
+    r = await call("GET", `/api/runs/${rr.run_id}`);
+    check("get", "/api/runs/{id}", 200, r.body);
+    expect(r.body).toMatchObject({ kind: "replay", replay_of: 1 });
+    r = await call("POST", "/api/runs/7/replay");
+    expect(r.status).toBe(409);
+    check("post", "/api/runs/{id}/replay", 409, r.body);
+    r = await call("GET", "/api/runs/7/frames");
+    expect(r.status).toBe(404);
+    expect((r.body as { error: { code: string } }).error.code).toBe("no_trace");
+  });
+
+  it("frames cover the whole run with consecutive positions", async () => {
+    const r = await fetch(`${base}/api/runs/1/frames?start=120&count=200`);
+    expect(r.headers.get("x-frame-total")).toBe("236");
+    const n = Number(r.headers.get("x-frame-count"));
+    expect(n).toBe(116);
+    const dv = new DataView(await r.arrayBuffer());
+    for (let i = 1; i < n; i++) expect(Number(dv.getBigInt64(i * 2000 + 8, true)) - Number(dv.getBigInt64((i - 1) * 2000 + 8, true))).toBe(1);
   });
 });

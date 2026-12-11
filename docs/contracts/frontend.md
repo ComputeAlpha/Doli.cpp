@@ -144,5 +144,8 @@ The fixtures pass the contract checks, and `web/mock/mockApi.test.ts` checks eve
 - **There is no search over chats or messages, and no ad hoc filter.** `GET /api/chats` filters only by `project_id`, so the app filters by title, and to ad hoc chats, within the pages it has loaded.
 - **Stored messages carry no turn statistics** (TTFT, tok/s). The app shows them for turns that ended in the current session, and links every turn to its runs (`Message.run_id`) for the figures.
 - **Prompt diff, chat titles from the first message, and grouping chats by date** are all done in the app.
-- **Product name on the interface:** open item P3-b, to be decided in M3.0.
+- **Product name on the interface:** "Doli.cpp" (P3-b, decided 2026-12-11).
+- **No detokenizer.** Run frames carry token ids only, so the token timeline shows ids. The run's stored answer is shown next to the timeline, but tokens cannot be aligned with it.
+- **The built-in prompt texts are not exposed.** When no version of `persona`, `tools` or `summary` is active, the server uses text compiled into it, so the app can say "built-in in use" but cannot show or diff that text.
+- **`GET /api/runs` has no total.** The Runs screen loads pages of 50 and offers "Load more" while a page comes back full.
 - **WebGL library:** open item P3-a, to be decided by the M3.4 spike.

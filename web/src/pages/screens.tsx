@@ -5,21 +5,6 @@ export const DashboardPage = () => (
     items={["Routing grid (48 × 128)", "Expert graph", "Loop view", "Token timeline", "Throughput", "Memory"]}
     endpoints={["GET /api/live → SSE", "GET /api/runs/{id}/frames (binary)", "GET /api/analytics/{experts,coactivation,loop,throughput}"]} />
 );
-export const RunsPage = () => (
-  <Placeholder title="Runs" milestone="M3.3"
-    items={["Run list with filters", "Run detail with token timeline", "Per-token routing", "Replay launcher and results"]}
-    endpoints={["GET /api/runs", "GET /api/runs/{id}", "GET /api/runs/{id}/frames", "POST /api/runs/{id}/replay"]} />
-);
-export const SystemPage = () => (
-  <Placeholder title="System" milestone="M3.3"
-    items={["Placement plan per tier", "Device memory bars and temperatures", "Engine state and restart", "Context-mode switch", "Build info"]}
-    endpoints={["GET /api/system", "POST /api/system/engine/restart", "POST /api/system/context-mode", "GET /api/live → SSE"]} />
-);
-export const SettingsPage = () => (
-  <Placeholder title="Settings" milestone="M3.3"
-    items={["Sampler defaults", "Telemetry rate", "Web search key", "Prompt versions with diff and activate", "Evaluation results"]}
-    endpoints={["GET/PUT /api/settings", "GET/POST /api/prompts", "POST /api/prompts/{id}/activate", "GET /api/evals", "POST /api/evals/runs"]} />
-);
 export const NotFoundPage = () => (
   <section className="page"><h1>Not found</h1><p className="muted">No screen at this address.</p></section>
 );

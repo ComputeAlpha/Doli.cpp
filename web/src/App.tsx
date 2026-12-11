@@ -1,6 +1,7 @@
+import { lazy } from "react";
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
 import { Shell } from "./components/Shell";
-import { lazy } from "react";
+import { DashboardPage, NotFoundPage } from "./pages/screens";
 
 // One chunk per screen, loaded on first visit.
 const ChatPage = lazy(() => import("./chat/ChatPage").then((m) => ({ default: m.ChatPage })));
@@ -8,9 +9,9 @@ const DesignPage = lazy(() => import("./pages/DesignPage").then((m) => ({ defaul
 const LibraryPage = lazy(() => import("./library/LibraryPage").then((m) => ({ default: m.LibraryPage })));
 const ProjectPage = lazy(() => import("./projects/ProjectPage").then((m) => ({ default: m.ProjectPage })));
 const ProjectsPage = lazy(() => import("./projects/ProjectsPage").then((m) => ({ default: m.ProjectsPage })));
-import {
-  DashboardPage, NotFoundPage, RunsPage, SettingsPage, SystemPage,
-} from "./pages/screens";
+const RunsPage = lazy(() => import("./runs/RunsPage").then((m) => ({ default: m.RunsPage })));
+const SettingsPage = lazy(() => import("./settings/SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const SystemPage = lazy(() => import("./system/SystemPage").then((m) => ({ default: m.SystemPage })));
 
 export const routes = [
   {

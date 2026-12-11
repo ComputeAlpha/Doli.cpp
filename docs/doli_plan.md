@@ -306,6 +306,8 @@ Project CRUD, drag-and-drop folder upload, ingest progress and status, re-index,
 
 Placement plan per tier, device memory bars, temperatures, engine state, restart and mode switch; sampler defaults, telemetry rate, web search key, prompt versions with diff and activate, evaluation results; run list, run detail with token timeline and replay.
 
+**Status (2026-12-11):** done, in mock mode. System: live device memory, temperature, utilisation and power (from `/api/live`), engines with restart, the context-mode switch, the placement plan per tier with each card's memory split and a layer map, the queue and telemetry. Settings: every server setting with its range, sending only what changed and saying what a save sets off (mode switch, engine restart); a write-only web search key; prompt versions with a line diff, new versions and activate; evaluation runs with up to 4 configurations, progress, cancel, a per-configuration summary and per-case results. Runs: a list with filters; run detail with timings, a canvas token timeline (stage times per token), per-token routing (48 visits × 128 experts), the run's aggregates and replay. Frames are decoded in a Web Worker. Vitest: 81 tests. Playwright: 19 flows, stable over 3 runs. Report: `docs/reports/m3.3-system-settings-runs.md`.
+
 ### M3.4 WebGL dashboard
 
 - Pick regl vs three.js (open item P3-a) with a small spike on the routing grid.
