@@ -8,6 +8,7 @@ compile_commands.json
 *.safetensors
 /models/
 /traces/
+/runs/
 
 # Editors and tools
 .vscode/
