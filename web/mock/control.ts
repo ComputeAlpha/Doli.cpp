@@ -402,6 +402,28 @@ export function createControl(ctx: ControlCtx) {
       const s = runs.find((r) => r.id === Number(m[1]));
       s ? send(res, 200, runDetail(s)) : error(res, 404, "not_found", "run not found");
     }],
+    ["GET", /^\/api\/analytics\/coactivation$/, (_q, res, _m, url) => {
+      // The recorded visit, relabelled for the visit asked for, so each layer and pass looks different.
+      const rec = rest("analytics-coactivation.json");
+      const q = url.searchParams;
+      let visit: number;
+      if (q.get("visit") !== null) visit = Number(q.get("visit"));
+      else if (q.get("layer") !== null) {
+        const layer = Number(q.get("layer")), pass = Number(q.get("pass") ?? 0);
+        if ((layer >= 6 && layer <= 17) ? pass < 1 || pass > 3 : pass !== 0)
+          return error(res, 400, "bad_request", "give visit (0-47), or layer (0-23) with pass (1-3 for layers 6-17, else 0)");
+        visit = layer < 6 ? layer : layer < 18 ? 6 + (pass - 1) * 12 + (layer - 6) : layer + 24;
+      } else return error(res, 400, "bad_request", "give visit, or layer with pass");
+      if (!(visit >= 0 && visit <= 47)) return error(res, 400, "bad_request", "visit: 0-47");
+      const shift = (visit * 37) % 128;
+      const perm = (e: number) => (e * 5 + shift) % 128; // 5 is odd, so this is a permutation of 0..127
+      const experts = new Array<number>(128).fill(0);
+      (rec.experts as number[]).forEach((c, e) => (experts[perm(e)] = c));
+      const top = Number(q.get("top") ?? 200);
+      const layer = visit < 6 ? visit : visit < 42 ? 6 + ((visit - 6) % 12) : visit - 24;
+      const pass = visit < 6 || visit >= 42 ? 0 : 1 + Math.floor((visit - 6) / 12);
+      send(res, 200, { ...rec, visit, layer, pass, experts, pairs: (rec.pairs as number[][]).slice(0, top).map(([a, b, c]) => [perm(a!), perm(b!), c]) });
+    }],
     ["GET", /^\/api\/runs\/(\d+)\/frames$/, (_q, res, m, url) => {
       const s = runs.find((r) => r.id === Number(m[1]));
       if (!s) return error(res, 404, "not_found", "run not found");

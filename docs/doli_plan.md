@@ -314,6 +314,16 @@ Placement plan per tier, device memory bars, temperatures, engine state, restart
 - Six views from spec 9.4; binary frame decoding in a Web Worker; live views on the decimated SSE feed.
 - Performance test: 60 fps on the routing grid during live decode.
 
+**Status (2026-12-11):** done, in mock mode. **[decision 2026-12-11] P3-a: regl** (2.1.1), from the spike below. The six views of spec 9.4 sit on one page, and each takes either the live feed or a stored run as its source:
+- **Routing grid:** live with decay, history heat map by token class, and playback of a run.
+- **Expert graph:** per layer visit, force layout.
+- **Loop view:** Tier B tokens over time, plus means.
+- **Token timeline:** stacked by device in execution order, with accepted drafts and spill.
+- **Throughput:** per run over time, by context mode, with the stage breakdown.
+- **Memory:** plan per card with the live level, KV growth and spill.
+
+Live frames feed a rolling window in the same columnar form as stored frames; stored frames are decoded in the M3.3 Web Worker. Performance test: the routing grid holds 60–61 fps during the live feed in headless Chromium on SwiftShader; to be confirmed on the real GPUs with the fps readout. Vitest: 90 tests. Playwright: 23 flows, stable over 3 runs. Report: `docs/reports/m3.4-dashboard.md`.
+
 ### M3.5 Hardening and packaging (spec phase 8)
 
 - 8-hour soak (mixed chat, RAG, replay, mode switches) with no memory leak in engine, server or browser.
@@ -342,9 +352,10 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P2-b | 1 (M1.6) | Qwen3-Embedding instruction prefix — closed in M1.6 (documents plain, queries `Instruct: …\nQuery: …`) | Spec 7.4 |
 | P2-c | 2 (M2.2) | Web search endpoint and limits — closed 2026-12-09 | Spec 7.5 |
 | P2-d | 2 (M2.3) | Project-scoped index strategy — closed 2026-12-11: one HNSW index with iterative scans (pgvector 0.8+), per-project partial indexes on 0.6; one GIN index | Spec 7.7 |
-| P3-a | 3 (M3.4) | WebGL library: regl or three.js | Spec 13.3 |
+| P3-a | 3 (M3.4) | ~~WebGL library: regl or three.js~~ **Resolved 2026-12-11: regl 2.1.1**, from the M3.4 spike (same grid: 40 KB vs 130 KB gzip, 0.06 vs 0.10 ms of JS per frame; see the M3.4 report) | Spec 13.3 |
 | P3-b | 3 (M3.0) | ~~Product name on the interface~~ **Resolved 2026-12-11: "Doli.cpp"** (`web/src/brand.ts`) | Spec 13.5 |
 | — | after 3 | KV snapshots to disk | Spec 5.8, 13.2 (deferred) |
+| P3-c | after 3 (server) | **API gaps found while building the app [decision 2026-12-11]: noted, to be sorted later by the user.** All are additive. (1) No detokenizer: run frames carry token ids only, so the token timeline cannot show text; e.g. `POST /api/tokenize/decode {ids}` → pieces. (2) Built-in prompt texts not exposed: with no active `persona`/`tools`/`summary` version the app cannot show or diff the text in use; e.g. `GET /api/prompts/builtin`. (3) `GET /api/runs` has no `total` (the app pages with "Load more"). (4) No search over chats or messages, and no ad hoc filter on `GET /api/chats` (the app filters loaded pages). (5) Stored messages carry no turn statistics (the app links to the run). (6) Ingest, evaluation and queue progress are polled, not pushed. (7) `GET /api/analytics/coactivation` has no token-class filter (spec 9.4 asks for one; `experts` has classes). (8) `RunSummary` has no prefill timing, so the Throughput view shows prompt tokens ÷ TTFT, a lower bound. (9) Not an API gap, for the engine: the recorded throughput analytics show a **negative** mean edge → core hand-off (−0.13 ms over 1,360 tokens), beyond the ±10 µs clock calibration; worth checking the offset calibration. The app works around each one today | `docs/contracts/frontend.md` §8; reports M3.1, M3.3 |
 
 ## Placement decisions made in this plan
 

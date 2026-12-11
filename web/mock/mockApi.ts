@@ -234,7 +234,7 @@ export function createMockHandler(opts: MockOptions) {
       const q = rest("queue.json");
       send(res, 200, q);
     }],
-    ["GET", /^\/api\/analytics\/(experts|coactivation|loop|throughput)$/, (q, res, m, u) => fixture(`analytics-${m[1]}.json`)(q, res, m, u)],
+    ["GET", /^\/api\/analytics\/(experts|loop|throughput)$/, (q, res, m, u) => fixture(`analytics-${m[1]}.json`)(q, res, m, u)],
 
     ["GET", /^\/api\/chats$/, (_q, res, _m, url) => {
       const pid = url.searchParams.get("project_id");

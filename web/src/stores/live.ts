@@ -26,6 +26,7 @@ let users = 0;
 let closeTimer: ReturnType<typeof setTimeout> | undefined;
 const listeners = new Set<FrameListener>();
 let lastFramePublish = 0;
+let frameCount = 0;
 
 function open() {
   if (source) return;
@@ -40,12 +41,13 @@ function open() {
   });
   es.addEventListener("frame", (m) => {
     const f = JSON.parse((m as MessageEvent<string>).data) as Frame;
+    frameCount += 1 + f.skipped;
     for (const l of listeners) l(f);
     // React state gets at most 4 updates a second.
     const now = performance.now();
     if (now - lastFramePublish > 250) {
       lastFramePublish = now;
-      useLiveStore.setState((s) => ({ frames: s.frames + 1 + f.skipped, lastFrame: f }));
+      useLiveStore.setState({ frames: frameCount, lastFrame: f });
     }
   });
 }

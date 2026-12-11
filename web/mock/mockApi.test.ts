@@ -125,7 +125,9 @@ describe("mock API matches openapi.yaml", () => {
     ["/api/documents/8?content=1", "/api/documents/{id}"],
     ["/api/projects/1/tables", "/api/projects/{id}/tables"],
     ["/api/analytics/experts", "/api/analytics/experts"],
-    ["/api/analytics/coactivation", "/api/analytics/coactivation"],
+    ["/api/analytics/coactivation?visit=20", "/api/analytics/coactivation"],
+    ["/api/analytics/coactivation?layer=3&pass=0&top=10", "/api/analytics/coactivation"],
+    ["/api/analytics/coactivation?layer=9&pass=3", "/api/analytics/coactivation"],
     ["/api/analytics/loop", "/api/analytics/loop"],
     ["/api/analytics/throughput", "/api/analytics/throughput"],
   ];
@@ -368,5 +370,14 @@ describe("mock API matches openapi.yaml", () => {
     expect(n).toBe(116);
     const dv = new DataView(await r.arrayBuffer());
     for (let i = 1; i < n; i++) expect(Number(dv.getBigInt64(i * 2000 + 8, true)) - Number(dv.getBigInt64((i - 1) * 2000 + 8, true))).toBe(1);
+  });
+
+  it("coactivation answers for the visit asked for", async () => {
+    const a = await call("GET", "/api/analytics/coactivation?layer=9&pass=3");
+    expect(a.body).toMatchObject({ visit: 33, layer: 9, pass: 3 }) // 6 + 2 × 12 + 3;
+    const b = await call("GET", "/api/analytics/coactivation?visit=20");
+    expect((a.body as { pairs: number[][] }).pairs[0]).not.toEqual((b.body as { pairs: number[][] }).pairs[0]);
+    expect((await call("GET", "/api/analytics/coactivation?layer=9")).status).toBe(400);
+    expect((await call("GET", "/api/analytics/coactivation?layer=2&pass=1")).status).toBe(400);
   });
 });

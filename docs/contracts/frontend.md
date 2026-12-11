@@ -141,6 +141,7 @@ The fixtures pass the contract checks, and `web/mock/mockApi.test.ts` checks eve
 ## 8. Not in the contract (the app handles these itself)
 
 - **Ingest progress, eval progress and queue changes are not pushed.** The app polls them (section 4).
+- **All of these are listed for the server as open item P3-c in `doli_plan.md`, to be sorted later.**
 - **There is no search over chats or messages, and no ad hoc filter.** `GET /api/chats` filters only by `project_id`, so the app filters by title, and to ad hoc chats, within the pages it has loaded.
 - **Stored messages carry no turn statistics** (TTFT, tok/s). The app shows them for turns that ended in the current session, and links every turn to its runs (`Message.run_id`) for the figures.
 - **Prompt diff, chat titles from the first message, and grouping chats by date** are all done in the app.
@@ -148,4 +149,6 @@ The fixtures pass the contract checks, and `web/mock/mockApi.test.ts` checks eve
 - **No detokenizer.** Run frames carry token ids only, so the token timeline shows ids. The run's stored answer is shown next to the timeline, but tokens cannot be aligned with it.
 - **The built-in prompt texts are not exposed.** When no version of `persona`, `tools` or `summary` is active, the server uses text compiled into it, so the app can say "built-in in use" but cannot show or diff that text.
 - **`GET /api/runs` has no total.** The Runs screen loads pages of 50 and offers "Load more" while a page comes back full.
-- **WebGL library:** open item P3-a, to be decided by the M3.4 spike.
+- **WebGL library:** regl (P3-a, decided by the M3.4 spike).
+- **Coactivation has no token-class filter.** The expert graph filters by layer visit and by the run filters only.
+- **The run list has no prefill timing.** The Throughput view shows prompt tokens ÷ TTFT, a lower bound because TTFT includes queueing.
