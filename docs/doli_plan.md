@@ -279,6 +279,8 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 
 Goal: the React/TypeScript interface in spec section 9, served by `doli-server`, followed by whole-system hardening.
 
+**Status (2026-12-11):** started. Branch `phase-3/frontend` was cut from `phase-2/platform` at `fc557de`, because the Phase 2 PR to `main` has not been opened yet. The Phase 2 merge will bring the same commits, so the branch can be rebased onto `main` after it without conflicts. The app's contract guide is `docs/contracts/frontend.md`: endpoints for each screen, how the streams are read, polling, error codes and mock mode. The guide applies M2.5 decisions 1 (additive changes only), 3 (health stays 200 when degraded), 4 (fixtures committed) and 5 (the stub is deleted at M3.0) as proposed, and they still need the user's confirmation. M2.5 decision 2 (reranker candidates) is still open. It changes latency, not the contract.
+
 ### M3.0 App shell and design system
 
 - Vite + React 18 + TS, TanStack Query, Zustand, React Router; API client generated from `openapi.yaml`.

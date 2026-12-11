@@ -2202,7 +2202,7 @@ export interface operations {
                     documents: components["schemas"]["NewDocument"][];
                 };
                 "multipart/form-data": {
-                    /** @description JSON array of relative paths */
+                    /** @description JSON array of relative paths, one per file */
                     paths?: string;
                     prefix?: string;
                     files?: string[];

@@ -476,7 +476,7 @@ paths:
             schema:
               type: object
               properties:
-                paths: {type: string, description: JSON array of relative paths, one per file}
+                paths: {type: string, description: "JSON array of relative paths, one per file"}
                 prefix: {type: string}
                 files: {type: array, items: {type: string, format: binary}}
       responses:
