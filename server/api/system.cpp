@@ -209,9 +209,10 @@ void register_system_routes(AppContext& ctx) {
               json::Value a = json::Object{};
               a.set("set_mode_job", job);
               applied.push_back(a);
-            } else if (changed("telemetry", "tier_b_every")) {
-              const auto job = ctx.serving->queue->submit(
-                  std::make_shared<RestartJob>(*ctx.serving, "telemetry.tier_b_every changed", log_outcome("restart")));
+            } else if (changed("telemetry", "tier_b_every") || changed("kv_precision")) {
+              const auto job = ctx.serving->queue->submit(std::make_shared<RestartJob>(
+                  *ctx.serving, changed("kv_precision") ? "kv_precision changed" : "telemetry.tier_b_every changed",
+                  log_outcome("restart")));
               json::Value a = json::Object{};
               a.set("restart_job", job);
               applied.push_back(a);

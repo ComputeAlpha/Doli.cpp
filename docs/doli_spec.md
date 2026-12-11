@@ -445,8 +445,10 @@ Drogon (HTTP, SSE, async PostgreSQL client), nlohmann/json or Drogon's JSON, spd
 | Analytics | `GET /api/analytics/experts`, `/coactivation`, `/loop`, `/throughput` with run/project/time filters |
 | Live | `GET /api/live` → SSE: token frames (decimated), device memory, temperatures, TPS |
 | System | `GET /api/system` (plan, devices, engine state), `POST /api/system/engine/restart`, `POST /api/system/context-mode` |
-| Settings | `GET/PUT /api/settings` (sampler defaults, context mode, web search key, telemetry tier B rate) |
+| Settings | `GET/PUT /api/settings` (sampler defaults, context mode, global KV precision `kv_precision` (M2.4), web search key, telemetry tier B rate) |
 | Prompts | `GET/POST /api/prompts`, `POST /api/prompts/{id}/activate` |
+| Evaluation | `GET /api/evals`, `POST /api/evals/runs`, `GET /api/evals/runs/{id}`, `POST /api/evals/runs/{id}/cancel` (added in M2.4; spec 8.4) |
+| Chat page | `GET /` — minimal chat page until the Phase 3 frontend (M2.4) |
 
 Chat types: **ad hoc** (no retrieval tools) and **project** (retrieval and document tools bound to one project).
 

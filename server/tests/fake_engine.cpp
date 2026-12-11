@@ -85,7 +85,7 @@ using Clock = std::chrono::steady_clock;
 namespace {
 
 struct Opts {
-  std::string role = "llm", socket, mode = "64k", shm, args_file;
+  std::string role = "llm", socket, mode = "64k", shm, args_file, kv;
   int load_ms = 0, protocol = 1, exit_after_ms = -1, exit_code = 0;
   int fail_times = 0, fail_code = 3, hang_after_ms = -1, token_ms = 5, tier_b = 16, aux_ms = 0;
   std::int64_t max_ctx = 0;
@@ -688,7 +688,7 @@ void run_job(const std::shared_ptr<Job>& j, const Opts& o) {
     auto r = ipc::make("result", id);
     r.set("mode", m);
     r.set("drafter", false);
-    r.set("global_kv", "f16");
+    r.set("global_kv", o.kv.empty() ? std::string("f16") : o.kv);
     r.set("load_s", static_cast<double>(o.load_ms) / 1000.0);
     j->conn->send(r);
     return;
@@ -761,7 +761,7 @@ void on_message(const Opts& o, const std::shared_ptr<ipc::Connection>& c, const 
     std::lock_guard lk(g_mu);
     json::Value r = hello_fields(o);
     if (o.role == "llm") {
-      r.set("global_kv", "f16");
+      r.set("global_kv", o.kv.empty() ? std::string("f16") : o.kv);
       r.set("ubatch", 1024);
       r.set("resident_tokens", static_cast<std::int64_t>(g_held.size()));
       json::Value plan = json::Object{};
@@ -876,6 +876,7 @@ int main(int argc, char** argv) {
     else if (a == "--token-ms") o.token_ms = std::stoi(next());
     else if (a == "--aux-ms") o.aux_ms = std::stoi(next());
     else if (a == "--mode") o.mode = next();
+    else if (a == "--kv") o.kv = next();
     else if (a == "--max-ctx") o.max_ctx = std::stoll(next());
     else if (a == "--runs") o.runs = next();
     else if (a == "--shm") o.shm = next();

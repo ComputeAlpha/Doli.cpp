@@ -240,8 +240,12 @@ TEST_F(ChatTurnTest, EngineCrashMidTurnIsAnErrorAndTheNextTurnWorks) {
 }
 
 TEST_F(ChatTurnTest, ContextLimits) {
-  // The toy tokenizer counts bytes: the default persona alone is ~600 tokens.
+  // The toy tokenizer counts bytes: the persona alone is ~600 tokens.
   start({"--max-ctx", "1200"});
+  // Budget arithmetic below assumes a persona of this size (the M2.2 text),
+  // pinned so that edits to the built-in persona do not move it.
+  db().exec("INSERT INTO prompt_versions (name, body, active) VALUES ('persona', $1, true)",
+            Params{"You are Doli, a local assistant running entirely on the user's own computer. You are warm, direct, concise and practical. Help with day-to-day tasks, questions about the user's documents and data, and explanations of their own project material.\nGround your answers: when you use a tool, rely on what it returned and say where facts came from. When results are empty or weak, say so instead of guessing. Never claim to have done something you did not do."});
   const auto chat = new_chat();
   // Room is clamped: the prompt fits, max_tokens shrinks.
   auto t = turn(chat, "short", max_tokens(1000));

@@ -313,10 +313,11 @@ void register_chat_routes(AppContext& ctx) {
         }
         sql_json(ctx, std::move(cb),
                  std::string("SELECT json_build_object('chats', coalesce(json_agg(x.j ORDER BY x.u DESC, x.id DESC), "
-                             "'[]'::json), 'total', (SELECT count(*) FROM chats WHERE $1::bigint IS NULL OR "
-                             "project_id = $1::bigint))::text FROM (SELECT ch.id, ch.updated_at AS u, ") +
+                             "'[]'::json), 'total', (SELECT count(*) FROM chats WHERE eval_run_id IS NULL AND ($1::bigint IS "
+                             "NULL OR project_id = $1::bigint)))::text FROM (SELECT ch.id, ch.updated_at AS u, ") +
                      kChatJson +
-                     " AS j FROM chats ch WHERE $1::bigint IS NULL OR ch.project_id = $1::bigint "
+                     " AS j FROM chats ch WHERE ch.eval_run_id IS NULL AND ($1::bigint IS NULL OR ch.project_id = "
+                     "$1::bigint) "
                      "ORDER BY ch.updated_at DESC, ch.id DESC LIMIT $2::int OFFSET $3::int) x",
                  {opt(project), std::to_string(std::clamp<std::int64_t>(limit.value_or(50), 1, 500)),
                   std::to_string(std::max<std::int64_t>(offset.value_or(0), 0))});

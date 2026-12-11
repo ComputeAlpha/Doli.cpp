@@ -63,6 +63,7 @@ struct TurnRequest {
   std::optional<int> max_tokens;
   json::Value reasoning_effort;  // override, or null
   bool think_harder = false;     // spec 8.3 toggle (settings reasoning_effort.think_harder)
+  std::string run_kind = "chat";  // runs.kind of the turn's rounds: chat or eval
 };
 
 class ChatTurnJob : public Job {

@@ -787,5 +787,48 @@ TEST_F(ServerApi, DocumentsIndexSearchAndProjectChat) {
             "0");
 }
 
+TEST_F(ServerApi, ChatPageAndEvaluationRuns) {
+  Server s(2, true);
+  // The minimal chat page.
+  const auto page = request(s.port, "GET", "/");
+  EXPECT_EQ(page.status, 200);
+  EXPECT_EQ(page.headers.at("content-type").rfind("text/html", 0), 0u);
+  EXPECT_NE(page.body.find("<title>Doli</title>"), std::string::npos);
+  EXPECT_NE(page.headers.at("content-security-policy").find("default-src 'self'"), std::string::npos);
+
+  // The compiled-in set.
+  const auto ev = J(request(s.port, "GET", "/api/evals"));
+  EXPECT_EQ(ev.at("set").at("version").as_string().size(), 16u);
+  EXPECT_GE(ev.at("set").at("cases").size(), 30u);
+  EXPECT_FALSE(ev.at("status").at("running").as_bool());
+  EXPECT_EQ(ev.at("runs").size(), 0u);
+
+  EXPECT_EQ(request(s.port, "POST", "/api/evals/runs", R"({"cases": ["nope"]})").status, 400);
+  EXPECT_EQ(request(s.port, "POST", "/api/evals/runs/1/cancel").status, 409);
+  EXPECT_EQ(request(s.port, "GET", "/api/evals/runs/99").status, 404);
+  const auto started = request(s.port, "POST", "/api/evals/runs", R"({"cases": ["ref_sunday", "tool_none_arithmetic"]})");
+  ASSERT_EQ(started.status, 202) << started.body;
+  const auto id = std::to_string(J(started).at("id").as_int());
+  json::Value run;
+  ASSERT_TRUE(test::eventually(
+      [&] {
+        run = J(request(s.port, "GET", "/api/evals/runs/" + id));
+        return run.at("run").at("status").as_string() != "running";
+      },
+      60s));
+  EXPECT_EQ(run.at("run").at("status").as_string(), "done") << json::dump(run);
+  ASSERT_EQ(run.at("results").size(), 2u);
+  const auto& r0 = run.at("results").as_array()[0];
+  EXPECT_EQ(r0.at("case").as_string(), "tool_none_arithmetic");  // in set order
+  EXPECT_TRUE(r0.at("details").at("checks").is_array());
+  // The fake engine echoes: "closed" is not in the question, 391 is not either.
+  EXPECT_FALSE(r0.at("passed").as_bool());
+  EXPECT_EQ(run.at("run").at("summary").at("configs").as_array()[0].at("total").as_int(), 2);
+  // Evaluation chats and the reference project are not listed.
+  EXPECT_EQ(J(request(s.port, "GET", "/api/chats")).at("total").as_int(), 0);
+  EXPECT_EQ(J(request(s.port, "GET", "/api/projects")).at("projects").size(), 0u);
+  EXPECT_EQ(J(request(s.port, "GET", "/api/evals")).at("runs").size(), 1u);
+}
+
 }  // namespace
 }  // namespace doli::server

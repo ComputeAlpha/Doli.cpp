@@ -346,4 +346,27 @@ void IngestWorker::loop() {
   }
 }
 
+Upserted upsert_document(db::PgConnection& c, std::int64_t project, const std::string& path,
+                         const std::string& content, const std::string& kind) {
+  const auto r = c.exec(
+      "INSERT INTO documents (project_id, path, content, content_hash, kind, bytes, status) "
+      "VALUES ($1, $2, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), $4, $5, 'pending') "
+      "ON CONFLICT (project_id, path) DO UPDATE SET content = EXCLUDED.content, "
+      "content_hash = EXCLUDED.content_hash, kind = EXCLUDED.kind, bytes = EXCLUDED.bytes, "
+      "status = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> 'error' "
+      "THEN documents.status ELSE 'pending' END, "
+      "error = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> 'error' "
+      "THEN documents.error END, "
+      "updated_at = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> "
+      "'error' THEN documents.updated_at ELSE now() END "
+      "RETURNING id, status, xmax = 0, updated_at = now()",
+      Params{std::to_string(project), path, content, kind, std::to_string(content.size())});
+  Upserted u;
+  u.id = std::stoll(r.at(0, 0));
+  u.status = r.at(0, 1);
+  const bool created = r.at(0, 2) == "t", changed = r.at(0, 3) == "t";
+  u.change = created ? "created" : changed ? "updated" : "unchanged";
+  return u;
+}
+
 }  // namespace doli::server::rag

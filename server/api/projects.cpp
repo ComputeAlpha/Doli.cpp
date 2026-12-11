@@ -19,7 +19,7 @@ using Params = std::vector<std::optional<std::string>>;
 
 constexpr const char* kProjectJson =
     "json_build_object('id', p.id, 'name', p.name, 'description', p.description, 'settings', p.settings, "
-    "'created_at', p.created_at, 'updated_at', p.updated_at, "
+    "'eval', p.eval, 'created_at', p.created_at, 'updated_at', p.updated_at, "
     "'chat_count', (SELECT count(*) FROM chats c WHERE c.project_id = p.id), "
     "'document_count', (SELECT count(*) FROM documents d WHERE d.project_id = p.id), "
     "'table_count', (SELECT count(*) FROM project_tables t WHERE t.project_id = p.id))";
@@ -119,7 +119,7 @@ void register_project_routes(AppContext& ctx) {
       [&ctx](const HttpRequestPtr&, Callback&& cb) {
         sql_json(ctx, std::move(cb),
                  std::string("SELECT json_build_object('projects', coalesce(json_agg(") + kProjectJson +
-                     " ORDER BY p.updated_at DESC, p.id DESC), '[]'::json))::text FROM projects p",
+                     " ORDER BY p.updated_at DESC, p.id DESC), '[]'::json))::text FROM projects p WHERE NOT p.eval",
                  {});
       },
       {Get});

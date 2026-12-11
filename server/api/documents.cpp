@@ -149,26 +149,13 @@ void register_document_routes(AppContext& ctx) {
             db.exec("BEGIN");
             try {
               for (const auto& d : docs) {
-                const auto r = db.exec(
-                    "INSERT INTO documents (project_id, path, content, content_hash, kind, bytes, status) "
-                    "VALUES ($1, $2, $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), $4, $5, 'pending') "
-                    "ON CONFLICT (project_id, path) DO UPDATE SET content = EXCLUDED.content, "
-                    "content_hash = EXCLUDED.content_hash, kind = EXCLUDED.kind, bytes = EXCLUDED.bytes, "
-                    "status = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> 'error' "
-                    "THEN documents.status ELSE 'pending' END, "
-                    "error = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> 'error' "
-                    "THEN documents.error END, "
-                    "updated_at = CASE WHEN documents.content_hash = EXCLUDED.content_hash AND documents.status <> "
-                    "'error' THEN documents.updated_at ELSE now() END "
-                    "RETURNING id, status, xmax = 0, updated_at = now()",
-                    Params{std::to_string(id), d.path, d.content, d.kind, std::to_string(d.content.size())});
+                const auto u = rag::upsert_document(db, id, d.path, d.content, d.kind);
                 json::Value v = json::Object{};
-                v.set("id", static_cast<std::int64_t>(std::stoll(r.at(0, 0))));
+                v.set("id", u.id);
                 v.set("path", d.path);
-                v.set("status", r.at(0, 1));
-                const bool created = r.at(0, 2) == "t", changed = r.at(0, 3) == "t";
-                v.set("change", created ? "created" : changed ? "updated" : "unchanged");
-                any = any || created || changed;
+                v.set("status", u.status);
+                v.set("change", u.change);
+                any = any || u.change != "unchanged";
                 out.push_back(v);
               }
               db.exec("UPDATE projects SET updated_at = now() WHERE id = $1", Params{std::to_string(id)});

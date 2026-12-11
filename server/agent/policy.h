@@ -80,7 +80,7 @@ struct PromptSet {
   std::optional<std::int64_t> persona_id, tools_id, summary_id;
   std::string persona, summary;
   json::Value tool_descriptions;  // object or null
-  json::Value ids_json() const;   // {"persona": id|null, ...} for runs.prompt_versions
+  json::Value ids_json() const;   // {"persona": id|null, ..., "text_hash"} for runs.prompt_versions
   std::string key() const;        // part of the prefix-cache key
 };
 

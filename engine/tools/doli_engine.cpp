@@ -1,6 +1,6 @@
 // doli-engine: the engine process that doli-server supervises (spec 4).
 //
-//   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode 32k|64k|128k]
+//   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode 32k|64k|128k] [--kv f16|q8_0]
 //               [--drafter-on | --no-drafter] [--runs DIR] [--shm NAME] [--tier-b N]
 //   doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE] [--threads N]
 //
@@ -79,6 +79,7 @@ struct Args {
   std::string role, socket, mode = "64k", shm;
   fs::path model, drafter, embed, rerank, runs, mmproj;
   std::optional<bool> use_drafter;
+  std::string kv;  // global KV storage, f16 or q8_0; empty: the mode's
   bool vision = true;
   int threads = 0;
   int tier_b_every = 16;  // Tier B telemetry on every Nth token; 0: off
@@ -87,7 +88,7 @@ struct Args {
 [[noreturn]] void usage(const std::string& why = {}) {
   if (!why.empty()) std::cerr << "doli-engine: " << why << "\n";
   std::cerr << "usage: doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE]\n"
-               "                   [--mode 32k|64k|128k] [--drafter-on | --no-drafter]\n"
+               "                   [--mode 32k|64k|128k] [--drafter-on | --no-drafter] [--kv f16|q8_0]\n"
                "                   [--runs DIR] [--shm NAME] [--tier-b N] [--mmproj FILE | --no-vision]\n"
                "       doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE]\n"
                "                   [--threads N]\n";
@@ -109,6 +110,10 @@ Args parse(int argc, char** argv) {
     else if (s == "--mode") a.mode = next();
     else if (s == "--drafter-on") a.use_drafter = true;
     else if (s == "--no-drafter") a.use_drafter = false;
+    else if (s == "--kv") {
+      a.kv = next();
+      if (a.kv != "f16" && a.kv != "q8_0") usage("--kv must be f16 or q8_0");
+    }
     else if (s == "--runs") a.runs = next();
     else if (s == "--shm") a.shm = next();
     else if (s == "--mmproj") a.mmproj = next();
@@ -395,6 +400,7 @@ class LlmRole final : public Role {
     df_.reset();
     ink::Engine::Options eo;
     eo.mode = mode;
+    if (!args_.kv.empty()) eo.global_kv = args_.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
     eo.telemetry = recorder_ != nullptr;
     eo.tier_b_every = args_.tier_b_every;
     mtp::CudaDrafter::Options dopt;

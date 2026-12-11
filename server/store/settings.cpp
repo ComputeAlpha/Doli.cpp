@@ -50,6 +50,9 @@ void check_leaf(const std::string& path, const json::Value& v) {
   else if (path == "context_mode") {
     const auto& s = v.as_string();
     if (s != "32k" && s != "64k" && s != "128k") throw SettingsError(path + ": must be 32k, 64k or 128k");
+  } else if (path == "kv_precision") {
+    const auto& s = v.as_string();
+    if (s != "auto" && s != "f16" && s != "q8_0") throw SettingsError(path + ": must be auto, f16 or q8_0");
   } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project" ||
              path == "reasoning_effort.think_harder") {
     if (!is_effort(v)) {
@@ -82,6 +85,7 @@ void check_leaf(const std::string& path, const json::Value& v) {
   else if (path == "retrieval.min_score") range(0, 1);
   else if (path == "retrieval.context_tokens") { integer(); range(256, 65536); }
   else if (path == "retrieval.ef_search") { integer(); range(10, 1000); }
+  else if (path == "retrieval.follow_up_words") { integer(); range(0, 100); }
   else if (path == "retrieval.ts_config") {
     const auto& s = v.as_string();
     if (s != "english" && s != "simple") throw SettingsError(path + ": must be english or simple");
@@ -148,6 +152,9 @@ json::Value defaults() {
       {"max_tokens", 8192},  // spec 7.6: 8K output reserve
       {"context_mode", "64k"},
       {"drafter", json::Value()},
+      // Global KV storage: auto is the mode's (8-bit in 128k, and in 64k
+      // with the drafter); f16 or q8_0 override it (the M2.4 A/B).
+      {"kv_precision", "auto"},
       // spec 8.3; think_harder is the per-message toggle.
       {"reasoning_effort", obj({{"adhoc", "low"}, {"project", "medium"}, {"think_harder", "high"}})},
       // spec 7.6: tool rounds per turn; one tool result's cap; the summary's length.
@@ -176,6 +183,7 @@ json::Value defaults() {
                          {"min_score", 0.1},
                          {"context_tokens", 6144},
                          {"ef_search", 100},
+                         {"follow_up_words", 12},
                          {"ts_config", "english"},
                          {"query_instruction",
                           "Given a question about the user's documents, retrieve passages that answer it"}})},

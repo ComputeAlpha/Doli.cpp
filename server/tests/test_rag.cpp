@@ -146,9 +146,10 @@ TEST_F(Rag, IndexesDocumentsIntoChunks) {
   // MDX: the JSX lines are gone from the chunk text; the prose stays.
   const auto bread = one("SELECT text FROM chunks WHERE document_id = $1 AND ordinal = 0", Params{std::to_string(k)});
   EXPECT_EQ(bread, "## Bread\n\nBread dough rises overnight in the fridge.");
-  // The project's partial HNSW index exists.
+  // The dense index exists: global with pgvector 0.8+, else the project's own.
   EXPECT_EQ(one("SELECT count(*) FROM pg_indexes WHERE indexname = $1",
-                Params{"chunks_embedding_p" + std::to_string(p)}),
+                Params{rag::iterative_index_scans(db()) ? std::string("chunks_embedding")
+                                                         : "chunks_embedding_p" + std::to_string(p)}),
             "1");
 
   // The Markdown table became a table_query table.
@@ -242,25 +243,25 @@ TEST_F(Rag, SearchRanksTheRightSectionAndStaysInTheProject) {
   EXPECT_NO_THROW(search(p, "the and of", false));
 }
 
-TEST_F(Rag, EachProjectHasItsOwnHnswIndexThePlannerCanUse) {
+TEST_F(Rag, DenseSearchUsesAnIndexAndReturnsKRowsOfASmallProject) {
   start_all();
   const auto p = project();
   add_doc(p, "garden.md", kGarden);
   indexed();
-  const std::string idx = "chunks_embedding_p" + std::to_string(p);
-  // 500 random vectors in this project and 500 in another. At this size an
+  const bool global = rag::iterative_index_scans(db());
+  const std::string idx = global ? "chunks_embedding" : "chunks_embedding_p" + std::to_string(p);
+  // The project is small (500 rows) next to another (3000). At this size an
   // exact scan of the project's rows is cheapest; with sorting off the
-  // planner must take the ordered HNSW scan, which shows the project's
-  // partial index matches the query.
+  // planner must take the ordered HNSW scan, which shows the index matches.
   const auto q = project("other");
-  for (const auto proj : {p, q}) {
+  for (const auto& [proj, n] : std::vector<std::pair<std::int64_t, int>>{{p, 500}, {q, 3000}}) {
     const auto doc = one("INSERT INTO documents (project_id, path, content_hash, status) VALUES ($1, 'bulk.md', 'x', "
                          "'ready') RETURNING id",
                          Params{std::to_string(proj)});
     db().exec("INSERT INTO chunks (document_id, project_id, ordinal, line_start, line_end, text, embedding) "
               "SELECT $1, $2, g, 1, 1, 'x', (SELECT array_agg(random())::vector FROM generate_series(1, 1024) "
-              "WHERE g > 0) FROM generate_series(1, 500) g",
-              Params{doc, std::to_string(proj)});
+              "WHERE g > 0) FROM generate_series(1, $3) g",
+              Params{doc, std::to_string(proj), std::to_string(n)});
   }
   db().exec("ANALYZE chunks");
   std::string vec = "[1";
@@ -268,20 +269,25 @@ TEST_F(Rag, EachProjectHasItsOwnHnswIndexThePlannerCanUse) {
   vec += "]";
   db().exec("BEGIN");
   db().exec("SET LOCAL enable_sort = off");
+  if (global) db().exec("SET LOCAL hnsw.iterative_scan = strict_order");
   const auto plan = db().exec("EXPLAIN SELECT id FROM chunks WHERE project_id = " + std::to_string(p) +
                                   " AND embedding IS NOT NULL ORDER BY embedding <=> $1::vector LIMIT 40",
                               Params{vec});
   db().exec("COMMIT");
   std::string text;
   for (int i = 0; i < plan.rows(); ++i) text += plan.at(i, 0).substr(0, 120) + "\n";
-  EXPECT_NE(text.find("Index Scan using " + idx), std::string::npos) << text;
-  // The search returns k rows of the project however small its share of the table.
+  EXPECT_NE(text.find("Index Scan using " + idx + " "), std::string::npos) << text;
+  // The search returns k rows of the project however small its share of the
+  // table, through the index: sorting off forces it.
+  db().exec("SET enable_sort = off");
   const auto r = search(p, "roses", true);
+  db().exec("RESET enable_sort");
   EXPECT_EQ(r.dense_hits, 40);
 
   db().exec("DELETE FROM projects WHERE id = $1", Params{std::to_string(p)});
-  rag::gc_vector_indexes(db());
-  EXPECT_EQ(one("SELECT count(*) FROM pg_indexes WHERE indexname = $1", Params{idx}), "0");
+  rag::maintain_vector_indexes(db());
+  EXPECT_EQ(one("SELECT count(*) FROM pg_indexes WHERE indexname = $1", Params{"chunks_embedding_p" + std::to_string(p)}),
+            "0");
 }
 
 TEST_F(Rag, DocumentTools) {
@@ -328,6 +334,14 @@ TEST_F(Rag, DocumentTools) {
   r = tool(grep, R"({"pattern": "(", "regex": true})");
   EXPECT_EQ(r.error_code, "bad_arguments") << r.content;
   r = tool(grep, R"({"pattern": "a.b"})");  // literal: no regex meaning
+  EXPECT_EQ(r.data.at("matches").as_int(), 0);
+  // An alternation written without regex: no literal match, so it is
+  // retried as a regular expression, and the result says so.
+  r = tool(grep, R"({"pattern": "bread|soup"})");
+  EXPECT_EQ(r.data.at("matches").as_int(), 4) << r.content;
+  EXPECT_NE(r.content.find("searched as a regular expression"), std::string::npos) << r.content;
+  r = tool(grep, R"({"pattern": "(unclosed|"})");  // not a valid regex either: no match, no error
+  EXPECT_TRUE(r.ok) << r.content;
   EXPECT_EQ(r.data.at("matches").as_int(), 0);
 
   auto rs = rag::make_rag_search_tool(p, [this] { return aux(); }, false);

@@ -121,4 +121,12 @@ void EngineStream::cancel() {
   client_->cancel(id_);
 }
 
+std::vector<std::string> llm_engine_args(const json::Value& s) {
+  std::vector<std::string> a = {"--mode", s.at("context_mode").as_string(), "--tier-b",
+                                std::to_string(s.at("telemetry").at("tier_b_every").as_int())};
+  if (s.at("drafter").is_bool()) a.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
+  if (const auto& kv = s.at("kv_precision").as_string(); kv != "auto") a.insert(a.end(), {"--kv", kv});
+  return a;
+}
+
 }  // namespace doli::server

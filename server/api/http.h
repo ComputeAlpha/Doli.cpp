@@ -35,6 +35,9 @@ class DeviceMonitor;
 namespace rag {
 class IngestWorker;
 }
+namespace eval {
+class EvalRunner;
+}
 
 struct AppContext {
   Config config;
@@ -48,6 +51,7 @@ struct AppContext {
   DeviceMonitor* devices = nullptr;
   trantor::ConcurrentTaskQueue* blocking = nullptr;  // engine calls, file reads, image decoding
   rag::IngestWorker* ingest = nullptr;               // document indexing (M2.3)
+  eval::EvalRunner* evals = nullptr;                 // evaluation runs (M2.4)
 };
 
 using Callback = std::function<void(const drogon::HttpResponsePtr&)>;

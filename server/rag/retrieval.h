@@ -15,13 +15,17 @@
 // Without a ready aux engine the search falls back to full-text search
 // alone, unranked, and says so (degraded).
 //
-// Project scoping (M2.3 report, decision 1): pgvector 0.6 has no iterative
-// index scans, so a filter applied after one global HNSW scan can return
-// fewer than k rows for a small project. Each project gets its own partial
-// HNSW index (WHERE project_id = <id>), created with its first document
-// and dropped with the project; the project id is written into the query
-// as a literal so the planner can match the index. Full-text search uses
-// one GIN index; filtering it by project is exact.
+// Project scoping (M2.3 report, decision 1, revised 2026-12-11): with
+// pgvector 0.8 or later, one HNSW index over all chunks
+// (chunks_embedding), searched with hnsw.iterative_scan = strict_order so
+// the project filter still yields k rows however small the project's share.
+// pgvector 0.6 has no iterative scans: each project then gets its own
+// partial HNSW index (chunks_embedding_p<id>, WHERE project_id = <id>),
+// created with its first document and dropped with the project; the
+// project id is written into the query as a literal so the planner can
+// match it. The server picks the scheme from the installed extension
+// version at start-up and moves between them. Full-text search uses one
+// GIN index; filtering it by project is exact.
 
 #include <cstdint>
 #include <functional>
@@ -89,13 +93,24 @@ std::string format_passages(const SearchResult& r, int max_tokens, std::vector<P
 // in order of first appearance.
 std::vector<std::string> cited_ids(const std::string& text);
 
+// The round-0 search query for a message. A short message (at most
+// max_words words) usually leans on the one before ("and the second one?"),
+// so the previous user message, clipped to 400 bytes, is searched with it.
+// max_words 0: the message alone.
+std::string follow_up_query(const std::string& previous, const std::string& current, int max_words);
+
 // Ready (indexed) documents of a project.
 std::int64_t ready_documents(db::PgConnection& c, std::int64_t project);
 
-// The project's partial HNSW index.
+// True when the database's pgvector (extversion) has iterative index scans (0.8+).
+bool iterative_index_scans(db::PgConnection& c);
+// The index the project's dense search uses: the global one (pgvector 0.8+)
+// or the project's partial one.
 void ensure_vector_index(db::PgConnection& c, std::int64_t project);
 void drop_vector_index(db::PgConnection& c, std::int64_t project);
-// Drops the indexes of projects that no longer exist.
-void gc_vector_indexes(db::PgConnection& c);
+// At start-up: with pgvector 0.8+, builds the global index if missing and
+// drops the per-project ones; otherwise drops the indexes of projects that
+// no longer exist.
+void maintain_vector_indexes(db::PgConnection& c);
 
 }  // namespace doli::server::rag

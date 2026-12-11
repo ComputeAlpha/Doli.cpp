@@ -53,6 +53,16 @@ std::string document_kind(const std::string& path);
 // slash, at most 500 bytes. Empty when unusable.
 std::string clean_path(const std::string& path);
 
+// Inserts or replaces a document by (project, path) in the caller's
+// transaction. Unchanged content keeps its status (unless it is error);
+// changed content goes back to pending. change: created, updated, unchanged.
+struct Upserted {
+  std::int64_t id = 0;
+  std::string status, change;
+};
+Upserted upsert_document(db::PgConnection& c, std::int64_t project, const std::string& path,
+                         const std::string& content, const std::string& kind);
+
 class IngestWorker {
  public:
   IngestWorker(std::string conninfo, Supervisor* supervisor, SettingsStore* settings);

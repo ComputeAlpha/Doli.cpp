@@ -279,23 +279,48 @@ class DocGrepTool : public Tool {
       if (!d) return tool_error("not_found", err);
       doc = d->id;
     }
-    const std::string cond = regex ? (cs ? "l.line ~ $2" : "l.line ~* $2")
-                                   : (cs ? "strpos(l.line, $2) > 0" : "strpos(lower(l.line), lower($2)) > 0");
     const int timeout = static_cast<int>(ctx.settings.at("table_query").at("statement_timeout_ms").as_int());
-    std::optional<db::PgResult> rr;
-    c.exec("BEGIN READ ONLY");
-    try {
-      c.exec("SET LOCAL statement_timeout = " + std::to_string(timeout));
-      rr.emplace(c.exec("SELECT d.path, l.n, l.line FROM documents d, LATERAL regexp_split_to_table(d.content, E'\\n') "
-                 "WITH ORDINALITY AS l(line, n) WHERE d.project_id = $1 AND d.status = 'ready' AND ($3::bigint IS NULL "
-                 "OR d.id = $3::bigint) AND " + cond + " ORDER BY d.path, l.n LIMIT " + std::to_string(kMaxGrepMatches + 1),
-                 Params{std::to_string(project_), pattern, doc ? std::optional<std::string>(std::to_string(*doc)) : std::nullopt}));
-      c.exec("COMMIT");
-    } catch (const db::PgError& e) {
+    auto search = [&](bool as_regex) {
+      const std::string cond = as_regex ? (cs ? "l.line ~ $2" : "l.line ~* $2")
+                                        : (cs ? "strpos(l.line, $2) > 0" : "strpos(lower(l.line), lower($2)) > 0");
+      c.exec("BEGIN READ ONLY");
       try {
-        c.exec("ROLLBACK");
+        c.exec("SET LOCAL statement_timeout = " + std::to_string(timeout));
+        auto res = c.exec("SELECT d.path, l.n, l.line FROM documents d, LATERAL regexp_split_to_table(d.content, "
+                          "E'\\n') WITH ORDINALITY AS l(line, n) WHERE d.project_id = $1 AND d.status = 'ready' AND "
+                          "($3::bigint IS NULL OR d.id = $3::bigint) AND " + cond + " ORDER BY d.path, l.n LIMIT " +
+                              std::to_string(kMaxGrepMatches + 1),
+                          Params{std::to_string(project_), pattern,
+                                 doc ? std::optional<std::string>(std::to_string(*doc)) : std::nullopt});
+        c.exec("COMMIT");
+        return res;
       } catch (...) {
+        try {
+          c.exec("ROLLBACK");
+        } catch (...) {
+        }
+        throw;
       }
+    };
+    std::optional<db::PgResult> rr;
+    std::string note;
+    try {
+      rr.emplace(search(regex));
+      // Models often write "a|b" without regex: a literal search with no
+      // match is retried as a regular expression (an invalid one is not).
+      if (!regex && rr->rows() == 0 && pattern.find_first_of("|()[]*+?\\^$") != std::string::npos) {
+        try {
+          auto again = search(true);
+          if (again.rows() > 0) {
+            rr.reset();
+            rr.emplace(std::move(again));
+            note = " (no literal match; searched as a regular expression)";
+          }
+        } catch (const db::PgError& e) {
+          if (e.sqlstate() == "57014" || e.sqlstate().rfind("2201", 0) != 0) throw;
+        }
+      }
+    } catch (const db::PgError& e) {
       if (e.sqlstate() == "57014") return tool_error("timeout", "the search took too long; use a simpler pattern");
       if (e.sqlstate().rfind("2201", 0) == 0) return tool_error("bad_arguments", std::string("bad pattern: ") + e.what());
       throw;
@@ -306,7 +331,7 @@ class DocGrepTool : public Tool {
     if (n == 0) {
       out.content = "No line matches \"" + pattern + "\"" + (doc ? " in that document." : " in the project's documents.");
     } else {
-      out.content = std::to_string(n) + (r.rows() > kMaxGrepMatches ? "+" : "") + " matching lines:";
+      out.content = std::to_string(n) + (r.rows() > kMaxGrepMatches ? "+" : "") + " matching lines" + note + ":";
       for (int i = 0; i < n; ++i) {
         std::string line = r.at(i, 2);
         if (!line.empty() && line.back() == '\r') line.pop_back();

@@ -383,6 +383,13 @@ bool ChatTurnJob::prepare() {
     std::string query = um.at(0, 0);
     while (!query.empty() && std::isspace(static_cast<unsigned char>(query.back()))) query.pop_back();
     if (query.empty() || rag::ready_documents(db, project) == 0) return true;
+    if (const auto prev = db.exec("SELECT content FROM messages WHERE chat_id = $1 AND role = 'user' AND id < $2 "
+                                  "ORDER BY id DESC LIMIT 1",
+                                  Params{std::to_string(req_.chat_id), std::to_string(req_.user_message_id)});
+        prev.rows() > 0) {
+      query = rag::follow_up_query(prev.at(0, 0), query,
+                                   static_cast<int>(settings.at("retrieval").at("follow_up_words").as_int()));
+    }
     const bool web_offered = chat.at(0, 1) == "t" && s_.web &&
                              !settings.at("web_search").at("api_key").as_string().empty() &&
                              settings.at("agent").at("max_tool_rounds").as_int() > 0;
@@ -888,6 +895,7 @@ void ChatTurnJob::run_turn() {
       if (const auto* gv = o.done.find("grammar_violations")) timings.set("grammar_violations", *gv);
     }
     RunRecord rr;
+    rr.kind = req_.run_kind;
     rr.turn_of = req_.user_message_id;
     rr.round = round;
     rr.prompt_version_id = t.prompts.persona_id;

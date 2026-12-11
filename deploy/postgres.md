@@ -19,7 +19,17 @@ sudo -u postgres psql -d template1 -c 'CREATE EXTENSION IF NOT EXISTS vector'
 sudo -u postgres psql -d doli      -c 'CREATE EXTENSION IF NOT EXISTS vector'
 ```
 
-Check: `psql -d doli -Atc "select extversion from pg_extension where extname='vector'"` prints `0.6.0`.
+Check: `psql -d doli -Atc "select extversion from pg_extension where extname='vector'"` prints the version.
+
+### pgvector 0.8 (recommended, M2.3)
+
+Ubuntu 24.04 ships pgvector 0.6.0, which has no iterative index scans, so
+doli-server keeps one partial HNSW index per project. With 0.8 or later it
+keeps one index for all projects instead (it switches at start-up).
+`deploy/upgrade-pgvector.sh` installs pgvector alone from the PostgreSQL
+project's apt repository (an apt pin keeps everything else on Ubuntu's
+packages) and updates the extension in every database that has it. Other
+PostgreSQL servers on the machine, such as ones in Docker, are not affected.
 
 ## table_query sandbox (M2.2)
 

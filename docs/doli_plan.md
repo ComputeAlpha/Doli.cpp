@@ -245,7 +245,7 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Document tools: `rag_search`, `doc_outline`, `doc_read`, `doc_grep`.
 - Projects, documents and search-debug endpoints.
 
-**Status (2026-12-09):** built and tested; eight decisions previewed in the report, waiting for you (per-project partial HNSW index for P2-d, retrieval as a round-0 `rag_search` in history, reranker cost 4–5 s at 30 candidates, `min_score` 0.1, all Markdown tables to `table_query`, citation ids, query instruction, upload limits). On the repo's own docs: 2,047–2,138 chunk tokens/s ingest; 5 of 5 expected sections in the top 4; end-to-end answers cited correctly. 216 unit+db tests pass 3×, clean under ASan/UBSan; real aux and GPU tests pass. Report: `docs/reports/m2.3-retrieval.md`.
+**Status (2026-12-11):** done; decisions 2–8 accepted as recommended, decision 1 revised [decision 2026-12-11]: upgrade the host's pgvector to 0.8+ (`deploy/upgrade-pgvector.sh`, pgvector alone from PGDG; TheLife and the other Docker PostgreSQL servers are unaffected) and keep one global HNSW index with iterative scans; the server picks the scheme from the installed version, so per-project partial indexes remain the fallback on 0.6. On the repo's own docs: 2,047–2,138 chunk tokens/s ingest; 5 of 5 expected sections in the top 4; end-to-end answers cited correctly. 216 unit+db tests pass 3×, clean under ASan/UBSan; real aux and GPU tests pass. Report: `docs/reports/m2.3-retrieval.md`.
 
 ### M2.4 Doli behaviour and evaluation
 
@@ -253,6 +253,8 @@ Goal: `doli-server` (Drogon) that supervises both engine roles, serves the full 
 - Evaluation set and reference project in `eval/`: retrieval with expected citations, tool use, formatting, refusal-to-guess.
 - Eval runner storing `eval_results` per engine build and prompt version; 8-bit vs FP16 KV quality A/B (spec risk table).
 - Minimal chat page (spec section 10 note): a single static HTML file served by the server for daily use and manual testing. Deliberately not part of the React app; deleted when Phase 3 lands.
+
+**Status (2026-12-11):** built and tested; nine decisions previewed in the report, waiting for you (gate thresholds, harder cases, built-in prompts by hash, KV `auto`, follow-up retrieval heuristic, `doc_grep` regex fallback, evaluation inside the server, keeping evaluation chats, chat page at `/`). Evaluation set: 8 reference documents, 31 cases; with the real models both FP16 and 8-bit global KV pass 31/31 (citation precision 0.96, no tool or grammar errors, 68–70 tok/s); the first run's 5 failures led to two general fixes (follow-up retrieval, `doc_grep` regex fallback) and four looser case checks. 237 unit+db tests pass 3×, clean under ASan/UBSan; real-model tests pass. Report: `docs/reports/m2.4-doli-eval.md`.
 
 ### M2.5 Hand-off
 
@@ -327,7 +329,7 @@ Feature-complete against spec section 9; Playwright flows pass; 60 fps routing g
 | P2-a | 2 (M2.2) | `table_query` scope — closed 2026-12-09 | Spec 13.1 |
 | P2-b | 1 (M1.6) | Qwen3-Embedding instruction prefix — closed in M1.6 (documents plain, queries `Instruct: …\nQuery: …`) | Spec 7.4 |
 | P2-c | 2 (M2.2) | Web search endpoint and limits — closed 2026-12-09 | Spec 7.5 |
-| P2-d | 2 (M2.3) | Project-scoped index strategy — proposed in M2.3 (partial HNSW per project, global GIN); waiting for your decision | Spec 7.7 |
+| P2-d | 2 (M2.3) | Project-scoped index strategy — closed 2026-12-11: one HNSW index with iterative scans (pgvector 0.8+), per-project partial indexes on 0.6; one GIN index | Spec 7.7 |
 | P3-a | 3 (M3.4) | WebGL library: regl or three.js | Spec 13.3 |
 | P3-b | 3 (M3.0) | Product name on the interface | Spec 13.5 |
 | — | after 3 | KV snapshots to disk | Spec 5.8, 13.2 (deferred) |

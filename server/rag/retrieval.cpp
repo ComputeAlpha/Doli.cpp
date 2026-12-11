@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cctype>
 #include <cstdio>
 #include <map>
 #include <set>
@@ -150,7 +151,9 @@ SearchResult search(db::PgConnection& c, const std::shared_ptr<EngineClient>& au
       c.exec("BEGIN");
       try {
         c.exec("SET LOCAL hnsw.ef_search = " + std::to_string(o.ef_search));
-        // The project id is a literal: the planner matches the partial index on it.
+        // Global index: scan on until k rows of the project. Partial
+        // indexes: the project id is a literal so the planner matches one.
+        if (iterative_index_scans(c)) c.exec("SET LOCAL hnsw.iterative_scan = strict_order");
         const auto r = c.exec("SELECT id, embedding <=> $1::vector FROM chunks WHERE project_id = " + pid +
                                   " AND embedding IS NOT NULL ORDER BY embedding <=> $1::vector LIMIT $2",
                               Params{vector_literal(e->at(0)), std::to_string(o.dense_k)});
@@ -383,7 +386,41 @@ std::int64_t ready_documents(db::PgConnection& c, std::int64_t project) {
                         .at(0, 0));
 }
 
+std::string follow_up_query(const std::string& previous, const std::string& current, int max_words) {
+  if (max_words <= 0 || previous.empty()) return current;
+  int words = 0;
+  bool in = false;
+  for (char ch : current) {
+    const bool sp = std::isspace(static_cast<unsigned char>(ch));
+    if (!sp && !in) ++words;
+    in = !sp;
+  }
+  if (words > max_words) return current;
+  std::string p = previous;
+  if (p.size() > 400) {
+    std::size_t k = 400;
+    while (k > 0 && !std::isspace(static_cast<unsigned char>(p[k]))) --k;
+    p = p.substr(0, k > 0 ? k : 400);
+    while (!p.empty() && (static_cast<unsigned char>(p.back()) & 0xC0) == 0x80) p.pop_back();
+    if (!p.empty() && static_cast<unsigned char>(p.back()) >= 0xC0) p.pop_back();
+  }
+  while (!p.empty() && std::isspace(static_cast<unsigned char>(p.back()))) p.pop_back();
+  return p + "\n" + current;
+}
+
+bool iterative_index_scans(db::PgConnection& c) {
+  const auto r = c.exec("SELECT extversion FROM pg_extension WHERE extname = 'vector'");
+  if (r.rows() == 0) return false;
+  int major = 0, minor = 0;
+  if (std::sscanf(r.at(0, 0).c_str(), "%d.%d", &major, &minor) != 2) return false;
+  return major > 0 || minor >= 8;
+}
+
 void ensure_vector_index(db::PgConnection& c, std::int64_t project) {
+  if (iterative_index_scans(c)) {
+    c.exec("CREATE INDEX IF NOT EXISTS chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops)");
+    return;
+  }
   const std::string name = "chunks_embedding_p" + std::to_string(project);
   c.exec("CREATE INDEX IF NOT EXISTS " + name + " ON chunks USING hnsw (embedding vector_cosine_ops) WHERE project_id = " +
          std::to_string(project));
@@ -393,11 +430,20 @@ void drop_vector_index(db::PgConnection& c, std::int64_t project) {
   c.exec("DROP INDEX IF EXISTS chunks_embedding_p" + std::to_string(project));
 }
 
-void gc_vector_indexes(db::PgConnection& c) {
-  const auto r = c.exec(
+void maintain_vector_indexes(db::PgConnection& c) {
+  const bool global = iterative_index_scans(c);
+  if (global) {
+    const bool any = c.exec("SELECT 1 FROM chunks WHERE embedding IS NOT NULL LIMIT 1").rows() > 0;
+    const bool has = c.exec("SELECT 1 FROM pg_indexes WHERE indexname = 'chunks_embedding'").rows() > 0;
+    if (any && !has) {
+      log::info("retrieval: pgvector has iterative scans: building the global HNSW index");
+      c.exec("CREATE INDEX IF NOT EXISTS chunks_embedding ON chunks USING hnsw (embedding vector_cosine_ops)");
+    }
+  }
+  const auto r = c.exec(std::string(
       "SELECT i.relname FROM pg_class i JOIN pg_index x ON x.indexrelid = i.oid JOIN pg_class t ON t.oid = x.indrelid "
-      "WHERE t.relname = 'chunks' AND i.relname ~ '^chunks_embedding_p[0-9]+$' "
-      "AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = substring(i.relname from 19)::bigint)");
+      "WHERE t.relname = 'chunks' AND i.relname ~ '^chunks_embedding_p[0-9]+$'") +
+      (global ? "" : " AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.id = substring(i.relname from 19)::bigint)"));
   for (int i = 0; i < r.rows(); ++i) c.exec("DROP INDEX IF EXISTS " + c.quote_ident(r.at(i, 0)));
 }
 

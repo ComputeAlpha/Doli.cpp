@@ -199,6 +199,10 @@ TEST_F(AgentLoop, SummarisesOldHistoryIntoAPinnedMessage) {
   cfg_.engines.llm.args.push_back("--max-ctx");
   cfg_.engines.llm.args.push_back("4000");
   start_agent(R"({"max_tokens": 256, "budget": {"system_tools": 512, "retrieved": 1024}})");
+  // Budget arithmetic below assumes a persona of this size (the M2.2 text),
+  // pinned so that edits to the built-in persona do not move it.
+  db().exec("INSERT INTO prompt_versions (name, body, active) VALUES ('persona', $1, true)",
+            Params{"You are Doli, a local assistant running entirely on the user's own computer. You are warm, direct, concise and practical. Help with day-to-day tasks, questions about the user's documents and data, and explanations of their own project material.\nGround your answers: when you use a tool, rely on what it returned and say where facts came from. When results are empty or weak, say so instead of guessing. Never claim to have done something you did not do."});
   const auto chat = new_chat();
   const std::string filler(700, 'w');
   std::shared_ptr<Collector> t;

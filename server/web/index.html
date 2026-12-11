@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<!-- Minimal chat page (M2.4, spec 10): daily use and manual testing until the
+     Phase 3 frontend lands, then deleted. One file, no dependencies, served
+     at / by doli-server. Model and document text is only ever inserted as
+     text (textContent), never as HTML. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Doli</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1f; --mute: #6b6b70;
+          --line: #e2e2e0; --accent: #3b5bdb; --user: #eef1fb; --tool: #f3f3ef; --err: #c92a2a; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #161618; --panel: #1e1e21; --ink: #ececef; --mute: #9a9aa2; --line: #2e2e33;
+            --accent: #7c93ff; --user: #23273a; --tool: #232326; --err: #ff6b6b; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--ink);
+         display: grid; grid-template-columns: 280px 1fr; height: 100vh; }
+  aside { border-right: 1px solid var(--line); background: var(--panel); display: flex; flex-direction: column;
+          min-height: 0; }
+  aside header { padding: 12px; border-bottom: 1px solid var(--line); display: grid; gap: 8px; }
+  aside h1 { font-size: 18px; margin: 0; }
+  select, button, input[type=text], textarea { font: inherit; color: inherit; }
+  select, input[type=text] { width: 100%; padding: 5px 6px; background: var(--bg); border: 1px solid var(--line);
+                             border-radius: 6px; }
+  button { padding: 5px 10px; border: 1px solid var(--line); background: var(--bg); border-radius: 6px;
+           cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  #chats { overflow-y: auto; flex: 1; }
+  .chat { padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--line); white-space: nowrap;
+          overflow: hidden; text-overflow: ellipsis; }
+  .chat.active { background: var(--user); }
+  #docs { padding: 8px 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--mute);
+          display: grid; gap: 6px; }
+  main { display: flex; flex-direction: column; min-height: 0; }
+  #bar { padding: 8px 16px; border-bottom: 1px solid var(--line); display: flex; gap: 12px; align-items: center;
+         font-size: 13px; color: var(--mute); }
+  #bar .grow { flex: 1; }
+  #log { flex: 1; overflow-y: auto; padding: 16px 16px 8px; }
+  .msg { max-width: 860px; margin: 0 auto 14px; }
+  .msg .who { font-size: 12px; color: var(--mute); margin-bottom: 2px; }
+  .msg .text { white-space: pre-wrap; word-wrap: break-word; }
+  .msg.user .text { background: var(--user); padding: 8px 12px; border-radius: 8px; }
+  details { background: var(--tool); border-radius: 6px; padding: 4px 10px; margin: 4px 0; font-size: 13px; }
+  details pre { white-space: pre-wrap; margin: 4px 0; max-height: 320px; overflow: auto; }
+  summary { cursor: pointer; color: var(--mute); }
+  .cites { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .cite { font-size: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; color: var(--mute); }
+  .meta { font-size: 12px; color: var(--mute); margin-top: 4px; }
+  .error { color: var(--err); }
+  #composer { border-top: 1px solid var(--line); padding: 10px 16px; display: grid; gap: 6px; background: var(--panel); }
+  #composer .row { display: flex; gap: 10px; align-items: center; font-size: 13px; color: var(--mute); }
+  #composer .row .grow { flex: 1; }
+  textarea { width: 100%; min-height: 64px; max-height: 40vh; resize: vertical; padding: 8px; border-radius: 8px;
+             border: 1px solid var(--line); background: var(--bg); }
+</style>
+</head>
+<body>
+<aside>
+  <header>
+    <h1>Doli</h1>
+    <select id="project" title="Project"></select>
+    <button id="newchat" class="primary">New chat</button>
+  </header>
+  <div id="chats"></div>
+  <div id="docs" hidden>
+    <div id="docstate"></div>
+    <label><input type="file" id="files" multiple accept=".md,.mdx,.markdown" hidden>
+      <button id="upload" type="button">Add Markdown files…</button></label>
+    <input type="text" id="newproject" placeholder="New project name, Enter to create">
+  </div>
+</aside>
+<main>
+  <div id="bar"><span id="title" class="grow">No chat</span><label><input type="checkbox" id="web"> web search</label>
+    <span id="engine"></span></div>
+  <div id="log"></div>
+  <div id="composer">
+    <textarea id="input" placeholder="Message Doli (Enter sends, Shift+Enter for a new line)"></textarea>
+    <div class="row"><label><input type="checkbox" id="harder"> think harder</label><span class="grow" id="state"></span>
+      <button id="cancel" disabled>Cancel</button><button id="send" class="primary">Send</button></div>
+  </div>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls;
+  if (text !== undefined && text !== null) e.textContent = String(text); return e; };
+let chat = null, busy = false, projects = [];
+
+async function api(method, path, body, raw) {
+  const opt = { method, headers: {} };
+  if (body !== undefined) {
+    if (raw) opt.body = body; else { opt.body = JSON.stringify(body); opt.headers["Content-Type"] = "application/json"; }
+  }
+  const r = await fetch(path, opt);
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error ? j.error.message : r.status + " " + r.statusText);
+  return j;
+}
+const projectId = () => { const v = $("project").value; return v === "" ? null : Number(v); };
+
+async function loadProjects(select) {
+  projects = (await api("GET", "/api/projects")).projects;
+  const s = $("project"); s.textContent = "";
+  s.append(new Option("Ad hoc chats", ""));
+  for (const p of projects) s.append(new Option(p.name + " (" + p.document_count + " docs)", p.id));
+  if (select !== undefined) s.value = select === null ? "" : String(select);
+}
+async function loadChats() {
+  const pid = projectId();
+  const q = pid === null ? "" : "?project_id=" + pid;
+  const list = (await api("GET", "/api/chats" + q + (q ? "&" : "?") + "limit=200")).chats
+    .filter((c) => pid !== null || c.project_id === null);
+  const box = $("chats"); box.textContent = "";
+  for (const c of list) {
+    const d = el("div", "chat" + (chat && chat.id === c.id ? " active" : ""), c.title || "(untitled)");
+    d.onclick = () => openChat(c.id);
+    box.append(d);
+  }
+  $("docs").hidden = false;
+  $("upload").disabled = pid === null;
+  if (pid !== null) {
+    const d = await api("GET", "/api/projects/" + pid + "/documents");
+    const n = d.counts || {};
+    $("docstate").textContent = d.documents.length + " documents: " + (n.ready || 0) + " ready" +
+      (n.pending || n.indexing ? ", " + ((n.pending || 0) + (n.indexing || 0)) + " indexing" : "") +
+      (n.error ? ", " + n.error + " failed" : "");
+  } else $("docstate").textContent = "Pick a project to add documents.";
+}
+async function openChat(id) {
+  chat = await api("GET", "/api/chats/" + id);
+  $("title").textContent = chat.title || "(untitled)";
+  $("web").checked = !!chat.web_search_enabled;
+  const msgs = (await api("GET", "/api/chats/" + id + "/messages")).messages;
+  const log = $("log"); log.textContent = "";
+  let current = null;
+  for (const m of msgs) {
+    if (m.role === "user") { current = null; addUser(m.content); continue; }
+    if (m.pinned) continue;
+    if (!current) current = addAssistant();
+    if (m.role === "assistant") {
+      if (m.reasoning) current.reasoning(m.reasoning);
+      if (m.tool_calls) for (const c of m.tool_calls) current.tool(c.name, c.arguments, c.id, m.round);
+      if (m.content) current.text(m.content, true);
+      if (m.citations) current.cites(m.citations);
+      if (m.status === "error") current.error(m.error || "error");
+    } else if (m.role === "tool") current.result(m.tool_call_id, m.content);
+  }
+  await loadChats();
+  log.scrollTop = log.scrollHeight;
+}
+function addUser(text) { const m = el("div", "msg user"); m.append(el("div", "who", "You"), el("div", "text", text));
+  $("log").append(m); return m; }
+function addAssistant() {
+  const m = el("div", "msg"); m.append(el("div", "who", "Doli"));
+  const body = el("div"); m.append(body); $("log").append(m);
+  let reasoning = null, textEl = null; const calls = {};
+  const api = {
+    reasoning(t) { if (!reasoning) { const d = el("details"); d.append(el("summary", null, "Reasoning"));
+      reasoning = el("pre"); d.append(reasoning); body.append(d); } reasoning.textContent += t; },
+    text(t, replace) { if (!textEl) { textEl = el("div", "text"); body.append(textEl); }
+      textEl.textContent = replace ? t : textEl.textContent + t; },
+    tool(name, args, id, round) { const d = el("details"); const label = round === 0 ? "Retrieved: " : "Tool: ";
+      d.append(el("summary", null, label + name + " " + JSON.stringify(args)));
+      const pre = el("pre"); d.append(pre); body.append(d); calls[id] = pre; textEl = null; },
+    result(id, content) { const pre = calls[id]; if (pre) pre.textContent = content;
+      else { const d = el("details"); d.append(el("summary", null, "Tool result"), el("pre", null, content)); body.append(d); } },
+    cites(list) { if (!list || !list.length) return; const c = el("div", "cites");
+      for (const p of list) c.append(el("span", "cite", "[" + p.id + "] " + p.path + (p.heading_path && p.heading_path.length ?
+        " › " + p.heading_path[p.heading_path.length - 1] : ""))); body.append(c); },
+    meta(t) { body.append(el("div", "meta", t)); },
+    error(t) { body.append(el("div", "meta error", t)); },
+  };
+  return api;
+}
+
+async function send() {
+  const content = $("input").value.trim();
+  if (!content || busy) return;
+  if (!chat) {
+    chat = await api("POST", "/api/chats", { project_id: projectId(), web_search_enabled: $("web").checked });
+  }
+  $("input").value = "";
+  addUser(content);
+  const a = addAssistant();
+  setBusy(true, "queued");
+  try {
+    const r = await fetch("/api/chats/" + chat.id + "/messages", { method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content, think_harder: $("harder").checked }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error ? j.error.message : r.statusText); }
+    const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const block = buf.slice(0, i); buf = buf.slice(i + 2);
+        let ev = "message", data = "";
+        for (const line of block.split("\n")) {
+          if (line.startsWith("event:")) ev = line.slice(6).trim();
+          else if (line.startsWith("data:")) data += line.slice(5).trim();
+        }
+        if (data) handle(a, ev, JSON.parse(data));
+      }
+      $("log").scrollTop = $("log").scrollHeight;
+    }
+  } catch (e) { a.error(e.message); }
+  setBusy(false, "");
+  loadChats();
+}
+function handle(a, ev, d) {
+  if (ev === "queue") $("state").textContent = d.position > 0 ? "queued, position " + d.position : "starting";
+  else if (ev === "status") $("state").textContent = d.state + (d.ttft_ms ? " (first token " + Math.round(d.ttft_ms) + " ms)" : "");
+  else if (ev === "reasoning") a.reasoning(d.text);
+  else if (ev === "token") a.text(d.text);
+  else if (ev === "tool_call") a.tool(d.name, d.arguments, d.id, d.round);
+  else if (ev === "tool_result") a.result(d.id, d.content !== undefined ? d.content : JSON.stringify(d));
+  else if (ev === "error") a.error(d.message || d.code);
+  else if (ev === "stats") {
+    const t = d.timings || {};
+    a.meta(d.prompt_tokens + " prompt tokens (" + (d.reused_tokens || 0) + " reused), " + d.output_tokens +
+      " output" + (t.decode_tps ? ", " + t.decode_tps.toFixed(1) + " tok/s" : "") +
+      (d.retrieval && d.retrieval.ms ? ", retrieval " + Math.round(d.retrieval.ms) + " ms" : ""));
+  } else if (ev === "done") a.cites(d.citations);
+}
+function setBusy(b, s) { busy = b; $("send").disabled = b; $("cancel").disabled = !b; $("state").textContent = s; }
+
+$("send").onclick = send;
+$("input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } });
+$("cancel").onclick = () => chat && api("POST", "/api/generation/cancel", { chat_id: chat.id }).catch(() => {});
+$("newchat").onclick = () => { chat = null; $("log").textContent = ""; $("title").textContent = "New chat";
+  $("input").focus(); loadChats(); };
+$("project").onchange = () => { chat = null; $("log").textContent = ""; $("title").textContent = "No chat"; loadChats(); };
+$("web").onchange = () => chat && api("PATCH", "/api/chats/" + chat.id, { web_search_enabled: $("web").checked });
+$("upload").onclick = () => $("files").click();
+$("files").onchange = async () => {
+  const pid = projectId(); const files = $("files").files; if (pid === null || !files.length) return;
+  const fd = new FormData(); for (const f of files) fd.append("files", f, f.name);
+  try { await api("POST", "/api/projects/" + pid + "/documents", fd, true); } catch (e) { alert(e.message); }
+  $("files").value = ""; loadChats();
+};
+$("newproject").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter" || !e.target.value.trim()) return;
+  try { const p = await api("POST", "/api/projects", { name: e.target.value.trim() }); e.target.value = "";
+    await loadProjects(p.id); chat = null; loadChats(); } catch (err) { alert(err.message); }
+});
+async function engine() {
+  try { const s = await api("GET", "/api/system"); const llm = s.engines ? s.engines.llm : null;
+    $("engine").textContent = llm ? "LLM " + llm.state + (s.context_mode ? ", " + s.context_mode : "") : "";
+  } catch (e) { $("engine").textContent = "server unreachable"; }
+}
+loadProjects().then(loadChats);
+engine(); setInterval(engine, 10000);
+setInterval(() => { if (!busy && projectId() !== null) loadChats(); }, 5000);
+</script>
+</body>
+</html>

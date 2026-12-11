@@ -35,6 +35,9 @@
 #include "api/runs.h"
 #include "api/system.h"
 #include "rag/ingest.h"
+#include "eval/runner.h"
+#include "api/evals.h"
+#include "api/web.h"
 #include "rag/retrieval.h"
 #include "common/build_info.h"
 #include "config/config.h"
@@ -196,10 +199,8 @@ int main(int argc, char** argv) {
   remove_stale_rings();
   srv::Supervisor supervisor(cfg.engines);
   supervisor.get("llm")->set_args_provider([&settings, ring] {
-    const auto s = settings.get();
-    std::vector<std::string> extra = {"--mode", s.at("context_mode").as_string(), "--tier-b",
-                                      std::to_string(s.at("telemetry").at("tier_b_every").as_int()), "--shm", ring};
-    if (s.at("drafter").is_bool()) extra.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
+    std::vector<std::string> extra = srv::llm_engine_args(settings.get());
+    extra.insert(extra.end(), {"--shm", ring});
     ::shm_unlink(("/" + ring).c_str());
     return extra;
   });
@@ -238,11 +239,18 @@ int main(int argc, char** argv) {
   }
   try {
     srv::db::PgConnection c(cfg.db_conninfo);
-    srv::rag::gc_vector_indexes(c);  // of projects deleted while the server was down
+    srv::rag::maintain_vector_indexes(c);  // scheme per pgvector version; orphans
   } catch (const srv::db::PgError& e) {
     log::warn("retrieval: index cleanup: {}", e.what());
   }
   srv::rag::IngestWorker ingest(cfg.db_conninfo, &supervisor, &settings);
+  try {
+    srv::db::PgConnection c(cfg.db_conninfo);
+    srv::eval::EvalRunner::fail_stale(c);
+  } catch (const srv::db::PgError& e) {
+    log::warn("eval: {}", e.what());
+  }
+  srv::eval::EvalRunner evals(serving, cfg.db_conninfo, &ingest);
   trantor::ConcurrentTaskQueue blocking(4, "doli-blocking");
 
   srv::AppContext ctx;
@@ -255,6 +263,7 @@ int main(int argc, char** argv) {
   ctx.devices = &devices;
   ctx.blocking = &blocking;
   ctx.ingest = &ingest;
+  ctx.evals = &evals;
 
   supervisor.start();
   aggregator.start();
@@ -269,6 +278,8 @@ int main(int argc, char** argv) {
   srv::register_run_routes(ctx);
   srv::register_project_routes(ctx);
   srv::register_document_routes(ctx);
+  srv::register_eval_routes(ctx);
+  srv::register_web_routes(ctx);
   srv::start_sse_keepalive();
 
   auto& app = drogon::app();
@@ -286,8 +297,10 @@ int main(int argc, char** argv) {
       .registerBeginningAdvice([&cfg] { log::info("http: listening on {}:{}", cfg.host, cfg.port); });
   app.run();
 
-  // Generation first (a running turn is cancelled and stored), then
-  // indexing and the readers, then the engines.
+  // An evaluation run first (its turn is cancelled), then generation (a
+  // running turn is cancelled and stored), then indexing and the readers,
+  // then the engines.
+  evals.stop();
   queue.stop();
   ingest.stop();
   live.stop();

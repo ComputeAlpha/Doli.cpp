@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "common/json.h"
 #include "config/config.h"
@@ -46,6 +47,10 @@ struct Serving {
   ImageCache images;
   BusyChats busy;
 };
+
+// The LLM engine's command-line flags from the settings: context mode,
+// Tier B rate, drafter, global KV precision (EngineProcess::set_args_provider).
+std::vector<std::string> llm_engine_args(const json::Value& settings);
 
 // Status of the LLM engine as one `status` call reports it.
 struct LlmState {

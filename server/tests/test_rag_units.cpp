@@ -294,5 +294,18 @@ TEST(Ingest, PathsAndKinds) {
   EXPECT_EQ(document_kind("x.txt"), "");
 }
 
+TEST(RagUnits, FollowUpQueryCarriesThePreviousQuestion) {
+  EXPECT_EQ(rag::follow_up_query("Which suppliers do we use?", "Which delivers slowest?", 12),
+            "Which suppliers do we use?\nWhich delivers slowest?");
+  // A message that stands on its own (more than max_words words) is searched alone.
+  const std::string full = "How long does the warranty on refurbished bikes last and what does it exclude exactly?";
+  EXPECT_EQ(rag::follow_up_query("Which suppliers do we use?", full, 12), full);
+  EXPECT_EQ(rag::follow_up_query("", "and Sundays?", 12), "and Sundays?");
+  EXPECT_EQ(rag::follow_up_query("previous", "and Sundays?", 0), "and Sundays?");
+  // The previous message is clipped at a word boundary.
+  const auto q = rag::follow_up_query(std::string(300, 'a') + " " + std::string(300, 'b'), "why?", 12);
+  EXPECT_EQ(q, std::string(300, 'a') + "\nwhy?");
+}
+
 }  // namespace
 }  // namespace doli::server::rag
