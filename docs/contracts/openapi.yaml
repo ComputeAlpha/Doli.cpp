@@ -459,7 +459,9 @@ paths:
         JSON `{path, content}` or `{documents: [{path, content}, ...]}`, or
         `multipart/form-data` with files, an optional `paths` field (JSON
         array, one relative path per file, for folders) and an optional
-        `prefix`. At most 500 files of 4 MiB each; UTF-8 only. A document
+        `prefix`. At most 500 files of 4 MiB each; UTF-8 only. The whole request
+        fails (400) if any file breaks a rule, and a request body over 64 MiB
+        is refused (413). A document
         whose content is unchanged is not re-indexed (`change: unchanged`).
       requestBody:
         required: true

@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { REAL } from "./env";
 
 test("the shell loads, shows status and reaches every screen", async ({ page }) => {
   const errors: string[] = [];
@@ -29,6 +30,7 @@ test("the spectrum sweeps, and is steady with reduced motion", async ({ page }) 
 });
 
 test("a chat stream replays through the mock with the contract's framing", async ({ page }) => {
+  test.skip(REAL, "mock only: posts to a recorded chat id");
   await page.goto("/");
   const result = await page.evaluate(async () => {
     const r = await fetch("/api/chats/1/messages", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content: "hi" }) });

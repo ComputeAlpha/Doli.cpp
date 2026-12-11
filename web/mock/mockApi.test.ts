@@ -189,6 +189,78 @@ describe("mock API matches openapi.yaml", () => {
     expect((chat.body as { title: string }).title).toBe("first question");
   });
 
+  it("projects: create, upload a folder, index, re-index, delete", async () => {
+    const created = await call("POST", "/api/projects", { name: "Manuals", description: "test" });
+    check("post", "/api/projects", 201, created.body);
+    const pid = (created.body as { id: number }).id;
+    check("patch", "/api/projects/{id}", 200, (await call("PATCH", `/api/projects/${pid}`, { description: "changed" })).body);
+
+    const form = new FormData();
+    form.set("paths", JSON.stringify(["guide/a.md", "guide/deep/b.mdx"]));
+    form.append("files", new Blob(["---\ntitle: A\n---\n# A\n\ntext\n\n## Part\n\nmore"]), "a.md");
+    form.append("files", new Blob(["# B\n\nbody"]), "b.mdx");
+    const up = await fetch(`${base}/api/projects/${pid}/documents`, { method: "POST", body: form });
+    const upBody = (await up.json()) as { documents: { id: number; path: string; change: string }[] };
+    expect(up.status).toBe(202);
+    check("post", "/api/projects/{id}/documents", 202, upBody);
+    expect(upBody.documents.map((d) => [d.path, d.change])).toEqual([["guide/a.md", "created"], ["guide/deep/b.mdx", "created"]]);
+
+    await new Promise((r) => setTimeout(r, 20)); // speed 0: the ingest timers fire at once
+    const list = await call("GET", `/api/projects/${pid}/documents`);
+    check("get", "/api/projects/{id}/documents", 200, list.body);
+    expect((list.body as { counts: { ready: number } }).counts.ready).toBe(2);
+
+    const id = upBody.documents[0]!.id;
+    const detail = await call("GET", `/api/documents/${id}?content=true`);
+    check("get", "/api/documents/{id}", 200, detail.body);
+    const d = detail.body as { title: string; chunks: unknown[]; outline: unknown[]; front_matter: Record<string, string> };
+    expect(d.title).toBe("A");
+    expect(d.front_matter.title).toBe("A");
+    expect(d.chunks.length).toBe(2);
+    expect(d.outline.length).toBe(2);
+
+    // Same content again is unchanged; a non-Markdown file fails the whole request.
+    const again = await call("POST", `/api/projects/${pid}/documents`, { path: "guide/b.md", content: "x" });
+    check("post", "/api/projects/{id}/documents", 202, again.body);
+    const bad = await call("POST", `/api/projects/${pid}/documents`, { documents: [{ path: "ok.md", content: "x" }, { path: "no.txt", content: "x" }] });
+    expect(bad.status).toBe(400);
+    check("post", "/api/projects/{id}/documents", 400, bad.body);
+
+    check("post", "/api/documents/{id}/reindex", 202, (await call("POST", `/api/documents/${id}/reindex`, { full: true })).body);
+    expect((await call("DELETE", `/api/documents/${id}`)).status).toBe(204);
+    expect((await call("DELETE", `/api/projects/${pid}`)).status).toBe(204);
+    expect((await call("GET", `/api/projects/${pid}`)).status).toBe(404);
+  });
+
+  it("tables: import CSV, preview, conflict, replace, delete", async () => {
+    const form = new FormData();
+    form.append("file", new Blob(['Part,Price (EUR),Note\nChain,27.5,"11-speed, KMC"\nTube,6,\n']), "Spare parts.csv");
+    const r = await fetch(`${base}/api/projects/1/tables`, { method: "POST", body: form });
+    const body = (await r.json()) as { tables: { name: string; columns: { type: string }[] }[] };
+    expect(r.status).toBe(201);
+    check("post", "/api/projects/{id}/tables", 201, body);
+    expect(body.tables[0]!.name).toBe("spare_parts");
+    expect(body.tables[0]!.columns.map((c) => c.type)).toEqual(["text", "double precision", "text"]);
+    const t = await call("GET", "/api/projects/1/tables/spare_parts");
+    check("get", "/api/projects/{id}/tables/{name}", 200, t.body);
+    expect((t.body as { preview: unknown[][] }).preview[0]).toEqual(["Chain", "27.5", "11-speed, KMC"]);
+    const dup = await call("POST", "/api/projects/1/tables", { csv: "a\n1", name: "spare parts" });
+    expect(dup.status).toBe(409);
+    check("post", "/api/projects/{id}/tables", 409, dup.body);
+    check("post", "/api/projects/{id}/tables", 201, (await call("POST", "/api/projects/1/tables", { csv: "a\n1", name: "spare parts", replace: true })).body);
+    check("get", "/api/projects/{id}/tables", 200, (await call("GET", "/api/projects/1/tables")).body);
+    expect((await call("DELETE", "/api/projects/1/tables/spare_parts")).status).toBe(204);
+  });
+
+  it("search with and without the reranker", async () => {
+    const a = await call("POST", "/api/projects/1/search", { query: "full service", k: 3 });
+    check("post", "/api/projects/{id}/search", 200, a.body);
+    expect((a.body as { passages: unknown[] }).passages).toHaveLength(3);
+    const b = await call("POST", "/api/projects/1/search", { query: "full service", rerank: false });
+    check("post", "/api/projects/{id}/search", 200, b.body);
+    expect((b.body as { reranked: boolean }).reranked).toBe(false);
+  });
+
   it("frames come with their headers", async () => {
     const r = await fetch(`${base}/api/runs/1/frames?start=2&count=3`);
     const size = Number(r.headers.get("x-frame-size"));

@@ -50,7 +50,7 @@ describe("Shell", () => {
     expect(await within(dock).findAllByText("ready")).toHaveLength(2);
     expect(within(dock).getByText("ok")).toBeInTheDocument();
     expect(within(dock).getByText("64k")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Chat" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Chat" })).toBeInTheDocument();
   });
 
   it("shows a degraded banner when the database is down", async () => {

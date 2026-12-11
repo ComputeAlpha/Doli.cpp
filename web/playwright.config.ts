@@ -7,7 +7,10 @@ const port = 5174; // not 5173, so a developer's dev server can keep running
 
 export default defineConfig({
   testDir: "e2e",
-  fullyParallel: true,
+  // The real engine has one generation slot, so turns would queue behind each other.
+  fullyParallel: !real,
+  workers: real ? 1 : undefined,
+  timeout: real ? 300_000 : 30_000,
   reporter: [["list"]],
   use: { baseURL: `http://127.0.0.1:${port}`, trace: "retain-on-failure" },
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

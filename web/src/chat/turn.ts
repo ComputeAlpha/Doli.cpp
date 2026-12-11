@@ -280,13 +280,7 @@ export function isProcessing(t: TurnView): boolean {
   return s === undefined || ["waiting_for_engine", "switching_mode", "retrieving", "summarising", "prefill", "tool", "prompt", "round"].includes(s);
 }
 
-export function fmtInt(n: number | undefined | null): string {
-  return n === undefined || n === null ? "—" : n.toLocaleString("en-US");
-}
-
-export function fmtMs(ms: number | undefined | null): string {
-  if (ms === undefined || ms === null) return "—";
-  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
-}
+export { fmtInt, fmtMs } from "../format";
+import { fmtInt } from "../format";
 
 export const CONTEXT_TOKENS: Record<string, number> = { "32k": 32_768, "64k": 65_536, "128k": 131_072 };

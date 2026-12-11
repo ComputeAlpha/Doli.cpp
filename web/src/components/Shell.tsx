@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { IS_MOCK, PRODUCT_NAME } from "../brand";
 import { Banner } from "./Banner";
@@ -38,7 +39,9 @@ export function Shell() {
       </aside>
       <main className="main">
         <Banner />
-        <Outlet />
+        <Suspense fallback={<div className="page"><div className="skeleton" style={{ height: 24, width: 200 }} /></div>}>
+          <Outlet />
+        </Suspense>
       </main>
       <Toasts />
     </div>

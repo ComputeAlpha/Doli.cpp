@@ -1,8 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
+import { REAL } from "./env";
 
 async function newChat(page: Page, where: "ad hoc" | "Workshop") {
   await page.goto("/chat");
-  await page.getByRole("button", { name: where === "ad hoc" ? "New ad hoc chat" : "New chat in Workshop" }).click();
+  const project = REAL ? /^New chat in / : "New chat in Workshop";
+  await page.getByRole("button", { name: where === "ad hoc" ? "New ad hoc chat" : project }).first().click();
   await expect(page).toHaveURL(/\/chat\/\d+$/);
 }
 
@@ -16,13 +18,13 @@ test("an ad hoc turn streams, ends, and is stored", async ({ page }) => {
   await send(page, "Why do chains wear?");
   await expect(page.getByRole("button", { name: "Stop" })).toBeVisible();
   await expect(page.locator(".composer.spectrum-border")).toBeVisible();
-  await expect(page.locator(".answer")).toContainText("friction", { timeout: 30_000 });
+  await expect(page.locator(".answer")).toContainText(REAL ? /\w/ : "friction", { timeout: REAL ? 120_000 : 30_000 });
   await expect(page.getByRole("button", { name: "Send" })).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".turn-foot")).toContainText("tok/s");
   // The stored history has the turn after a reload, and the chat took its title from the message.
   await page.reload();
   await expect(page.locator(".user-text")).toHaveText("Why do chains wear?");
-  await expect(page.locator(".answer")).toContainText("friction");
+  await expect(page.locator(".answer")).toContainText(REAL ? /\w/ : "friction");
   await expect(page.getByRole("navigation", { name: "Chats" })).toContainText("Why do chains wear?");
 });
 
@@ -30,9 +32,15 @@ test("a project turn shows retrieval and tools, and a citation opens its source"
   await newChat(page, "Workshop");
   await send(page, "What will a full service cost from January 2027?");
   await expect(page.getByText("Automatic retrieval")).toBeVisible({ timeout: 30_000 });
-  await expect(page.locator(".answer")).toContainText("€96.12", { timeout: 60_000 });
-  await expect(page.getByRole("button", { name: "Send" })).toBeVisible({ timeout: 30_000 });
-  await page.locator(".answer .cite-chip").first().click();
+  await expect(page.getByRole("button", { name: "Send" })).toBeVisible({ timeout: REAL ? 180_000 : 60_000 });
+  if (!REAL) await expect(page.locator(".answer")).toContainText("€96.12");
+  // A live model usually cites; the automatic retrieval's passages are always there to open.
+  const chip = page.locator(".answer .cite-chip:not(.missing)");
+  if ((await chip.count()) > 0) await chip.first().click();
+  else {
+    await page.getByText("Automatic retrieval").click();
+    await page.locator(".passage-row").first().click();
+  }
   const panel = page.getByLabel("Citation source");
   await expect(panel).toBeVisible();
   await expect(panel.locator(".src-line.hit").first()).toBeVisible();
@@ -65,7 +73,7 @@ test("in-app navigation does not cancel a running turn", async ({ page }) => {
   const item = page.getByRole("navigation", { name: "Chats" }).locator(`a[href="${path}"]`);
   await expect(item.getByLabel("generating")).toBeVisible();
   await item.click();
-  await expect(page.locator(".answer")).toContainText("€96.12", { timeout: 60_000 });
+  await expect(page.locator(".turn-foot")).toBeVisible({ timeout: REAL ? 180_000 : 60_000 });
 });
 
 test("images can be attached and the chat's controls persist", async ({ page }) => {

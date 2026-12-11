@@ -1,15 +1,5 @@
 import { Placeholder } from "./Placeholder";
 
-export const ProjectsPage = () => (
-  <Placeholder title="Projects" milestone="M3.2"
-    items={["Project list and CRUD", "Drag-and-drop folder upload (.md/.mdx)", "Ingest status and progress", "Re-index", "CSV tables", "Chunk browser"]}
-    endpoints={["GET/POST /api/projects", "GET/PATCH/DELETE /api/projects/{id}", "GET/POST /api/projects/{id}/documents", "POST /api/documents/{id}/reindex", "GET/POST /api/projects/{id}/tables"]} />
-);
-export const LibraryPage = () => (
-  <Placeholder title="Library" milestone="M3.2"
-    items={["Rendered Markdown viewer", "Heading outline", "Chunk boundary overlay", "Retrieval debugger: dense, sparse, fused and reranked side by side"]}
-    endpoints={["GET /api/documents/{id}?content=true", "POST /api/projects/{id}/search"]} />
-);
 export const DashboardPage = () => (
   <Placeholder title="Dashboard" milestone="M3.4"
     items={["Routing grid (48 × 128)", "Expert graph", "Loop view", "Token timeline", "Throughput", "Memory"]}

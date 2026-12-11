@@ -68,7 +68,7 @@ The server has **no CORS headers and no authentication.** It binds to 127.0.0.1.
 | Need | Call |
 |---|---|
 | Project CRUD | `GET/POST /api/projects`, `GET/PATCH/DELETE /api/projects/{id}` |
-| Folder drag and drop (`.md`/`.mdx`) | `POST /api/projects/{id}/documents`, multipart with `files`, `paths` (a JSON array of relative paths, one per file, so folder paths are kept) and an optional `prefix`. The JSON form takes at most 500 documents per request. Answers **202**. Unchanged files come back with `change: unchanged`. |
+| Folder drag and drop (`.md`/`.mdx`) | `POST /api/projects/{id}/documents`, multipart with `files`, `paths` (a JSON array of relative paths, one per file, so folder paths are kept) and an optional `prefix`. The JSON form takes at most 500 documents per request. Answers **202**. One file that is not Markdown, not UTF-8 or over 4 MiB fails the whole request (400), and a body over 64 MiB is refused (413). So the app drops such files first and uploads in batches of at most 500 files and 48 MiB (`web/src/projects/upload.ts`). Unchanged files come back with `change: unchanged`. |
 | Ingest progress | No push. Poll `GET /api/projects/{id}/documents` (`counts.{pending,indexing,ready,error}`) every 1 s while `pending + indexing > 0`, then stop. |
 | CSV tables | `GET/POST /api/projects/{id}/tables`, `GET/DELETE …/tables/{name}` (first 20 rows) |
 | Re-index | `POST /api/documents/{id}/reindex {full?}` (202), then poll as above |

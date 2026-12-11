@@ -294,11 +294,13 @@ Goal: the React/TypeScript interface in spec section 9, served by `doli-server`,
 
 Chat list (ad hoc and project), streamed messages, collapsible reasoning, tool-call cards, citation chips → source chunk, image attach, context-mode / effort / web-search controls, live TPS and context meter, queue state, cancel.
 
-**Status (2026-12-11):** done, in mock mode; still to be checked against the real server (`npm run e2e:server`). A single turn model (`web/src/chat/turn.ts`) is built the same way from stored messages and from stream events, and a test proves the two agree on the recorded fixtures. Streams live in a store that outlives navigation. Cancel goes through `POST /api/generation/cancel` and falls back to aborting the connection. The citation panel shows the passage's lines in their document. Vitest: 51 tests. Playwright: 8 flows, stable over 3 runs. Report: `docs/reports/m3.1-chat.md`.
+**Status (2026-12-11):** done, in mock mode; still to be checked against the real server (`npm run e2e:server`). A single turn model (`web/src/chat/turn.ts`) is built the same way from stored messages and from stream events, and a test proves the two agree on the recorded fixtures. Streams live in a store that outlives navigation. Cancel goes through `POST /api/generation/cancel` and falls back to aborting the connection. The citation panel shows the passage's lines in their document. Vitest: 51 tests. Playwright: 8 flows, stable over 3 runs. Report: `docs/reports/m3.1-chat.md`. Run figures for older turns are left to the Runs screen (M3.3), as the report proposed (the user went ahead without changing it).
 
 ### M3.2 Projects and Library
 
 Project CRUD, drag-and-drop folder upload, ingest progress and status, re-index, chunk browser; document viewer with rendered Markdown, outline, chunk-boundary overlay, retrieval debugger (dense/sparse/fused/reranked side by side).
+
+**Status (2026-12-11):** done, in mock mode. Projects: create, rename and delete; folder drag and drop (walking folders), filtered and batched under the server's limits; indexing progress polled until done; re-index; CSV tables with preview. Library: document tree; viewer with rendered and source views, an outline, a chunk-boundary overlay (a rehype plugin keeps file line numbers) and a chunk browser; `?lines=` links from citations; and a retrieval debugger with four ranked columns, timings and the model's context block. The Playwright flows now find their ids through the API and run against a real server (`npm run e2e:server`). Screens load lazily. Vitest: 59 tests. Playwright: 12 flows, stable over 3 runs. Report: `docs/reports/m3.2-projects-library.md`.
 
 ### M3.3 System, Settings, Runs
 

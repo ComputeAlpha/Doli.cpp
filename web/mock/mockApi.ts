@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
+import { createLibrary } from "./library.ts";
 
 type Json = Record<string, unknown>;
 type Handler = (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, url: URL) => void | Promise<void>;
@@ -68,8 +69,6 @@ export function createMockHandler(opts: MockOptions) {
 
   // --- State seeded from the fixtures ---
   const chats = (rest("chats.json").chats as Json[]).map((c) => ({ ...c }));
-  const documents = rest("documents.json");
-  const workshopId = ((documents.documents as Json[])[0]?.project_id as number | undefined) ?? 1;
   let nextChatId = Math.max(0, ...chats.map((c) => c.id as number)) + 1;
   let nextJobId = 1000;
   const turnsSent = new Map<number, number>();
@@ -88,51 +87,6 @@ export function createMockHandler(opts: MockOptions) {
   };
   const active = new Map<number, { jobId: number; cancel: () => void }>();
 
-  const projects = (): Json[] => [
-    {
-      id: workshopId,
-      name: "Workshop",
-      description: "Built from eval/doli/reference (mock fixtures)",
-      settings: {},
-      eval: false,
-      created_at: (chats[chats.length - 1]?.created_at as string) ?? new Date().toISOString(),
-      updated_at: (chats[0]?.updated_at as string) ?? new Date().toISOString(),
-      chat_count: chats.filter((c) => c.project_id === workshopId).length,
-      document_count: (documents.documents as Json[]).length,
-      table_count: ((rest("tables.json").tables as Json[] | undefined) ?? []).length,
-    },
-  ];
-
-  // Document detail: the recorded one for its id, else built from the reference corpus the
-  // project was recorded from (eval/doli/reference), so every citation opens its source.
-  const recordedDoc = rest("document.json");
-  const referenceDir = opts.referenceDir;
-  function documentDetail(id: number): Json | null {
-    if (id === recordedDoc.id) return structuredClone(recordedDoc);
-    const summary = (documents.documents as Json[]).find((d) => d.id === id);
-    if (!summary) return null;
-    let content = "";
-    try {
-      content = referenceDir ? readFileSync(path.join(referenceDir, summary.path as string), "utf8") : "";
-    } catch {
-      /* not available */
-    }
-    const lines = content.split("\n");
-    const outline: Json[] = [];
-    lines.forEach((l, i) => {
-      const h = /^(#{1,6})\s+(.*)$/.exec(l);
-      if (h) outline.push({ line: i + 1, level: h[1]!.length, title: h[2]!.trim(), section_end: lines.length });
-    });
-    return {
-      ...structuredClone(summary),
-      content,
-      front_matter: {},
-      outline,
-      index_params: recordedDoc.index_params ?? null,
-      chunks: [],
-    };
-  }
-
   const send = (res: ServerResponse, status: number, body?: unknown, headers: Record<string, string> = {}) => {
     if (body === undefined) {
       res.writeHead(status, headers);
@@ -144,6 +98,11 @@ export function createMockHandler(opts: MockOptions) {
   };
   const error = (res: ServerResponse, status: number, code: string, message: string) =>
     send(res, status, { error: { code, message } });
+
+  const library = createLibrary({
+    rest, referenceDir: opts.referenceDir, speed, chats, send, error,
+    busyChat: (id) => active.has(id),
+  });
 
   const readBody = (req: IncomingMessage) =>
     new Promise<string>((resolve) => {
@@ -359,26 +318,7 @@ export function createMockHandler(opts: MockOptions) {
       send(res, 200, { cancelled: false, job_id: null });
     }],
 
-    ["GET", /^\/api\/projects$/, (_q, res) => send(res, 200, { projects: projects() })],
-    ["GET", /^\/api\/projects\/(\d+)$/, (_q, res, m) => {
-      const p = projects().find((x) => x.id === Number(m[1]));
-      p ? send(res, 200, p) : error(res, 404, "not_found", "project not found");
-    }],
-    ["GET", /^\/api\/projects\/(\d+)\/documents$/, fixture("documents.json")],
-    ["GET", /^\/api\/documents\/(\d+)$/, (_q, res, m, url) => {
-      const d = documentDetail(Number(m[1]));
-      if (!d) return error(res, 404, "not_found", "document not found");
-      const withContent = ["true", "1"].includes(url.searchParams.get("content") ?? "");
-      if (!withContent) delete d.content;
-      send(res, 200, d);
-    }],
-    ["GET", /^\/api\/projects\/(\d+)\/tables$/, fixture("tables.json")],
-    ["GET", /^\/api\/projects\/(\d+)\/tables\/([^/]+)$/, fixture("table.json")],
-    ["POST", /^\/api\/projects\/(\d+)\/search$/, async (req, res) => {
-      await readBody(req);
-      await sleep(900);
-      send(res, 200, rest("search.json"));
-    }],
+    ...library.routes,
     ["GET", /^\/api\/live$/, live],
   ];
 
