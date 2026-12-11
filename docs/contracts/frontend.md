@@ -13,7 +13,7 @@ These are the rules M2.5 proposed (its decision 1). They apply from the start of
 | Frontend reading a response | Ignore fields and events you do not know. Do not assume an enum is complete: show unknown values as plain text. |
 | Frontend sending a request | Send only the fields the schema lists. The server answers an unknown field with **400** (`additionalProperties: false`). |
 
-The app generates its types from `openapi.yaml` (`openapi-typescript`, the same as the stub). After that, `docs/contracts/ts-client` is deleted (M2.5 decision 5). Regenerate the types whenever the YAML changes. A contract change that breaks the app's code then fails `tsc`.
+The app generates its types from `openapi.yaml` with `openapi-typescript` (`npm run gen:api` in `web/`, which writes `web/src/api/schema.d.ts`). The M2.5 stub `docs/contracts/ts-client` was deleted in M3.0 (M2.5 decision 5). `npm run check` regenerates the types, type-checks and runs the Vitest suite, so a contract change that breaks the app fails there. CTest runs it as `contract_web_client`.
 
 ## 2. Connection
 
@@ -106,7 +106,7 @@ The analytics endpoints share the filters `run_id`, `chat_id`, `project_id`, `fr
 
 ### Chat turn: `POST /api/chats/{id}/messages`
 
-`EventSource` can only send GET, so **this stream is read with `fetch` and a `ReadableStream` parser.** `readEvents()` in `ts-client/src/client.ts` is a reference implementation. Rules (details in `sse.md`):
+`EventSource` can only send GET, so **this stream is read with `fetch` and a `ReadableStream` parser.** The app's implementation is `readEvents()`/`sendMessage()` in `web/src/api/sse.ts`. Rules (details in `sse.md`):
 
 1. Before the stream starts, a non-2xx answer is a JSON `Error` (409 `chat_busy`, 400, 404, 503).
 2. Each frame is `event: <name>\ndata: <JSON>\n\n`. Skip `:` comment lines (a keep-alive every 15 s). Ignore event names you do not know.
@@ -129,14 +129,14 @@ A GET, so `EventSource` works. It sends `stats` on connect and then once a secon
 
 ## 7. Mock mode
 
-`fixtures/` holds real recorded exchanges (see its README). In mock mode, the app answers:
+`fixtures/` holds real recorded exchanges (see its README). `npm run dev:mock` in `web/` answers `/api` from them, with a Vite middleware (`web/mock/mockApi.ts`):
 
 - the REST GETs from `fixtures/rest/*.json`;
 - the chat stream by replaying `fixtures/sse/chat-*.sse` with the recorded pacing scaled down. The cancelled variant is for the cancel flow;
 - `/api/live` by looping `fixtures/sse/live.sse`;
 - frames from `fixtures/frames/run-adhoc-0-128.bin` with the headers in `index.json`.
 
-The fixtures pass the contract checks, so a screen that works in mock mode receives the same shapes from the real server. Ids, timings and text differ between recordings. Tests must not depend on them.
+The fixtures pass the contract checks, and `web/mock/mockApi.test.ts` checks every mock answer against `openapi.yaml` with the server's strictness, including the ones the mock makes itself (projects, new chats). So a screen that works in mock mode receives the same shapes from the real server. Routes the fixtures do not cover answer 503 `unavailable`. Ids, timings and text differ between recordings. Tests must not depend on them.
 
 ## 8. Not in the contract (the app handles these itself)
 

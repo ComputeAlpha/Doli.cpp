@@ -288,6 +288,8 @@ Goal: the React/TypeScript interface in spec section 9, served by `doli-server`,
 - Mock mode driven by the Phase 2 SSE fixtures so UI work does not need the GPUs.
 - Vitest + Testing Library for components; Playwright for flows against a running server.
 
+**Status (2026-12-11):** done. `web/` has Vite 8, React 19 (the spec says 18+), TanStack Query 5, Zustand 5, React Router 7 and TypeScript 5.9 (strict, `exactOptionalPropertyTypes`). The client is generated from `openapi.yaml`, and the M2.5 `ts-client` stub is removed. The shell has navigation for every spec 9.3 screen, a status dock (database, engines, TPS, mode) and an outage banner. Theme tokens and the spectrum classes are in `web/src/theme/`, with `prefers-reduced-motion` handled, and the `/design` page shows them. Mock mode (`npm run dev:mock`) serves the fixtures, and a test checks every mock answer against the contract. Vitest: 41 tests. Playwright: 3 flows in mock mode. CTest `contract_web_client` replaces `contract_ts_client`. P3-b (product name) is still open; the placeholder is in `web/src/brand.ts`. Report: `docs/reports/m3.0-app-shell.md`.
+
 ### M3.1 Chat
 
 Chat list (ad hoc and project), streamed messages, collapsible reasoning, tool-call cards, citation chips → source chunk, image attach, context-mode / effort / web-search controls, live TPS and context meter, queue state, cancel.

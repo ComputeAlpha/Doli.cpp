@@ -62,13 +62,14 @@ doli_server_test(test_fixtures_engine SOURCES test_fixtures_engine.cpp LABELS gp
 doli_server_test(test_latency_engine SOURCES test_latency_engine.cpp LABELS gpu NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"
                  PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 7200)
-# The typed client stub type-checks against the contract (needs `npm ci` in
-# docs/contracts/ts-client once; skipped without it).
+# The web app regenerates its types from the contract, type-checks and runs
+# its Vitest suite, which checks the mock API against openapi.yaml (needs
+# `npm ci` in web/ once; skipped without it). Replaced the M2.5 ts-client stub.
 if(DOLI_BUILD_TESTS)
-  add_test(NAME contract_ts_client
+  add_test(NAME contract_web_client
            COMMAND sh -c "test -d node_modules || exit 77; npm run --silent check"
-           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/docs/contracts/ts-client")
-  set_tests_properties(contract_ts_client PROPERTIES LABELS unit SKIP_RETURN_CODE 77)
+           WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/web")
+  set_tests_properties(contract_web_client PROPERTIES LABELS unit SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
 # Each case loads the LLM on both cards: never two at once.
 doli_server_test(test_rag_aux SOURCES test_rag_engine.cpp LABELS cpu-model

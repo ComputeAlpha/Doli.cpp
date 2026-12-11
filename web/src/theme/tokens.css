@@ -1,0 +1,35 @@
+/* Spec 9.2 visual system. Change values here only. */
+:root {
+  --bg: #000000;
+  --surface: #0a0a0a;
+  --surface-raised: #111111;
+  --hairline: #1c1c1c;
+  --accent: #00e5ff;      /* cyan: interactive, focus, links, RTX 3080 Ti */
+  --accent-2: #00ff9c;    /* green: success, healthy, accepted tokens, Titan V */
+  --text: #ededed;
+  --text-2: #8a8a8a;
+  --danger: #ff4d5e;
+  --warn: #ffb547;        /* degraded states; not in spec 9.2, used sparingly */
+
+  --device-0: var(--accent);
+  --device-1: var(--accent-2);
+
+  --glow-accent: 0 0 0 1px rgba(0, 229, 255, 0.35), 0 0 16px rgba(0, 229, 255, 0.12);
+  --glow-accent-2: 0 0 0 1px rgba(0, 255, 156, 0.35), 0 0 16px rgba(0, 255, 156, 0.12);
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "Inter", "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", "Cascadia Code", Menlo, Consolas, monospace;
+
+  --radius: 8px;
+  --radius-sm: 5px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+
+  /* The RGB spectrum: processing and loading states only (spec 9.2). */
+  --spectrum: linear-gradient(90deg, #ff004c, #ff8a00, #ffe600, #00ff9c, #00e5ff, #3d5afe, #d500f9, #ff004c);
+  --spectrum-period: 2.4s;
+}
