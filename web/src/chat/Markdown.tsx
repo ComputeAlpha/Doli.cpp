@@ -2,6 +2,8 @@ import { createContext, memo, useContext } from "react";
 import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import type { Schemas } from "../api/client";
+import { CodeBlock } from "../components/CodeBlock";
+import { rehypeCodeHighlight } from "../components/codeHighlight";
 
 type Passage = Schemas["Passage"];
 
@@ -42,16 +44,21 @@ const components: Components = {
   table({ children }) {
     return <div className="md-table"><table>{children}</table></div>;
   },
+  pre: CodeBlock,
 };
+
+// Untagged fences are detected only once the text is final (codeHighlight.ts).
+const HIGHLIGHT_FINAL = [[rehypeCodeHighlight, { detect: true }]] as never;
+const HIGHLIGHT_STREAMING = [[rehypeCodeHighlight, { detect: false }]] as never;
 
 function urlTransform(url: string): string {
   return url.startsWith("cite:") ? url : defaultUrlTransform(url);
 }
 
-export const Markdown = memo(function Markdown({ text, citations = true }: { text: string; citations?: boolean }) {
+export const Markdown = memo(function Markdown({ text, citations = true, streaming = false }: { text: string; citations?: boolean; streaming?: boolean }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components} urlTransform={urlTransform}>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={streaming ? HIGHLIGHT_STREAMING : HIGHLIGHT_FINAL} components={components} urlTransform={urlTransform}>
         {citations ? linkCitations(text) : text}
       </ReactMarkdown>
     </div>

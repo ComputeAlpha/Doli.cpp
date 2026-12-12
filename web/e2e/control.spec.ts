@@ -124,3 +124,11 @@ test("a run without a trace says so, and a cancelled run cannot be replayed", as
   await expect(page.getByText("This run has no trace file")).toBeVisible();
   await expect(page.getByRole("button", { name: "Replay" })).toBeDisabled();
 });
+
+test("the System screen shows disk use and retention", async ({ page }) => {
+  await page.goto("/system");
+  const card = page.getByRole("region", { name: "Storage" });
+  await expect(card).toContainText("1.72 GB · 912 runs");
+  await expect(card).toContainText("7 days");
+  await expect(card).toContainText("37 expired, 2 unreferenced");
+});

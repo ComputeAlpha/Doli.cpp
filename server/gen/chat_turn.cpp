@@ -286,20 +286,23 @@ void ChatTurnJob::queued(int position, int waiting) {
   }
 }
 
+// The chat is released before the terminal event, so a client that sends
+// the next message as soon as it sees done/error is never told chat_busy.
 void ChatTurnJob::dropped() {
+  release();
   out_->send("done", obj({{"job_id", id()},
                           {"user_message_id", req_.user_message_id},
                           {"message_id", json::Value()},
                           {"run_id", json::Value()},
                           {"stop_reason", "cancelled"}}));
   out_->close();
-  release();
 }
 
 void ChatTurnJob::fail(const std::string& code, const std::string& message, std::int64_t message_id) {
   json::Value e = obj({{"code", code}, {"message", message}, {"job_id", id()}});
   e.set("user_message_id", req_.user_message_id);
   e.set("message_id", message_id > 0 ? json::Value(message_id) : json::Value());
+  release();
   out_->send("error", e);
   out_->close();
 }
@@ -500,20 +503,21 @@ void ChatTurnJob::build_prompt(Turn& t, Prompt& p) {
   if (cached && cached->prefix_key == t.prefix_key && cached->message_count > 0 &&
       cached->message_count < t.history.size() && t.history[cached->message_count - 1].id == cached->last_message_id) {
     // Prefix reuse: what the engine holds, plus the messages added since.
-    const std::string before = render(messages_upto(cached->message_count)).at("text").as_string();
-    const std::string after = render(all).at("text").as_string();
-    if (after.compare(0, before.size(), before) == 0) {
-      const auto suffix = ids(client
-                                  .call(obj({{"type", "tokenize"}, {"text", after.substr(before.size())},
-                                             {"special", true}}),
-                                        std::chrono::seconds(30))
-                                  .at("tokens"));
+    // The rendering only appends, so the new messages' tokens are what the
+    // whole rendering has past the cached messages' rendering. Tokens, not
+    // text: text that spells a control token stays text only when the
+    // engine encodes it as content (tok::encode_chat).
+    const auto before = ids(render(messages_upto(cached->message_count)).at("tokens"));
+    auto after = ids(render(all).at("tokens"));
+    if (after.size() >= before.size() && std::equal(before.begin(), before.end(), after.begin())) {
       p.tokens = cached->tokens;
-      p.tokens.insert(p.tokens.end(), suffix.begin(), suffix.end());
+      p.tokens.insert(p.tokens.end(), after.begin() + static_cast<std::ptrdiff_t>(before.size()), after.end());
       p.from_cache = true;
+    } else {
+      p.tokens = std::move(after);
     }
   }
-  if (!p.from_cache) p.tokens = ids(render(all).at("tokens"));
+  if (!p.from_cache && p.tokens.empty()) p.tokens = ids(render(all).at("tokens"));
   if (t.base_tokens == 0) {
     json::Value base = sys;
     t.base_tokens = static_cast<std::int64_t>(render(base).at("tokens").size());
@@ -1146,6 +1150,7 @@ void ChatTurnJob::run_turn() {
             Params{std::to_string(last_message_id), json::dump(citations)});
   }
   emit("stats", stats);
+  release();
   out_->send("done", obj({{"job_id", id()},
                           {"citations", citations},
                           {"user_message_id", req_.user_message_id},

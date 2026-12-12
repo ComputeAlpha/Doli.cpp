@@ -38,6 +38,11 @@ if(DOLI_USE_CCACHE)
   endif()
 endif()
 
+include(GNUInstallDirs)
+# Installed binaries keep the paths of libraries outside the system ones
+# (libcudart from the pinned toolkit), so they run without LD_LIBRARY_PATH.
+set(CMAKE_INSTALL_RPATH_USE_LINK_PATH ON)
+
 include(DoliToolchain)   # compiler checks, CUDA enablement and version pin
 include(DoliModule)      # doli_add_module / doli_add_tool / doli_add_test
 
@@ -61,6 +66,25 @@ if(DOLI_BUILD_SERVER)
   include(DoliDrogon)
   add_subdirectory(server)
 endif()
+
+# ---------------------------------------------------------------------------
+# Install (deploy/install.md): binaries in bin/ (doli_add_tool), and
+#   share/doli/web      the web app's build (web/dist; npm run build first)
+#   share/doli/deploy   systemd unit and example configuration
+#   share/doc/doli      specification and contracts
+# ---------------------------------------------------------------------------
+if(DOLI_BUILD_SERVER)
+  install(DIRECTORY "${PROJECT_SOURCE_DIR}/web/dist/" DESTINATION "${CMAKE_INSTALL_DATADIR}/doli/web"
+          OPTIONAL PATTERN "*.map" EXCLUDE)
+  install(CODE "
+    if(NOT EXISTS \"\$ENV{DESTDIR}\${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_DATADIR}/doli/web/index.html\")
+      message(WARNING \"web/dist has no build: doli-server will serve no app. Run npm ci && npm run build in web/, then install again.\")
+    endif()")
+endif()
+install(FILES deploy/doli-server.example.json deploy/systemd/doli-server@.service
+        DESTINATION "${CMAKE_INSTALL_DATADIR}/doli/deploy")
+install(FILES docs/doli_spec.md DESTINATION "${CMAKE_INSTALL_DOCDIR}")
+install(DIRECTORY docs/contracts/ DESTINATION "${CMAKE_INSTALL_DOCDIR}/contracts")
 
 # ---------------------------------------------------------------------------
 # Summary

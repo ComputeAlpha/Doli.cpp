@@ -4,11 +4,26 @@
 #include <string_view>
 #include <vector>
 
+#include "tokenizer/tokenizer.h"
+
 namespace doli::tok {
 
 namespace {
 
 namespace ct = chat_tokens;
+
+// The rendering as it is built: template structure (control tokens) apart
+// from content (text, which must never become control tokens).
+class Out {
+ public:
+  void special(std::string_view s) { parts.push_back({std::string(s), true}); }
+  void text(std::string_view s) {
+    if (s.empty()) return;
+    if (!parts.empty() && !parts.back().special) parts.back().text += s;
+    else parts.push_back({std::string(s), false});
+  }
+  std::vector<ChatPart> parts;
+};
 
 // `x.key is defined and x.key` in Jinja terms.
 const json::Value* truthy_member(const json::Value& obj, std::string_view key) {
@@ -30,7 +45,7 @@ std::string trim(std::string_view s) {
   return std::string(s.substr(b, e - b));
 }
 
-std::string thinking_effort(const json::Value& effort) {
+void thinking_effort(Out& out, const json::Value& effort) {
   double num = 0.9;
   if (effort.is_string()) {
     static const std::vector<std::pair<std::string_view, double>> kMap = {
@@ -47,13 +62,14 @@ std::string thinking_effort(const json::Value& effort) {
     throw ChatError("reasoning_effort must be a string or a number");
   }
   if (num < 0.0 || num > 0.99) throw ChatError("reasoning_effort must be in [0.0, 0.99]");
-  std::string out = std::string(ct::kSystem) + ct::kText + "Thinking effort level: ";
-  out += num == 0.0 ? "0" : json::format_double(num);
-  out += ct::kEndMessage;
-  return out;
+  out.special(ct::kSystem);
+  out.special(ct::kText);
+  out.text("Thinking effort level: ");
+  out.text(num == 0.0 ? "0" : json::format_double(num));
+  out.special(ct::kEndMessage);
 }
 
-std::string tool_declarations(const json::Value& tools) {
+void tool_declarations(Out& out, const json::Value& tools) {
   json::Value specs = json::Array{};
   for (const auto& tool : tools.as_array()) {
     const json::Value* fn_member = tool.find("function");
@@ -72,11 +88,14 @@ std::string tool_declarations(const json::Value& tools) {
   json::DumpOptions opts;
   opts.sort_keys = true;
   opts.compact = true;
-  return std::string(ct::kSystem) + "tool_declare" + ct::kXml + json::dump(specs, opts) +
-         ct::kEndMessage;
+  out.special(ct::kSystem);
+  out.text("tool_declare");
+  out.special(ct::kXml);
+  out.text(json::dump(specs, opts));
+  out.special(ct::kEndMessage);
 }
 
-std::string role_token(const std::string& role) {
+const char* role_token(const std::string& role) {
   if (role == "user") return ct::kUser;
   if (role == "assistant") return ct::kModel;
   if (role == "system") return ct::kSystem;
@@ -84,8 +103,7 @@ std::string role_token(const std::string& role) {
   throw ChatError("Unknown message role: " + role);
 }
 
-std::string render_tool_calls(const json::Value& message, const json::Value& tool_calls) {
-  std::string out;
+void render_tool_calls(Out& out, const json::Value& message, const json::Value& tool_calls) {
   const json::Value* msg_name = truthy_member(message, "name");
   for (const auto& tc : tool_calls.as_array()) {
     const json::Value& fn = tc.at("function");
@@ -109,58 +127,73 @@ std::string render_tool_calls(const json::Value& message, const json::Value& too
     json::DumpOptions key_opts;
     key_opts.compact = false;
 
-    out += ct::kModel;
-    out += name->as_string();
-    out += ct::kInvokeToolJson;
-    out += "{\"name\":" + json::dump(*name, name_opts) + ",\"args\":{";
+    out.special(ct::kModel);
+    out.text(name->as_string());
+    out.special(ct::kInvokeToolJson);
+    out.text("{\"name\":" + json::dump(*name, name_opts) + ",\"args\":{");
     std::vector<const std::pair<std::string, json::Value>*> members;
     for (const auto& m : args.as_object()) members.push_back(&m);
     std::stable_sort(members.begin(), members.end(),
                      [](const auto* a, const auto* b) { return a->first < b->first; });
     for (std::size_t i = 0; i < members.size(); ++i) {
-      if (i) out += ',';
-      out += json::dump(json::Value(members[i]->first), key_opts) + ":" +
-             json::dump(members[i]->second, value_opts);
+      if (i) out.text(",");
+      out.text(json::dump(json::Value(members[i]->first), key_opts) + ":" +
+               json::dump(members[i]->second, value_opts));
     }
-    out += "}}";
-    out += ct::kEndMessage;
+    out.text("}}");
+    out.special(ct::kEndMessage);
   }
-  return out;
 }
 
-std::string render_content(const json::Value& message, const std::string& role,
-                           const std::string& rtok) {
-  std::string out;
+// The message header: the role token and, for tool and named assistant
+// messages, a name (text).
+struct Header {
+  const char* role;
+  std::string name;
+};
+
+void render_content(Out& out, const json::Value& message, const std::string& role, const Header& h) {
+  auto part = [&](const char* kind, std::string_view body) {
+    out.special(h.role);
+    out.text(h.name);
+    out.special(kind);
+    out.text(body);
+    out.special(ct::kEndMessage);
+  };
   const json::Value* content = message.find("content");
   const bool assistant = role == "assistant";
   const json::Value* tool_calls = truthy_member(message, "tool_calls");
   const json::Value* reasoning = truthy_member(message, "reasoning_content");
 
   if (assistant && reasoning) {
-    out += rtok + ct::kThinking + str_or_empty(reasoning) + ct::kEndMessage;
+    part(ct::kThinking, str_or_empty(reasoning));
   }
 
   if (content && content->is_string() &&
       (!content->as_string().empty() || !(assistant && (tool_calls || reasoning)))) {
-    out += rtok + ct::kText + content->as_string() + ct::kEndMessage;
+    part(ct::kText, content->as_string());
   } else if (content && content->truthy()) {
     if (!content->is_array())
       throw ChatError("message content must be a string or a list of parts");
-    for (const auto& part : content->as_array()) {
-      if (part.is_string()) {
-        out += rtok + ct::kText + part.as_string() + ct::kEndMessage;
+    for (const auto& p : content->as_array()) {
+      if (p.is_string()) {
+        part(ct::kText, p.as_string());
         continue;
       }
-      const json::Value* type = part.find("type");
+      const json::Value* type = p.find("type");
       const std::string t = type && type->is_string() ? type->as_string() : std::string();
       if (!type || t == "text" || t == "input_text") {
-        const json::Value* text = part.find("text");
-        out += rtok + ct::kText + str_or_empty(text) + ct::kEndMessage;
+        const json::Value* text = p.find("text");
+        part(ct::kText, str_or_empty(text));
       } else if (t == "image" || t == "input_image" || t == "image_url") {
         if (role != "user" && role != "tool") {
           throw ChatError("Image content is only supported for user and tool messages");
         }
-        out += rtok + ct::kImage + ct::kImagePlaceholder + ct::kEndMessage;
+        out.special(h.role);
+        out.text(h.name);
+        out.special(ct::kImage);
+        out.special(ct::kImagePlaceholder);
+        out.special(ct::kEndMessage);
       } else if (t == "audio" || t == "input_audio" || t == "audio_url") {
         throw ChatError("Inkling 2 does not accept audio input");
       } else {
@@ -169,32 +202,31 @@ std::string render_content(const json::Value& message, const std::string& role,
     }
   }
 
-  if (assistant && tool_calls) out += render_tool_calls(message, *tool_calls);
-  if (assistant) out += ct::kEndSampling;
-  return out;
+  if (assistant && tool_calls) render_tool_calls(out, message, *tool_calls);
+  if (assistant) out.special(ct::kEndSampling);
 }
 
 }  // namespace
 
-std::string render_chat(const json::Value& messages, const ChatOptions& options) {
+std::vector<ChatPart> render_chat_parts(const json::Value& messages, const ChatOptions& options) {
   if (!messages.is_array()) throw ChatError("messages must be an array");
-  std::string out;
-  if (options.tools.truthy()) out += tool_declarations(options.tools);
+  Out out;
+  if (options.tools.truthy()) tool_declarations(out, options.tools);
 
   bool effort_emitted = false;
   const auto& msgs = messages.as_array();
   for (const auto& message : msgs) {
     const json::Value* role_v = message.find("role");
     const std::string role = role_v && role_v->is_string() ? role_v->as_string() : std::string();
-    std::string header = role_token(role);
+    Header header{role_token(role), {}};
     if (!effort_emitted && role != "system") {
-      out += thinking_effort(options.reasoning_effort);
+      thinking_effort(out, options.reasoning_effort);
       effort_emitted = true;
     }
 
     if (role == "tool") {
       if (const json::Value* name = truthy_member(message, "name")) {
-        header += str_or_empty(name);
+        header.name += str_or_empty(name);
       } else if (const json::Value* id = truthy_member(message, "tool_call_id")) {
         for (const auto& prev : msgs) {
           const json::Value* prev_role = prev.find("role");
@@ -207,19 +239,42 @@ std::string render_chat(const json::Value& messages, const ChatOptions& options)
             const json::Value* fn = tc.find("function");
             const json::Value* fn_name = fn ? fn->find("name") : nullptr;
             if (tc_id && json::dump(*tc_id) == json::dump(*id) && fn_name) {
-              header += fn_name->is_string() ? fn_name->as_string() : json::dump(*fn_name);
+              header.name += fn_name->is_string() ? fn_name->as_string() : json::dump(*fn_name);
             }
           }
         }
       }
     } else if (role == "assistant") {
-      if (const json::Value* name = truthy_member(message, "name")) header += str_or_empty(name);
+      if (const json::Value* name = truthy_member(message, "name")) header.name += str_or_empty(name);
     }
 
-    out += render_content(message, role, header);
+    render_content(out, message, role, header);
   }
 
-  if (!effort_emitted) out += thinking_effort(options.reasoning_effort);
+  if (!effort_emitted) thinking_effort(out, options.reasoning_effort);
+  return std::move(out.parts);
+}
+
+std::string render_chat(const json::Value& messages, const ChatOptions& options) {
+  std::string out;
+  for (const auto& p : render_chat_parts(messages, options)) out += p.text;
+  return out;
+}
+
+std::vector<Token> encode_chat(const Tokenizer& tok, const json::Value& messages, const ChatOptions& options) {
+  std::vector<Token> out;
+  for (const auto& p : render_chat_parts(messages, options)) {
+    if (p.special) {
+      if (const auto id = tok.find(p.text); id && tok.is_control(*id)) {
+        out.push_back(*id);
+        continue;
+      }
+    }
+    // Content: control-token text in it stays text. (A structure token the
+    // vocabulary lacks is encoded the way the template text would be.)
+    const auto t = tok.encode(p.text, p.special);
+    out.insert(out.end(), t.begin(), t.end());
+  }
   return out;
 }
 

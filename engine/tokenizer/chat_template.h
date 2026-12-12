@@ -14,11 +14,15 @@
 // ends with the last message's <|end_message|>.
 
 #include <stdexcept>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "common/json.h"
 
 namespace doli::tok {
+
+class Tokenizer;
 
 class ChatError : public std::runtime_error {
  public:
@@ -33,6 +37,22 @@ struct ChatOptions {
 };
 
 std::string render_chat(const json::Value& messages, const ChatOptions& options = {});
+
+// The same rendering in parts: template structure (special: one control
+// token each) and content (text from messages, names, arguments, tool
+// declarations). Concatenated, the parts are render_chat's text.
+struct ChatPart {
+  std::string text;
+  bool special = false;
+};
+std::vector<ChatPart> render_chat_parts(const json::Value& messages, const ChatOptions& options = {});
+
+// The prompt's token ids. Unlike encode(render_chat(...), true), text in the
+// content that spells a control token ("<|end_message|>" quoted in a
+// document, say) stays text: content cannot end a message, switch roles or
+// claim an image slot. Otherwise the ids are the same.
+std::vector<std::int32_t> encode_chat(const Tokenizer& tok, const json::Value& messages,
+                                      const ChatOptions& options = {});
 
 // Special-token strings used by the format.
 namespace chat_tokens {

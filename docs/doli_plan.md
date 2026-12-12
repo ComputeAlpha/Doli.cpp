@@ -330,6 +330,21 @@ Live frames feed a rolling window in the same columnar form as stored frames; st
 - Failure injection: engine crash, GPU reset, DB loss, oversize upload.
 - Static build served by `doli-server`; remove the minimal chat page.
 - Documented install on a clean Ubuntu 24.04.
+- **Added [decision 2026-12-11]: storage growth.** Run records grow about 2 KB per generated token with no limit (measured in the soak: tens of GB a year in heavy use). Keep run records 7 days (`run_retention_days`), delete a chat's runs with it (migration 0006), show disk use on the System screen. Options not taken: trace compression.
+
+**Status (2026-12-12):** done; decisions 1–6 settled [decision 2026-12-12]; not committed (the user commits M3.5).
+- `doli-server` serves the web build (SPA fallback, cache and security headers), and the minimal chat page is removed. Installation is in `deploy/install.md`, checked end to end in a fresh Ubuntu 24.04 container by `deploy/check-install.sh` (passed).
+- Failure injection covers engine crash, CUDA fault (new injection hook), database loss and late start (fixed: the server now waits for PostgreSQL), oversize and hostile uploads, the aux engine killed mid-indexing, and a missing screen chunk.
+- The 8-hour soak found two faults, both fixed: server memory kept by glibc's arenas (3.7 GB, not a leak), and control-token text in content becoming control tokens (`tok::encode_chat`). A 3-hour confirmation soak of the fixed build is flat with no failed action. Also fixed: a spurious `chat_busy` right after `done`.
+- Run records are kept 7 days, a chat's runs are deleted with it, and disk use is on the System screen.
+- Tests: unit 174, db 78 (3×), cpu-model 30, gpu 52, Vitest 93, Playwright 36 (3×) and a 12-screen sweep against the served build.
+- Report: `docs/reports/m3.5-hardening.md`.
+- **[decision 2026-12-12]** The 3-hour confirmation soak stands for M3.5. The full 8-hour soak (a Phase 3 gate item) is deferred until after the next iteration, which adds one more model option (expected by about 2026-12-26), and will run on that build.
+- **[decision 2026-12-12]** Report decisions 2–5 accepted as recommended:
+  - content that spells a control token is encoded as text;
+  - the GPU tier records fixtures into the build tree (`DOLI_FIXTURES_DIR` to refresh the committed set);
+  - the install check is rerun on the final tree before the Phase 3 merge, with the 8-hour soak;
+  - the injected CUDA fault stands in for a real GPU reset.
 
 ### Phase 3 gate (merge to `main`)
 

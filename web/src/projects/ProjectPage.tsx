@@ -99,7 +99,7 @@ function ProjectSettings({ id, name: initialName, description: initialDescriptio
       <div className="danger-zone panel">
         <h3>Delete project</h3>
         <p className="muted small">Deletes the project with its chats, documents and tables. This cannot be undone.</p>
-        <button className="btn danger" onClick={() => confirm(`Delete the project "${initialName}" with all its chats, documents and tables?`) && del.mutate()}>Delete project</button>
+        <button className="btn danger" onClick={() => confirm(`Delete the project "${initialName}" with all its chats (and their runs), documents and tables?`) && del.mutate()}>Delete project</button>
       </div>
     </div>
   );

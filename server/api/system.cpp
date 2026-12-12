@@ -7,6 +7,7 @@
 #include "common/log.h"
 #include "gen/control_jobs.h"
 #include "gen/queue.h"
+#include "store/retention.h"
 #include "store/settings.h"
 #include "supervisor/supervisor.h"
 #include "telemetry/devices.h"
@@ -74,6 +75,9 @@ void register_system_routes(AppContext& ctx) {
           }
           out.set("llm", llm);
           out.set("devices", ctx.devices ? ctx.devices->read_json() : json::Value(json::Array{}));
+          if (ctx.retention) {
+            if (auto st = ctx.retention->storage(); !st.is_null()) out.set("storage", std::move(st));
+          }
           if (ctx.devices && !ctx.devices->available()) out.set("devices_error", ctx.devices->error());
           if (ctx.serving) out.set("queue", ctx.serving->queue->snapshot());
           if (ctx.live) out.set("live", ctx.live->last_stats());

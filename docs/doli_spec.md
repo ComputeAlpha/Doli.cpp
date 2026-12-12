@@ -406,6 +406,7 @@ Implemented in M1.4:
 
 - **Run:** id, chat id, prompt hash, token ids, seed, sampler settings, plan id, engine build, timings summary. The engine-side record (`run.json`, M1.4) adds what replay needs: the draft tokens of every speculative round, the number of sampling candidates, the mode, KV precision and ubatch.
 - **Token frame (Tier A):** fixed-size binary record, about 1 KB. Stored in append-only trace files per run; indexed in PostgreSQL.
+- **Retention [decision 2026-12-11]:** a run's directory (trace file and replay record; about 2 KB per generated token measured) is kept for 7 days (server config `run_retention_days`; 0 keeps everything). After that the run keeps its summary, timings and aggregates, so history and analytics stay, but it has no frames to play back and cannot be replayed. Deleting a chat or project deletes its runs, their aggregates, replays of them and their directories. Disk use of run records and the database is shown on the System screen.
 - **Aggregates:** per-run and per-project expert usage histograms, co-activation matrices per layer, loop-delta summaries. Computed by the server after a run ends.
 
 ### 6.3 Derived analytics
@@ -449,7 +450,7 @@ Drogon (HTTP, SSE, async PostgreSQL client), nlohmann/json or Drogon's JSON, spd
 | Settings | `GET/PUT /api/settings` (sampler defaults, context mode, global KV precision `kv_precision` (M2.4), web search key, telemetry tier B rate) |
 | Prompts | `GET/POST /api/prompts`, `POST /api/prompts/{id}/activate` |
 | Evaluation | `GET /api/evals`, `POST /api/evals/runs`, `GET /api/evals/runs/{id}`, `POST /api/evals/runs/{id}/cancel` (added in M2.4; spec 8.4) |
-| Chat page | `GET /` — minimal chat page until the Phase 3 frontend (M2.4) |
+| Web app | `GET /` and every path outside `/api`: the built web app (`web/dist`, config `web_root`; M3.5). The M2.4 minimal chat page is gone |
 
 The contract for every endpoint is [`contracts/openapi.yaml`](contracts/openapi.yaml), with the event streams in [`contracts/sse.md`](contracts/sse.md) and recorded examples in [`contracts/fixtures/`](contracts/fixtures/) (M2.5). Errors are `{"error": {"code", "message"}}`; when PostgreSQL cannot be reached a request gets 503 `database_unavailable` within `database.timeout_ms` (default 5 s).
 

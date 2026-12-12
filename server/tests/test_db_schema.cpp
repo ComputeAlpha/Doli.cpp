@@ -109,7 +109,7 @@ TEST_F(DbSchema, OnlyOneActivePromptVersionPerName) {
   }
 }
 
-TEST_F(DbSchema, DeletesCascadeAndRunsOutliveChats) {
+TEST_F(DbSchema, DeletesCascadeToRuns) {
   db::migrate(*c_, db::builtin_migrations());
   const auto project = one("INSERT INTO projects (name) VALUES ('p') RETURNING id");
   const auto doc = one(
@@ -128,9 +128,10 @@ TEST_F(DbSchema, DeletesCascadeAndRunsOutliveChats) {
   EXPECT_EQ(one("SELECT count(*) FROM chunks"), "0");
   EXPECT_EQ(one("SELECT count(*) FROM chats"), "0");
   EXPECT_EQ(one("SELECT count(*) FROM messages"), "0");
-  // Runs are performance records: they stay, detached from the chat.
-  EXPECT_EQ(one("SELECT count(*) FROM runs WHERE chat_id IS NULL"), "1");
-  EXPECT_EQ(one("SELECT count(*) FROM run_aggregates"), "1");
+  // Runs go with their chat (migration 0006, decision 2026-12-11; until then
+  // they stayed, detached).
+  EXPECT_EQ(one("SELECT count(*) FROM runs"), "0");
+  EXPECT_EQ(one("SELECT count(*) FROM run_aggregates"), "0");
 }
 
 TEST_F(DbSchema, ChecksRejectBadValues) {

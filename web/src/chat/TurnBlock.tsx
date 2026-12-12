@@ -65,7 +65,7 @@ export function TurnBlock({ turn, onDismiss, onSwitchMode }: { turn: TurnView; o
         ))}
         {answer ? (
           <div className={`answer${streaming ? " streaming" : ""}`} data-round={answerRound}>
-            <Markdown text={answer} />
+            <Markdown text={answer} streaming={streaming} />
           </div>
         ) : null}
 

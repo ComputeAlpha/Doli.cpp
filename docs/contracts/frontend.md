@@ -23,7 +23,7 @@ The app generates its types from `openapi.yaml` with `openapi-typescript` (`npm 
 | App | Vite dev server (`http://127.0.0.1:5173`). It proxies `/api` to 8420, so requests are same-origin. | Static build served by `doli-server` (M3.5) |
 | Without a GPU or server | Mock mode replays `fixtures/` (section 7) | — |
 
-The server has **no CORS headers and no authentication.** It binds to 127.0.0.1. The app must always reach `/api` from the same origin, either through the dev proxy or because the server serves the app. Do not set a base URL to another origin. Today `GET /` serves the minimal chat page. M3.5 replaces it with the built app.
+The server has **no CORS headers and no authentication.** It binds to 127.0.0.1. The app must always reach `/api` from the same origin, either through the dev proxy or because the server serves the app. Do not set a base URL to another origin. Since M3.5 the server serves the built app (`web/dist`, config `web_root`): files under `/assets/` are cached as immutable, and any other path outside `/api` gets `index.html`, so client routes survive a reload. Unknown `/api` paths answer a JSON 404. The page carries a Content-Security-Policy (same origin only; `unsafe-eval` for regl's compiled draw commands). A rebuilt app needs a server restart.
 
 ## 3. Conventions
 

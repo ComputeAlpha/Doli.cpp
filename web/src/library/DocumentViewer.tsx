@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
+import { CodeBlock } from "../components/CodeBlock";
+import { rehypeCodeHighlight } from "../components/codeHighlight";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import remarkGfm from "remark-gfm";
 import { api, ApiError, type Schemas } from "../api/client";
@@ -157,12 +159,14 @@ export function DocumentViewer({ id }: { id: number }) {
   );
 }
 
+const DOC_COMPONENTS = { pre: CodeBlock };
+
 function Rendered({ content, chunks, overlay, highlight }: { content: string; chunks: ChunkSpan[]; overlay: boolean; highlight: [number, number] | null }) {
   const md = useMemo(() => blankFrontMatter(content), [content]);
-  const plugins = useMemo(() => [[rehypeChunkOverlay, { chunks, show: overlay, highlight }]] as never, [chunks, overlay, highlight]);
+  const plugins = useMemo(() => [[rehypeCodeHighlight, { detect: true }], [rehypeChunkOverlay, { chunks, show: overlay, highlight }]] as never, [chunks, overlay, highlight]);
   return (
     <div className={`md doc-md${overlay ? " with-overlay" : ""}`}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={plugins}>{md}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={plugins} components={DOC_COMPONENTS}>{md}</ReactMarkdown>
     </div>
   );
 }

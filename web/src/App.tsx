@@ -1,5 +1,6 @@
 import { lazy } from "react";
 import { createBrowserRouter, Navigate, RouterProvider } from "react-router-dom";
+import { RouteError } from "./components/RouteError";
 import { Shell } from "./components/Shell";
 import { NotFoundPage } from "./pages/screens";
 
@@ -18,18 +19,25 @@ export const routes = [
   {
     path: "/",
     element: <Shell />,
+    errorElement: <RouteError />,
     children: [
-      { index: true, element: <Navigate to="/chat" replace /> },
-      { path: "chat/:chatId?", element: <ChatPage /> },
-      { path: "projects", element: <ProjectsPage /> },
-      { path: "projects/:projectId", element: <ProjectPage /> },
-      { path: "library/:documentId?", element: <LibraryPage /> },
-      { path: "dashboard", element: <DashboardPage /> },
-      { path: "runs/:runId?", element: <RunsPage /> },
-      { path: "system", element: <SystemPage /> },
-      { path: "settings", element: <SettingsPage /> },
-      { path: "design", element: <DesignPage /> },
-      { path: "*", element: <NotFoundPage /> },
+      {
+        // A screen that fails shows its error inside the shell.
+        errorElement: <RouteError />,
+        children: [
+          { index: true, element: <Navigate to="/chat" replace /> },
+          { path: "chat/:chatId?", element: <ChatPage /> },
+          { path: "projects", element: <ProjectsPage /> },
+          { path: "projects/:projectId", element: <ProjectPage /> },
+          { path: "library/:documentId?", element: <LibraryPage /> },
+          { path: "dashboard", element: <DashboardPage /> },
+          { path: "runs/:runId?", element: <RunsPage /> },
+          { path: "system", element: <SystemPage /> },
+          { path: "settings", element: <SettingsPage /> },
+          { path: "design", element: <DesignPage /> },
+          { path: "*", element: <NotFoundPage /> },
+        ],
+      },
     ],
   },
 ];

@@ -272,6 +272,11 @@ export function createControl(ctx: ControlCtx) {
       const s = clone(system);
       (s.server as Json).uptime_s = (Date.now() - started) / 1000;
       s.context_mode = settings.context_mode;
+      s.storage = {
+        runs_dir: "/home/doli/.local/state/doli/runs", runs_bytes: 1_843_200_000, run_dirs: 912, retention_days: 7,
+        database_bytes: 96_468_992, measured_at: new Date(started).toISOString(),
+        last_sweep: { at: new Date(started).toISOString(), expired: 37, orphans: 2, bytes: 81_264_640 },
+      };
       send(res, 200, s);
     }],
     ["POST", /^\/api\/system\/engine\/restart$/, async (req, res) => {

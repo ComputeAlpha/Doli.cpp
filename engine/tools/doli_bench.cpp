@@ -328,7 +328,7 @@ int main(int argc, char** argv) {
     messages.push_back(msg);
     doli::tok::ChatOptions co;
     co.reasoning_effort = "none";
-    const auto toks = tokenizer.encode(doli::tok::render_chat(messages, co), true);
+    const auto toks = doli::tok::encode_chat(tokenizer, messages, co);
     pk.tokens = static_cast<long>(toks.size());
     if (pk.tokens + 80 > engine.mode().max_ctx) {
       std::cerr << "passkey prompt (" << pk.tokens << " tokens) does not fit the mode\n";

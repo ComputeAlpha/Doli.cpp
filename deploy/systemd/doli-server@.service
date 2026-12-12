@@ -7,8 +7,8 @@
 #   sudo systemctl enable --now doli-server@$USER
 #   journalctl -u doli-server@$USER -f
 #
-# Paths assume the build is installed under /opt/doli (packaging is M3.5).
-# Until then, point ExecStart and engines.binary at build/release/bin.
+# Paths assume the build is installed under /opt/doli (deploy/install.md).
+# The installed server finds doli-engine and the web app next to itself.
 #
 # The server starts and supervises both doli-engine roles itself (spec 4);
 # systemd only restarts the server. Engine output goes to the journal with
@@ -16,7 +16,7 @@
 
 [Unit]
 Description=Doli server (API, engine supervisor) for %i
-Documentation=file:///opt/doli/docs/doli_spec.md
+Documentation=file:///opt/doli/share/doc/doli/doli_spec.md
 After=network.target postgresql.service
 Wants=postgresql.service
 

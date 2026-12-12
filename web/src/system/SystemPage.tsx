@@ -5,7 +5,7 @@ import { api, type Schemas } from "../api/client";
 import { keys, useSystem } from "../api/queries";
 import { Sparkline } from "../components/Sparkline";
 import { toast } from "../components/toasts";
-import { fmtInt, fmtMs } from "../format";
+import { fmtAgo, fmtBytes, fmtInt, fmtMs } from "../format";
 import { useLive, useLiveStore } from "../stores/live";
 import { deviceSegments, isPlan, layerMap, type Plan, type PlanDevice } from "./plan";
 import "./system.css";
@@ -94,8 +94,38 @@ export function SystemPage() {
           <h2 className="section-title">Telemetry</h2>
           <TelemetryView s={s} />
         </section>
+        <section className="card" aria-label="Storage">
+          <h2 className="section-title">Storage</h2>
+          <StorageView st={s?.storage} />
+        </section>
       </div>
     </section>
+  );
+}
+
+/** Disk use of run records and the database, and the retention sweep (store/retention.h). */
+function StorageView({ st }: { st: Schemas["Storage"] | undefined }) {
+  if (!st) return <p className="muted small">Not measured yet (the server measures within a minute of starting).</p>;
+  const sweep = st.last_sweep;
+  return (
+    <dl className="kv">
+      <dt>run records</dt>
+      <dd>
+        {fmtBytes(st.runs_bytes)} · {fmtInt(st.run_dirs)} runs
+        <div className="mono small muted">{st.runs_dir}</div>
+      </dd>
+      <dt>database</dt><dd>{st.database_bytes === null ? "—" : fmtBytes(st.database_bytes)}</dd>
+      <dt>kept for</dt>
+      <dd>
+        {st.retention_days ? `${st.retention_days} days` : "ever (retention off)"}
+        <div className="small muted">Older runs keep their summary and statistics, but not their frames (no playback or replay).</div>
+      </dd>
+      <dt>last cleanup</dt>
+      <dd>
+        {sweep ? `${fmtAgo(sweep.at)} · ${fmtInt(sweep.expired)} expired, ${fmtInt(sweep.orphans)} unreferenced, ${fmtBytes(sweep.bytes)} freed` : "not yet"}
+      </dd>
+      <dt>measured</dt><dd>{fmtAgo(st.measured_at)}</dd>
+    </dl>
   );
 }
 

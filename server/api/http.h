@@ -32,6 +32,7 @@ class Supervisor;
 class SettingsStore;
 class LiveFeed;
 class DeviceMonitor;
+class RunRetention;
 namespace rag {
 class IngestWorker;
 }
@@ -52,6 +53,7 @@ struct AppContext {
   trantor::ConcurrentTaskQueue* blocking = nullptr;  // engine calls, file reads, image decoding
   rag::IngestWorker* ingest = nullptr;               // document indexing (M2.3)
   eval::EvalRunner* evals = nullptr;                 // evaluation runs (M2.4)
+  RunRetention* retention = nullptr;                 // run records on disk (M3.5)
 };
 
 using Callback = std::function<void(const drogon::HttpResponsePtr&)>;

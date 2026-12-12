@@ -51,7 +51,7 @@ export interface paths {
         get: operations["getChat"];
         put?: never;
         post?: never;
-        /** Delete a chat with its messages and images */
+        /** Delete a chat with its messages, images and runs (their frames and aggregates too) */
         delete: operations["deleteChat"];
         options?: never;
         head?: never;
@@ -172,7 +172,7 @@ export interface paths {
         get: operations["getProject"];
         put?: never;
         post?: never;
-        /** Delete a project with its chats, documents and tables */
+        /** Delete a project with its chats (and their runs), documents and tables */
         delete: operations["deleteProject"];
         options?: never;
         head?: never;
@@ -789,6 +789,7 @@ export interface components {
             /** @description when NVML is not available */
             devices_error?: string;
             queue?: components["schemas"]["Queue"];
+            storage?: components["schemas"]["Storage"];
             live?: components["schemas"]["LiveStats"];
             context_mode?: components["schemas"]["ContextMode"];
         };
@@ -1096,6 +1097,33 @@ export interface components {
                     [key: string]: unknown;
                 };
                 computed_at: components["schemas"]["Timestamp"];
+            } | null;
+        };
+        /**
+         * @description Disk use of the run records (engines.runs_dir: frames and replay
+         *     records, about 2 KB per generated token) and of the database, measured
+         *     every 10 minutes and after deletes. Run records older than
+         *     `retention_days` are removed (the run's summary and aggregates stay;
+         *     `frame_count` becomes null); 0 keeps everything. Absent until the
+         *     first measurement.
+         */
+        Storage: {
+            runs_dir: string;
+            runs_bytes: number;
+            run_dirs: number;
+            retention_days: number;
+            database_bytes: number | null;
+            /** Format: date-time */
+            measured_at: string;
+            /** @description The last retention sweep, null before the first. */
+            last_sweep: {
+                /** Format: date-time */
+                at: string;
+                /** @description run records removed for age */
+                expired: number;
+                /** @description run records no run referred to */
+                orphans: number;
+                bytes: number;
             } | null;
         };
         ReplayResult: {

@@ -34,4 +34,9 @@ describe("api()", () => {
     expect(e).toBeInstanceOf(ApiError);
     expect((e as ApiError).code).toBe("network");
   });
+
+  it("says what a body-less 413 means", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("", { status: 413 })));
+    await expect(api("get", "/api/health")).rejects.toMatchObject({ status: 413, code: "http_413", message: expect.stringContaining("64 MiB") });
+  });
 });

@@ -54,7 +54,9 @@ doli_server_test(test_server_api     SOURCES test_server_api.cpp     LABELS db N
 doli_server_test(test_api_contract   SOURCES test_api_contract.cpp   LABELS db NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract")
 doli_server_test(test_failures       SOURCES test_failures.cpp       LABELS db NEEDS_HTTP)
-# Records docs/contracts/fixtures/ from the real engines (M2.5).
+doli_server_test(test_retention      SOURCES test_retention.cpp      LABELS db)
+# Records the API fixtures from the real engines (M2.5) into build/<preset>/contract/fixtures;
+# DOLI_FIXTURES_DIR=docs/contracts/fixtures refreshes the committed set.
 doli_server_test(test_fixtures_engine SOURCES test_fixtures_engine.cpp LABELS gpu NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"
                  PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 3600)

@@ -29,6 +29,14 @@ export type Success<O> = O extends { responses: infer R }
     }[keyof R]
   : never;
 
+/** Messages for answers without an error body (the HTTP layer's own refusals, a proxy's pages). */
+const FALLBACK: Record<number, string> = {
+  413: "The request is larger than the server accepts (64 MiB).",
+  502: "The server cannot be reached (bad gateway).",
+  503: "The server is unavailable.",
+  504: "The server took too long to answer.",
+};
+
 /** A 4xx/5xx answer. Branch on `code`, never on the message (frontend.md §3). */
 export class ApiError extends Error {
   readonly code: string;
@@ -36,7 +44,7 @@ export class ApiError extends Error {
     readonly status: number,
     readonly body: Schemas["Error"] | undefined,
   ) {
-    super(body ? body.error.message : `HTTP ${status}`);
+    super(body ? body.error.message : (FALLBACK[status] ?? `HTTP ${status}`));
     this.code = body?.error.code ?? (status === 0 ? "network" : `http_${status}`);
   }
 }

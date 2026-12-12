@@ -164,7 +164,7 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                 </label>
                 <ContextMeter used={used} mode={c.context_mode} />
                 <span className="tps mono" title="Decode speed">{tps !== null ? `${tps.toFixed(1)} tok/s` : ""}</span>
-                <button className="btn ghost danger-hover" onClick={() => confirm(`Delete "${chatTitle(c)}" and its messages?`) && del.mutate()} aria-label="Delete chat">Delete</button>
+                <button className="btn ghost danger-hover" onClick={() => confirm(`Delete "${chatTitle(c)}" with its messages and runs?`) && del.mutate()} aria-label="Delete chat">Delete</button>
               </div>
             ) : null}
           </header>

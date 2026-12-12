@@ -66,13 +66,24 @@ struct Config {
   // Longest wait for a query of the HTTP pool, connection included: while
   // PostgreSQL is down, requests fail after this (503) instead of queueing.
   int db_timeout_ms = 5000;
+  // How long start-up waits for PostgreSQL to accept connections.
+  int db_startup_wait_ms = 60000;
   std::string log_level = "info";
+  // The built web app (web/dist). Empty: not served. Default: ../share/doli/web
+  // next to the binary if it exists, else the source tree's web/dist.
+  std::filesystem::path web_root;
+  // Drogon's temporary files for multipart bodies; default: next to runs_dir.
+  std::filesystem::path upload_dir;
+  // Run records (engines.runs_dir) older than this are removed, keeping the
+  // run's summary and aggregates (store/retention.h). 0: keep everything.
+  int run_retention_days = 7;
   EnginesConfig engines;
 };
 
 // Defaults that depend on the environment: doli-engine next to this binary,
 // sockets in $XDG_RUNTIME_DIR (or /tmp, as in docs/contracts/ipc.md), run
-// records in $XDG_STATE_HOME/doli/runs (or ~/.local/state/doli/runs).
+// records in $XDG_STATE_HOME/doli/runs (or ~/.local/state/doli/runs), the web
+// app from ../share/doli/web or the source tree.
 Config default_config();
 
 // Applies a JSON document on top of `cfg` (throws ConfigError).
