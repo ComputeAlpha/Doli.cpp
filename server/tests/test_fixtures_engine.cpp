@@ -1,7 +1,9 @@
 // Records the frontend fixtures (M2.5, label gpu): the real server with the
 // real engines over HTTP, a project made of the evaluation reference
 // documents, and chats that exercise every event type. Writes, under
-// docs/contracts/fixtures/ (or $DOLI_FIXTURES_DIR):
+// <build>/contract/fixtures/, or $DOLI_FIXTURES_DIR (to refresh the committed
+// set: DOLI_FIXTURES_DIR=docs/contracts/fixtures; decision 2026-12-12, so a
+// GPU-tier run never rewrites the source tree):
 //   sse/*.sse       raw server-sent event streams as sent on the wire
 //   rest/*.json     responses of the REST endpoints the screens read
 //   frames/*.bin    a range of a real run's telemetry frames, with the
@@ -91,7 +93,7 @@ TEST(Fixtures, RecordedFromTheRealEngines) {
   DOLI_REQUIRE_DB();
   ASSERT_TRUE(test::contract_checker_available()) << "python3 with jsonschema and yaml";
   const char* out_env = std::getenv("DOLI_FIXTURES_DIR");
-  Fixtures fx(out_env ? fs::path(out_env) : fs::path(DOLI_SOURCE_DIR) / "docs/contracts/fixtures");
+  Fixtures fx(out_env ? fs::path(out_env) : fs::path(DOLI_CONTRACT_OUT) / "fixtures");
   const auto rec_file = fs::path(DOLI_CONTRACT_OUT) / "exchanges-engine.jsonl";
   fs::create_directories(rec_file.parent_path());
 

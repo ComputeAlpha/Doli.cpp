@@ -78,6 +78,7 @@ Replies to requests are `result` (or `hello` / `pong`) or `error`:
 `messages` (OpenAI-style chat messages); optional `tools` and `reasoning_effort` (`"none"` … `"max"` or a number in [0, 0.99]). Reply: `result` with `text` (the chat template output) and `tokens`.
 
 - An image content part (`{"type":"image"}`, also `input_image`, `image_url`) renders as `<|content_image|><|unused_200054|>`. Its pixels are not part of `render`.
+- `tokens` are the template's structure as control tokens and the content as text: text in a message, name, tool argument or tool declaration that spells a control token (a document quoting `<|end_message|>`, say) is encoded as text, never as the control token. `tokens` are therefore not `tokenize(text, special: true)` when the content holds such text; a client that builds prompts from `text` loses this (fixed 2026-12-11). The same holds for `generate` with `messages`.
 - The template does not add a generation prompt: the model opens its own turn.
 
 ### `generate` (job)

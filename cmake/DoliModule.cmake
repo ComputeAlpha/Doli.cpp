@@ -31,6 +31,7 @@ function(doli_add_tool name)
   add_executable(${name} ${T_SOURCES})
   target_link_libraries(${name} PRIVATE doli_options ${T_DEPS})
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/bin")
+  install(TARGETS ${name} RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 endfunction()
 
 # doli_add_test(<name> SOURCES ... [DEPS ...] LABELS ... [PROPERTIES <prop> <value> ...])

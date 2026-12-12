@@ -119,6 +119,12 @@ Config default_config() {
   const fs::path state_dir =
       state != nullptr && *state != '\0' ? fs::path(state) : home_dir() / ".local" / "state";
   c.engines.runs_dir = state_dir / "doli" / "runs";
+  const fs::path installed = self_dir().parent_path() / "share" / "doli" / "web";
+  std::error_code ec;
+  if (fs::is_regular_file(installed / "index.html", ec)) c.web_root = installed;
+#ifdef DOLI_SOURCE_WEB_DIST
+  else c.web_root = DOLI_SOURCE_WEB_DIST;
+#endif
   return c;
 }
 
@@ -128,6 +134,10 @@ void apply_json(Config& cfg, const json::Value& doc) {
   top.on("port", [&](const json::Value& v, const std::string& w) { cfg.port = get_int(v, w, 1, 65535); });
   top.on("http_threads",
          [&](const json::Value& v, const std::string& w) { cfg.http_threads = get_int(v, w, 1, 64); });
+  top.on("web_root", [&](const json::Value& v, const std::string& w) { cfg.web_root = expand(get_string(v, w)); });
+  top.on("run_retention_days",
+         [&](const json::Value& v, const std::string& w) { cfg.run_retention_days = get_int(v, w, 0, 36500); });
+  top.on("upload_dir", [&](const json::Value& v, const std::string& w) { cfg.upload_dir = expand(get_string(v, w)); });
   top.on("log_level",
          [&](const json::Value& v, const std::string& w) { cfg.log_level = get_string(v, w); });
   top.on("database", [&](const json::Value& v, const std::string& w) {
@@ -138,6 +148,9 @@ void apply_json(Config& cfg, const json::Value& doc) {
           [&](const json::Value& x, const std::string& p) { cfg.db_connections = get_int(x, p, 1, 64); });
     rd.on("timeout_ms",
           [&](const json::Value& x, const std::string& p) { cfg.db_timeout_ms = get_int(x, p, 100, 600000); });
+    rd.on("startup_wait_ms", [&](const json::Value& x, const std::string& p) {
+      cfg.db_startup_wait_ms = get_int(x, p, 0, 3600000);
+    });
     rd.run();
   });
   top.on("engines", [&](const json::Value& v, const std::string& w) {
@@ -244,12 +257,16 @@ json::Value to_json(const Config& cfg) {
   db.set("conninfo", has_password ? std::string("(contains a password; not shown)") : cfg.db_conninfo);
   db.set("connections", cfg.db_connections);
   db.set("timeout_ms", cfg.db_timeout_ms);
+  db.set("startup_wait_ms", cfg.db_startup_wait_ms);
 
   json::Value o = json::Object{};
   o.set("host", cfg.host);
   o.set("port", cfg.port);
   o.set("http_threads", cfg.http_threads);
   o.set("log_level", cfg.log_level);
+  o.set("web_root", cfg.web_root.string());
+  o.set("upload_dir", cfg.upload_dir.string());
+  o.set("run_retention_days", cfg.run_retention_days);
   o.set("database", std::move(db));
   o.set("engines", std::move(engines));
   return o;

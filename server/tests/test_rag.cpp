@@ -446,7 +446,8 @@ TEST_F(Rag, RetrievalRunsOutsideTheSlotAndCanBeCancelled) {
   ASSERT_TRUE(slow->wait_closed(3s));
   EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 1.0);
   EXPECT_EQ(slow->last("done").at("stop_reason").as_string(), "cancelled");
-  EXPECT_FALSE(serving_->busy.busy(chat));
+  // The chat is released just after its stream closes.
+  EXPECT_TRUE(test::eventually([&] { return !serving_->busy.busy(chat); }, 2s));
   EXPECT_TRUE(queue_.wait_idle(2s));
 }
 

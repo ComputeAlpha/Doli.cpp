@@ -1,0 +1,113 @@
+@import "./tokens.css";
+
+*, *::before, *::after { box-sizing: border-box; }
+html, body, #root { height: 100%; margin: 0; }
+html { color-scheme: dark; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+}
+a { color: var(--accent); text-decoration: none; }
+a:hover { text-decoration: underline; }
+code, pre, kbd, .mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+h1, h2, h3 { font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+h1 { font-size: 20px; }
+h2 { font-size: 15px; }
+h3 { font-size: 13px; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.06em; }
+::selection { background: rgba(0, 229, 255, 0.3); }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; box-shadow: var(--glow-accent); }
+
+/* Scrollbars stay dark. */
+* { scrollbar-color: #2a2a2a transparent; scrollbar-width: thin; }
+
+/* --- Surfaces: elevation by border and glow, never by grey fills --- */
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius);
+}
+.panel.raised { background: var(--surface-raised); }
+.muted { color: var(--text-2); }
+.danger { color: var(--danger); }
+.ok { color: var(--accent-2); }
+.warn { color: var(--warn); }
+
+/* --- Controls --- */
+.btn {
+  appearance: none;
+  font: inherit;
+  color: var(--text);
+  background: transparent;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: 6px 12px;
+  cursor: pointer;
+  transition: border-color 120ms, box-shadow 120ms, color 120ms;
+}
+.btn:hover { border-color: var(--accent); color: var(--accent); }
+.btn.primary { border-color: var(--accent); color: var(--accent); }
+.btn.primary:hover { box-shadow: var(--glow-accent); }
+.btn.danger { border-color: rgba(255, 77, 94, 0.5); color: var(--danger); }
+.btn:disabled { opacity: 0.4; cursor: default; box-shadow: none; }
+.input {
+  font: inherit;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+}
+.input:focus { outline: none; border-color: var(--accent); box-shadow: var(--glow-accent); }
+
+/* --- Status dots --- */
+.dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--text-2); flex: none; }
+.dot.ok { background: var(--accent-2); box-shadow: 0 0 6px rgba(0, 255, 156, 0.6); }
+.dot.warn { background: var(--warn); }
+.dot.bad { background: var(--danger); box-shadow: 0 0 6px rgba(255, 77, 94, 0.6); }
+
+/* --- RGB motion (spec 9.2): processing states only --- */
+@keyframes spectrum-sweep { from { background-position: 0% 0; } to { background-position: 200% 0; } }
+
+/* A 1px spectrum border around an element that is processing. */
+.spectrum-border {
+  position: relative;
+  border-color: transparent !important;
+}
+.spectrum-border::before {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  padding: 1px;
+  border-radius: inherit;
+  background: var(--spectrum);
+  background-size: 200% 100%;
+  animation: spectrum-sweep var(--spectrum-period) linear infinite;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+  pointer-events: none;
+}
+/* A thin spectrum bar (progress, queue indicator). */
+.spectrum-bar {
+  height: 2px;
+  border-radius: 1px;
+  background: var(--spectrum);
+  background-size: 200% 100%;
+  animation: spectrum-sweep var(--spectrum-period) linear infinite;
+}
+/* Skeleton loader. */
+.skeleton {
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, #0d0d0d 0%, #0d0d0d 35%, rgba(0, 229, 255, 0.10) 45%, rgba(213, 0, 249, 0.10) 55%, #0d0d0d 65%, #0d0d0d 100%);
+  background-size: 200% 100%;
+  animation: spectrum-sweep 1.6s linear infinite;
+}
+
+/* prefers-reduced-motion: sweeps become a steady accent. */
+@media (prefers-reduced-motion: reduce) {
+  .spectrum-border::before, .spectrum-bar { animation: none; background: var(--accent); }
+  .skeleton { animation: none; background: #0d0d0d; border: 1px solid var(--hairline); }
+  * { transition-duration: 0ms !important; }
+}

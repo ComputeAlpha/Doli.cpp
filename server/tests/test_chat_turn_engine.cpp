@@ -4,6 +4,8 @@
 // and the models in ~/models (deploy/models.md); a database (deploy/postgres.md).
 
 #include <gtest/gtest.h>
+
+#include <fstream>
 #include <signal.h>
 
 #include <future>
@@ -46,6 +48,9 @@ class EngineTurn : public ::testing::Test {
     settings_->load();
     // Greedy, short answers: the tests compare runs.
     settings_->update(json::parse(R"({"sampler": {"temperature": 0.0}, "reasoning_effort": {"adhoc": "none"}})"));
+    // Failure injection (M3.5): a test writes a token count to this file to
+    // make the engine's next generation fail like a lost GPU.
+    ::setenv("DOLI_INJECT_CUDA_FAULT_FILE", fault_file().c_str(), 1);
     supervisor_ = std::make_unique<Supervisor>(cfg_.engines);
     aggregator_ = std::make_unique<Aggregator>(cfg_.db_conninfo);
     serving_.config = cfg_;
@@ -63,6 +68,7 @@ class EngineTurn : public ::testing::Test {
     if (aggregator_) aggregator_->stop();
     if (supervisor_) supervisor_->stop();
   }
+  std::string fault_file() const { return (dir_.path() / "inject-cuda-fault").string(); }
   db::PgConnection& db() {
     if (!conn_) conn_ = std::make_unique<db::PgConnection>(cfg_.db_conninfo);
     return *conn_;
@@ -181,6 +187,28 @@ TEST_F(EngineTurn, EngineKilledMidTurnRecoversWithoutServerRestart) {
   std::printf("[kill -9 to the next answer: %.2f s]\n", s);
   EXPECT_NE(supervisor_->get("llm")->status().pid, pid);
   EXPECT_EQ(t2->last("stats").at("reused_tokens").as_int(), 0);
+}
+
+// M3.5 failure injection: a CUDA fault in the middle of an answer (what a GPU
+// reset or Xid error looks like to the engine). The engine reports
+// cuda_fault, exits with 4, and the supervisor restarts it at once; the chat
+// goes on.
+TEST_F(EngineTurn, CudaFaultMidTurnRestartsTheEngine) {
+  const auto chat = new_chat();
+  const auto pid = supervisor_->get("llm")->status().pid;
+  std::ofstream(fault_file()) << 5;
+  auto t = turn(chat, "Count from 1 to 100, one number per line, nothing else.", 400);
+  ASSERT_TRUE(t->wait_closed(120s));
+  ASSERT_EQ(t->names().back(), "error");
+  EXPECT_EQ(t->last("error").at("code").as_string(), "cuda_fault") << json::dump(t->last("error"));
+  const auto t0 = Clock::now();
+  auto t2 = turn(chat, "What is 2+2? Just the number.");
+  ASSERT_TRUE(t2->wait_closed(180s));
+  ASSERT_EQ(t2->names().back(), "done") << json::dump(t2->last("error"));
+  std::printf("[CUDA fault to the next answer: %.2f s]\n", std::chrono::duration<double>(Clock::now() - t0).count());
+  const auto st = supervisor_->get("llm")->status();
+  EXPECT_NE(st.pid, pid);
+  EXPECT_FALSE(std::filesystem::exists(fault_file()));
 }
 
 TEST_F(EngineTurn, AggregatesAndReplay) {

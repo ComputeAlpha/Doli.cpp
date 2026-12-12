@@ -4,9 +4,11 @@ These are real exchanges with `doli-server`, recorded from the real engines by
 `server/tests/test_fixtures_engine.cpp` (label `gpu`). Use them to build and
 test clients without a GPU. Each one is checked against
 [`../openapi.yaml`](../openapi.yaml) and [`../sse.md`](../sse.md) when it is
-recorded. To record them again (this replaces the directory):
+recorded. The GPU test tier records them into
+`build/release/contract/fixtures/`, so a test run never changes this
+directory. To refresh the committed set (this replaces the directory):
 
-    build/release/tests/test_fixtures_engine
+    DOLI_FIXTURES_DIR=docs/contracts/fixtures build/release/tests/test_fixtures_engine
 
 The project "Workshop" is built from `eval/doli/reference`. Paths under the
 user's home directory are written as `~`. Ids, timings, token counts and model

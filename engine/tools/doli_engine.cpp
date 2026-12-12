@@ -21,6 +21,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <csignal>
+#include <cstdlib>
 #include <cstdio>
 #include <ctime>
 #include <deque>
@@ -329,14 +330,16 @@ class LlmRole final : public Role {
     if (const auto* e = req.find("reasoning_effort")) co.reasoning_effort = *e;
     if (const auto* t = req.find("tools")) co.tools = *t;
     std::string text;
+    std::vector<std::int32_t> tokens;
     try {
       text = doli::tok::render_chat(*msgs, co);
+      tokens = doli::tok::encode_chat(*tok_, *msgs, co);
     } catch (const doli::tok::ChatError& e) {
       throw BadRequest(std::string("messages: ") + e.what());
     }
     json::Value r = json::Object{};
     r.set("text", text);
-    r.set("tokens", token_json(tok_->encode(text, true)));
+    r.set("tokens", token_json(tokens));
     return r;
   }
   const doli::tok::Tokenizer& tokenizer(const json::Value&) const override { return *tok_; }
@@ -466,7 +469,7 @@ class LlmRole final : public Role {
     if (const auto* e = req.find("reasoning_effort")) co.reasoning_effort = *e;
     if (const auto* t = req.find("tools")) co.tools = *t;
     try {
-      return tok_->encode(doli::tok::render_chat(*msgs, co), true);
+      return doli::tok::encode_chat(*tok_, *msgs, co);
     } catch (const doli::tok::ChatError& e) {
       throw BadRequest(std::string("messages: ") + e.what());
     }
@@ -642,7 +645,11 @@ class LlmRole final : public Role {
 
     const auto spec0 = gen_->speculator().stats();
     ipc::Utf8Stream utf8;
+    long fault_in = injected_fault();
     auto rec = gen_->generate(prompt, go, [&](std::int32_t t) {
+      if (fault_in >= 0 && fault_in-- == 0)
+        throw doli::cuda::CudaError(cudaErrorIllegalAddress, "injected fault (DOLI_INJECT_CUDA_FAULT_FILE)", __FILE__,
+                                    __LINE__);
       json::Value e = ipc::make("token", job.id);
       e.set("token", static_cast<std::int64_t>(t));
       e.set("text", utf8.push(tok_->piece(t, true)));
@@ -705,6 +712,25 @@ class LlmRole final : public Role {
   int run_counter_ = 0;
   mutable std::mutex snap_mu_;
   json::Value hello_, status_;
+
+  // Failure injection for the hardening tests (M3.5): when the environment
+  // names a file and that file exists at the start of a generation, the file
+  // is removed and the generation fails like a lost device after the number
+  // of tokens the file holds (0 if empty). The process then exits with 4, as
+  // after a real CUDA fault. One file, one fault.
+  static long injected_fault() {
+    static const char* path = std::getenv("DOLI_INJECT_CUDA_FAULT_FILE");
+    if (path == nullptr || *path == '\0') return -1;
+    std::ifstream f(path);
+    if (!f) return -1;
+    long n = 0;
+    f >> n;
+    f.close();
+    std::error_code ec;
+    fs::remove(path, ec);
+    std::cerr << "doli-engine: fault injection: CUDA fault after " << n << " tokens\n";
+    return n < 0 ? 0 : n;
+  }
 };
 #endif
 

@@ -33,6 +33,18 @@ struct Server {
     start(cfg, test::fake_engine_bin(), aux, 10s);
   }
 
+  // Not started: set extra_args, then start_fake().
+  struct Deferred {};
+  explicit Server(Deferred) {}
+  void start_fake(int token_ms = 2) {
+    const auto cfg = dir.path() / "server.json";
+    std::ofstream(cfg) << R"({"engines": {"ping_interval_ms": 200, "ping_timeout_ms": 100,
+                              "restart": {"backoff_initial_ms": 50},
+                              "llm": {"args": ["--token-ms", ")"
+                       << token_ms << R"("]}}})";
+    start(cfg, test::fake_engine_bin(), false, 10s);
+  }
+
   // The real engines (label gpu): models from deploy/models.md, both roles.
   struct Real {};
   explicit Server(Real) {
@@ -41,12 +53,28 @@ struct Server {
     start(cfg, test::engine_bin(), true, 300s);
   }
 
+  // A stand-in for the web app's build (web/dist), served as the app.
+  std::filesystem::path web_root() const {
+    const auto root = dir.path() / "web";
+    if (!std::filesystem::exists(root)) {
+      std::filesystem::create_directories(root / "assets");
+      std::ofstream(root / "index.html") << "<!DOCTYPE html><title>Doli.cpp</title><div id=\"root\"></div>";
+      std::ofstream(root / "assets" / "index-abc123.js") << "console.log('app')";
+      std::ofstream(root / "favicon.svg") << "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    }
+    return root;
+  }
+  std::vector<std::string> extra_args;  // appended to the command line
+
   void start(const std::filesystem::path& cfg, const std::string& engine, bool aux, std::chrono::seconds wait) {
     std::vector<std::string> args{test::server_bin(), "--config", cfg.string(), "--port", std::to_string(port), "--db",
                                   conninfo_.empty() ? db.conninfo() : conninfo_, "--engine-bin", engine, "--socket-dir",
                                   dir.path().string(), "--log-dir", (dir.path() / "logs").string(), "--runs-dir",
                                   (dir.path() / "runs").string()};
     if (!aux) args.push_back("--no-aux");  // the fake aux engine: embed, rerank (documents)
+    args.push_back("--web-root");
+    args.push_back(web_root().string());
+    args.insert(args.end(), extra_args.begin(), extra_args.end());
     child = std::make_unique<Child>(args, dir.path() / "server.log");
     const bool up = eventually(
         [&] {
@@ -78,7 +106,11 @@ struct Server {
     EXPECT_EQ(r.status, 200) << path << ": " << r.body;
     return r.status == 200 ? J(r) : json::Value();
   }
-  std::int64_t llm_pid() { return get("/api/system").at("engines").at("llm").at("pid").as_int(); }
+  // -1 while the engine is not running (pid null, e.g. during a restart).
+  std::int64_t llm_pid() {
+    const auto pid = get("/api/system").at("engines").at("llm").at("pid");
+    return pid.is_int() ? pid.as_int() : -1;
+  }
 };
 
 }  // namespace doli::server::test

@@ -28,17 +28,6 @@ add_custom_command(
   COMMENT "Embedding the evaluation set"
   VERBATIM)
 
-# The minimal chat page (api/web.h).
-file(GLOB DOLI_WEB_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/*.html")
-set(DOLI_WEB_CPP "${CMAKE_CURRENT_BINARY_DIR}/web_data.cpp")
-add_custom_command(
-  OUTPUT "${DOLI_WEB_CPP}"
-  COMMAND ${CMAKE_COMMAND} "-DOUT=${DOLI_WEB_CPP}" "-DFILES=${DOLI_WEB_FILES}"
-          "-DBASE=${CMAKE_CURRENT_SOURCE_DIR}/web" -DNS=doli::server::web -DNAME=kWebFiles
-          -P "${PROJECT_SOURCE_DIR}/cmake/DoliEmbedFiles.cmake"
-  DEPENDS ${DOLI_WEB_FILES} "${PROJECT_SOURCE_DIR}/cmake/DoliEmbedFiles.cmake"
-  COMMENT "Embedding the chat page"
-  VERBATIM)
 
 find_package(CURL REQUIRED)
 find_package(JPEG REQUIRED)
@@ -62,6 +51,7 @@ add_library(doli_server_base STATIC
   chat/output_parser.cpp
   chat/images.cpp
   store/settings.cpp
+  store/retention.cpp
   gen/queue.cpp
   gen/caches.cpp
   gen/serving.cpp
@@ -88,6 +78,9 @@ add_library(doli_server_base STATIC
   "${DOLI_EVAL_CPP}")
 add_library(doli::server_base ALIAS doli_server_base)
 target_include_directories(doli_server_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+# The web app (web/, built with npm) is found next to an installed binary
+# (../share/doli/web) and, for a build tree, in the source tree's web/dist.
+target_compile_definitions(doli_server_base PRIVATE DOLI_SOURCE_WEB_DIST="${PROJECT_SOURCE_DIR}/web/dist")
 target_include_directories(doli_server_base SYSTEM PRIVATE "${CMARK_GFM_INCLUDE_DIR}")
 target_link_libraries(doli_server_base
   PUBLIC  doli::common doli::ipc doli::telemetry PostgreSQL::PostgreSQL
@@ -110,7 +103,6 @@ add_library(doli_server_core STATIC
   api/projects.cpp
   api/evals.cpp
   api/web.cpp
-  "${DOLI_WEB_CPP}"
   api/documents.cpp)
 add_library(doli::server_core ALIAS doli_server_core)
 target_link_libraries(doli_server_core

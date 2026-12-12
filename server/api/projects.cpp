@@ -9,6 +9,7 @@
 #include "gen/serving.h"
 #include "gen/worker_db.h"
 #include "rag/retrieval.h"
+#include "store/retention.h"
 
 namespace doli::server {
 
@@ -100,7 +101,9 @@ std::optional<std::pair<std::vector<Upload>, bool>> parse_upload(const HttpReque
   }
   if (files.empty()) return bad("no CSV file in the request");
   for (const auto& f : files) {
-    if (f.csv.size() > (256u << 20)) return bad(f.file_name + ": larger than 256 MiB");
+    // The HTTP layer already refuses bodies over 64 MiB (413); this guards a
+    // larger limit there from silently admitting bigger tables.
+    if (f.csv.size() > (64u << 20)) return bad(f.file_name + ": larger than 64 MiB");
   }
   return std::make_pair(std::move(files), replace);
 }
@@ -197,10 +200,20 @@ void register_project_routes(AppContext& ctx) {
                 }
               }
             }
+            const auto runs = db.exec(
+                "SELECT r.engine_run_id FROM runs r WHERE r.engine_run_id IS NOT NULL AND (r.chat_id IN "
+                "(SELECT id FROM chats WHERE project_id = $1) OR r.replay_of IN (SELECT r2.id FROM runs r2 JOIN chats c "
+                "ON c.id = r2.chat_id WHERE c.project_id = $1))",
+                Params{std::to_string(id)});
             const auto r = db.exec("DELETE FROM projects WHERE id = $1 RETURNING id", Params{std::to_string(id)});
             if (r.rows() == 0) {
               cb(json_error(drogon::k404NotFound, "not_found", "no project " + sid));
               return;
+            }
+            if (ctx.retention) {
+              std::vector<std::string> ids;
+              for (int i = 0; i < runs.rows(); ++i) ids.push_back(runs.at(i, 0));
+              ctx.retention->remove_runs(ids);  // the chats' runs went by ON DELETE CASCADE
             }
             try {
               gc_sandboxes(db);

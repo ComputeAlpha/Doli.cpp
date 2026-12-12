@@ -129,7 +129,7 @@ paths:
     delete:
       tags: [Chats]
       operationId: deleteChat
-      summary: Delete a chat with its messages and images
+      summary: Delete a chat with its messages, images and runs (their frames and aggregates too)
       responses:
         "204": {description: Deleted.}
         "404": {$ref: "#/components/responses/NotFound"}
@@ -328,7 +328,7 @@ paths:
     delete:
       tags: [Projects]
       operationId: deleteProject
-      summary: Delete a project with its chats, documents and tables
+      summary: Delete a project with its chats (and their runs), documents and tables
       responses:
         "204": {description: Deleted.}
         "404": {$ref: "#/components/responses/NotFound"}
@@ -459,7 +459,9 @@ paths:
         JSON `{path, content}` or `{documents: [{path, content}, ...]}`, or
         `multipart/form-data` with files, an optional `paths` field (JSON
         array, one relative path per file, for folders) and an optional
-        `prefix`. At most 500 files of 4 MiB each; UTF-8 only. A document
+        `prefix`. At most 500 files of 4 MiB each; UTF-8 only. The whole request
+        fails (400) if any file breaks a rule, and a request body over 64 MiB
+        is refused (413). A document
         whose content is unchanged is not re-indexed (`change: unchanged`).
       requestBody:
         required: true
@@ -476,7 +478,7 @@ paths:
             schema:
               type: object
               properties:
-                paths: {type: string, description: JSON array of relative paths, one per file}
+                paths: {type: string, description: "JSON array of relative paths, one per file"}
                 prefix: {type: string}
                 files: {type: array, items: {type: string, format: binary}}
       responses:
@@ -1213,6 +1215,7 @@ components:
         devices: {type: array, items: {$ref: "#/components/schemas/Device"}}
         devices_error: {type: string, description: when NVML is not available}
         queue: {$ref: "#/components/schemas/Queue"}
+        storage: {$ref: "#/components/schemas/Storage"}
         live: {$ref: "#/components/schemas/LiveStats"}
         context_mode: {$ref: "#/components/schemas/ContextMode"}
     QueueEntry:
@@ -1551,6 +1554,32 @@ components:
                 throughput_breakdown: {type: object, additionalProperties: true}
                 computed_at: {$ref: "#/components/schemas/Timestamp"}
             - {type: "null"}
+    Storage:
+      description: |
+        Disk use of the run records (engines.runs_dir: frames and replay
+        records, about 2 KB per generated token) and of the database, measured
+        every 10 minutes and after deletes. Run records older than
+        `retention_days` are removed (the run's summary and aggregates stay;
+        `frame_count` becomes null); 0 keeps everything. Absent until the
+        first measurement.
+      type: object
+      required: [runs_dir, runs_bytes, run_dirs, retention_days, database_bytes, measured_at, last_sweep]
+      properties:
+        runs_dir: {type: string}
+        runs_bytes: {type: integer}
+        run_dirs: {type: integer}
+        retention_days: {type: integer}
+        database_bytes: {type: [integer, "null"]}
+        measured_at: {type: string, format: date-time}
+        last_sweep:
+          description: The last retention sweep, null before the first.
+          type: [object, "null"]
+          required: [at, expired, orphans, bytes]
+          properties:
+            at: {type: string, format: date-time}
+            expired: {type: integer, description: run records removed for age}
+            orphans: {type: integer, description: run records no run referred to}
+            bytes: {type: integer}
     ReplayResult:
       type: object
       required: [ok, match, first_mismatch, original_tokens, replay_tokens, exact_expected, stop_reason, run_id,

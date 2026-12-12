@@ -11,6 +11,7 @@
 #include "gen/chat_turn.h"
 #include "gen/queue.h"
 #include "gen/worker_db.h"
+#include "store/retention.h"
 #include "store/settings.h"
 
 namespace doli::server {
@@ -398,11 +399,23 @@ void register_chat_routes(AppContext& ctx) {
           return;
         }
         auto scb = std::make_shared<Callback>(std::move(cb));
-        sql_exec(ctx, scb, "DELETE FROM chats WHERE id = $1::bigint RETURNING id", {std::to_string(*id)},
+        // The chat's runs (and replays of them) go by ON DELETE CASCADE;
+        // their directories on disk are removed here (store/retention.h).
+        sql_exec(ctx, scb,
+                 "WITH doomed AS (SELECT r.engine_run_id FROM runs r WHERE r.chat_id = $1::bigint OR r.replay_of IN "
+                 "(SELECT id FROM runs WHERE chat_id = $1::bigint)), d AS (DELETE FROM chats WHERE id = $1::bigint "
+                 "RETURNING id) SELECT d.id, doomed.engine_run_id FROM d LEFT JOIN doomed ON true",
+                 {std::to_string(*id)},
                  [&ctx, scb, id = *id, sid](const drogon::orm::Result& r) {
                    if (r.empty()) {
                      (*scb)(json_error(drogon::k404NotFound, "not_found", "no chat " + sid));
                      return;
+                   }
+                   if (ctx.retention) {
+                     std::vector<std::string> runs;
+                     for (const auto& row : r)
+                       if (!row[1].isNull()) runs.push_back(row[1].as<std::string>());
+                     run_blocking(ctx, [&ctx, runs = std::move(runs)] { ctx.retention->remove_runs(runs); });
                    }
                    if (ctx.serving) ctx.serving->tokens.erase(id);
                    (*scb)(drogon::HttpResponse::newHttpResponse(drogon::k204NoContent, drogon::CT_NONE));

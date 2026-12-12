@@ -10,13 +10,28 @@
 //     every stream ends, the queue drains, every chat takes a new turn.
 // (The engine killed mid-generation is ServerApi.EngineKilledMidTurnThenRecovers
 // and, with the real engine, EngineTurn.EngineKilledMidTurnRecoversWithoutServerRestart.)
+//
+// Added in M3.5 (failure injection, spec phase 8):
+//   - DatabaseNotUpAtStart: the server waits for PostgreSQL at start-up
+//     instead of exiting into systemd's restart limit.
+//   - OversizeAndHostileUploads: bodies over the 64 MiB limit, files over
+//     4 MiB, too many files, a 4 MiB message, a PNG that claims 30000 x 30000
+//     pixels; each is refused and the server keeps serving.
+//   - AuxEngineKilledWhileIndexing: the aux engine dies mid-ingest; once the
+//     supervisor restarts it, every document is indexed.
+// (A GPU fault, exit 4, is ChatTurnTest.EngineCrashMidTurnIsAnErrorAndTheNextTurnWorks
+// with the fake engine and EngineTurn.CudaFaultMidTurnRestartsTheEngine with
+// the real one.)
 
 #include <gtest/gtest.h>
+
+#include <signal.h>
 
 #include <atomic>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -313,6 +328,153 @@ TEST(Failures, CancelStorm) {
   // The engine was never restarted for it, and the server is healthy.
   EXPECT_EQ(J(request(p, "GET", "/api/system")).at("engines").at("llm").at("pid").as_int(), pid_before);
   EXPECT_EQ(J(request(p, "GET", "/api/health")).at("status").as_string(), "ok");
+}
+
+TEST(Failures, DatabaseNotUpAtStart) {
+  DOLI_REQUIRE_DB();
+  TempCluster pg;
+  if (!pg.ok()) GTEST_SKIP() << "no PostgreSQL 16 binaries (set DOLI_PG_BIN)";
+  ASSERT_TRUE(pg.stop());
+  Server s(Server::Deferred{});
+  s.conninfo_ = pg.conninfo();
+  std::thread later([&] {
+    std::this_thread::sleep_for(3s);
+    pg.start();
+  });
+  s.start_fake();  // waits up to 10 s for a healthy server
+  later.join();
+  EXPECT_NE(s.log().find("db: waiting for PostgreSQL"), std::string::npos) << s.log();
+  const auto chat = s.new_chat();
+  EXPECT_EQ(terminal(s.say(chat, "hello")), "done");
+}
+
+// A PNG header that claims 30000 x 30000 pixels (2.7 GB as RGB).
+constexpr const char* kPngBomb =
+    "iVBORw0KGgoAAAANSUhEUgAAdTAAAHUwCAIAAADpRW/tAAAADElEQVR4nGNgoAwAAABAAAG3NHzvAAAAAElFTkSuQmCC";
+
+TEST(Failures, OversizeAndHostileUploads) {
+  DOLI_REQUIRE_DB();
+  Server s;
+  const int p = s.port;
+  const auto project = J(request(p, "POST", "/api/projects", R"({"name": "uploads"})")).at("id").as_int();
+  const std::string docs = "/api/projects/" + std::to_string(project) + "/documents";
+  auto doc = [](const std::string& path, std::size_t bytes) {
+    json::Value d = json::Object{};
+    d.set("path", path);
+    d.set("content", "# T\n" + std::string(bytes > 4 ? bytes - 4 : 0, 'x'));
+    return d;
+  };
+
+  // Over the 64 MiB body limit: 413, before the body is parsed.
+  const auto huge = request(p, "POST", docs, std::string(65u << 20, ' '));
+  EXPECT_EQ(huge.status, 413) << huge.body.substr(0, 200);
+  // One file over 4 MiB, or more than 500 files: the whole request is refused.
+  json::Value big = json::Object{};
+  big.set("documents", json::Array{doc("big.md", (4u << 20) + 1)});
+  const auto r1 = request(p, "POST", docs, json::dump(big));
+  EXPECT_EQ(r1.status, 400);
+  EXPECT_NE(r1.body.find("larger than 4 MiB"), std::string::npos) << r1.body;
+  json::Array many;
+  for (int i = 0; i < 501; ++i) many.push_back(doc("d" + std::to_string(i) + ".md", 10));
+  json::Value lots = json::Object{};
+  lots.set("documents", std::move(many));
+  EXPECT_EQ(request(p, "POST", docs, json::dump(lots)).status, 400);
+  EXPECT_EQ(s.get(docs).at("documents").size(), 0u);
+
+  // A message over 4 MiB, and an image that would decode to 2.7 GB.
+  const auto chat = s.new_chat();
+  const std::string msgs = "/api/chats/" + std::to_string(chat) + "/messages";
+  EXPECT_EQ(request(p, "POST", msgs, say_body(std::string((4u << 20) + 1, 'a'))).status, 400);
+  json::Value bomb = json::Object{};
+  bomb.set("content", "what is this?");
+  bomb.set("images", json::Array{std::string("data:image/png;base64,") + kPngBomb});
+  const auto r2 = request(p, "POST", msgs, json::dump(bomb));
+  EXPECT_EQ(r2.status, 400);
+  EXPECT_NE(r2.body.find("too large"), std::string::npos) << r2.body;
+  EXPECT_EQ(s.get(msgs).at("messages").size(), 0u);
+
+  // The server is unharmed: health, a turn, an upload of the right size.
+  EXPECT_EQ(J(request(p, "GET", "/api/health")).at("status").as_string(), "ok");
+  EXPECT_EQ(terminal(s.say(chat, "still fine?")), "done");
+  json::Value ok = json::Object{};
+  ok.set("documents", json::Array{doc("fine.md", 4u << 20)});
+  EXPECT_EQ(request(p, "POST", docs, json::dump(ok)).status, 202);
+}
+
+TEST(Failures, AuxEngineKilledWhileIndexing) {
+  DOLI_REQUIRE_DB();
+  Server s(Server::Deferred{});
+  const auto cfg = s.dir.path() / "server.json";
+  std::ofstream(cfg) << R"({"engines": {"ping_interval_ms": 200, "ping_timeout_ms": 100,
+                            "restart": {"backoff_initial_ms": 50}, "aux": {"args": ["--aux-ms", "20"]}}})";
+  s.start(cfg, test::fake_engine_bin(), true, 10s);
+  const int p = s.port;
+  const auto project = J(request(p, "POST", "/api/projects", R"({"name": "ingest"})")).at("id").as_int();
+  const std::string docs = "/api/projects/" + std::to_string(project) + "/documents";
+  json::Array list;
+  for (int i = 0; i < 40; ++i) {
+    json::Value d = json::Object{};
+    d.set("path", "notes/n" + std::to_string(i) + ".md");
+    std::string body = "# Note " + std::to_string(i) + "\n";
+    for (int k = 0; k < 6; ++k) body += "\n## Part " + std::to_string(k) + "\n\nSome text about topic " + std::to_string(i * 7 + k) + ".\n";
+    d.set("content", body);
+    list.push_back(std::move(d));
+  }
+  json::Value up = json::Object{};
+  up.set("documents", std::move(list));
+  ASSERT_EQ(request(p, "POST", docs, json::dump(up)).status, 202);
+
+  auto counts = [&] {
+    std::map<std::string, int> c;
+    const auto now = s.get(docs);
+    for (const auto& d : now.at("documents").as_array()) ++c[d.at("status").as_string()];
+    return c;
+  };
+  ASSERT_TRUE(eventually([&] { return counts()["ready"] >= 3; }, 20s));
+  const auto pid = s.get("/api/system").at("engines").at("aux").at("pid").as_int();
+  ASSERT_GT(pid, 0);
+  ::kill(static_cast<pid_t>(pid), SIGKILL);
+  const int ready_at_kill = counts()["ready"];
+  EXPECT_LT(ready_at_kill, 40) << "indexing finished before the engine was killed";
+  std::map<std::string, int> c;
+  const bool done = eventually(
+      [&] {
+        c = counts();
+        return c["ready"] + c["error"] == 40;
+      },
+      60s);
+  ASSERT_TRUE(done) << "ready " << c["ready"] << ", error " << c["error"] << ", pending " << c["pending"]
+                    << ", indexing " << c["indexing"] << "\n"
+                    << s.log();
+  EXPECT_EQ(c["ready"], 40) << "documents left in error after the aux engine came back";
+  EXPECT_NE(s.get("/api/system").at("engines").at("aux").at("pid").as_int(), pid);
+}
+
+TEST(Failures, DeletingAChatRemovesItsRunRecords) {
+  DOLI_REQUIRE_DB();
+  Server s;
+  const int p = s.port;
+  const auto chat = s.new_chat();
+  const auto keep = s.new_chat();
+  ASSERT_EQ(terminal(s.say(chat, "hello")), "done");
+  ASSERT_EQ(terminal(s.say(keep, "stay")), "done");
+  db::PgConnection c(s.db.conninfo());
+  const auto ids = c.exec("SELECT engine_run_id, chat_id FROM runs WHERE engine_run_id IS NOT NULL ORDER BY id");
+  ASSERT_EQ(ids.rows(), 2);
+  const auto gone = s.dir.path() / "runs" / ids.at(0, 0), kept = s.dir.path() / "runs" / ids.at(1, 0);
+  ASSERT_TRUE(fs::exists(gone));
+  ASSERT_EQ(request(p, "DELETE", "/api/chats/" + std::to_string(chat)).status, 204);
+  EXPECT_TRUE(eventually([&] { return !fs::exists(gone); }, 5s));
+  EXPECT_TRUE(fs::exists(kept));
+  EXPECT_EQ(c.exec("SELECT count(*) FROM runs").at(0, 0), "1");
+  // Disk use on the System screen, measured again after the delete.
+  json::Value st;
+  ASSERT_TRUE(eventually([&] {
+    st = s.get("/api/system");
+    return st.find("storage") && st.at("storage").at("run_dirs").as_int() == 1;
+  }, 5s)) << json::dump(st);
+  EXPECT_EQ(st.at("storage").at("retention_days").as_int(), 7);
+  EXPECT_GT(st.at("storage").at("database_bytes").as_int(), 0);
 }
 
 }  // namespace

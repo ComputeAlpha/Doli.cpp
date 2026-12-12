@@ -145,7 +145,7 @@ int main(int argc, char** argv) {
     messages.push_back(msg);
     doli::tok::ChatOptions co;
     co.reasoning_effort = args.effort;
-    prompt = tokenizer.encode(doli::tok::render_chat(messages, co), true);
+    prompt = doli::tok::encode_chat(tokenizer, messages, co);
   }
 
   std::unique_ptr<doli::gguf::GgufFile> df;

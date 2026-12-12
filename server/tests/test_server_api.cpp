@@ -218,7 +218,12 @@ TEST_F(ServerApi, SettingsValidateAndApply) {
   p = request(s.port, "PUT", "/api/settings", R"({"telemetry": {"tier_b_every": 4}})");
   ASSERT_EQ(p.status, 200);
   EXPECT_TRUE(J(p).at("applied").at(0).find("restart_job"));
-  ASSERT_TRUE(eventually([&] { return s.llm_pid() != pid && s.get("/api/health").at("status").as_string() == "ok"; }, 10s));
+  ASSERT_TRUE(eventually(
+      [&] {
+        const auto now = s.llm_pid();
+        return now > 0 && now != pid && s.get("/api/health").at("status").as_string() == "ok";
+      },
+      10s));
   std::ifstream args(s.dir.path() / "llm-args.txt");
   std::string line, last;
   while (std::getline(args, line)) last = line;
@@ -406,6 +411,17 @@ class StubSearch {
   std::thread th_;
 };
 
+TEST_F(ServerApi, WithoutAWebBuildTheRootSaysHowToBuildIt) {
+  Server s(test::Server::Deferred{});
+  s.extra_args = {"--no-engines", "--web-root", (s.dir.path() / "no-build").string()};
+  s.start_fake();
+  const auto page = request(s.port, "GET", "/");
+  EXPECT_EQ(page.status, 503);
+  EXPECT_NE(page.body.find("npm run build"), std::string::npos);
+  EXPECT_EQ(request(s.port, "GET", "/api/health").status, 200);
+  EXPECT_NE(s.log().find("no app build"), std::string::npos);
+}
+
 TEST_F(ServerApi, ProjectsCrudAndTables) {
   Server s;
   auto c = request(s.port, "POST", "/api/projects", R"({"name": "Accounts", "description": "Q1 numbers"})");
@@ -570,14 +586,35 @@ TEST_F(ServerApi, DocumentsIndexSearchAndProjectChat) {
             "0");
 }
 
-TEST_F(ServerApi, ChatPageAndEvaluationRuns) {
+TEST_F(ServerApi, WebAppAndEvaluationRuns) {
   Server s(2, true);
-  // The minimal chat page.
+  // The web app (M3.5): its build is served, client routes get index.html.
   const auto page = request(s.port, "GET", "/");
   EXPECT_EQ(page.status, 200);
   EXPECT_EQ(page.headers.at("content-type").rfind("text/html", 0), 0u);
-  EXPECT_NE(page.body.find("<title>Doli</title>"), std::string::npos);
+  EXPECT_NE(page.body.find("<title>Doli.cpp</title>"), std::string::npos);
   EXPECT_NE(page.headers.at("content-security-policy").find("default-src 'self'"), std::string::npos);
+  EXPECT_EQ(page.headers.at("cache-control"), "no-cache");
+  for (const char* route : {"/chats/12", "/dashboard", "/projects/3/documents"}) {
+    const auto r = request(s.port, "GET", route);
+    EXPECT_EQ(r.status, 200) << route;
+    EXPECT_EQ(r.body, page.body) << route;
+  }
+  const auto js = request(s.port, "GET", "/assets/index-abc123.js?v=1");
+  EXPECT_EQ(js.status, 200);
+  EXPECT_EQ(js.body, "console.log('app')");
+  EXPECT_EQ(js.headers.at("content-type").rfind("text/javascript", 0), 0u);
+  EXPECT_NE(js.headers.at("cache-control").find("immutable"), std::string::npos);
+  EXPECT_EQ(js.headers.at("x-content-type-options"), "nosniff");
+  EXPECT_EQ(request(s.port, "GET", "/favicon.svg").headers.at("content-type"), "image/svg+xml");
+  EXPECT_EQ(request(s.port, "GET", "/assets/missing-000.js").status, 404);
+  EXPECT_EQ(request(s.port, "GET", "/assets/../index.html").body.find("console"), std::string::npos);
+  EXPECT_NE(request(s.port, "GET", "/../../../etc/passwd").body.find("root:"), 0u);
+  EXPECT_NE(request(s.port, "GET", "/CMakeLists.txt").status, 200);  // never the working directory
+  const auto api404 = request(s.port, "GET", "/api/not-a-route");
+  EXPECT_EQ(api404.status, 404);
+  EXPECT_EQ(J(api404).at("error").at("code").as_string(), "not_found");
+  EXPECT_EQ(request(s.port, "POST", "/dashboard", "{}").status, 405);
 
   // The compiled-in set.
   const auto ev = J(request(s.port, "GET", "/api/evals"));

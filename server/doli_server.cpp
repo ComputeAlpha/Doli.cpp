@@ -1,7 +1,7 @@
 // doli-server: HTTP API, engine supervision and data layer (spec 4, 7).
 //
 //   doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]
-//               [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR]
+//               [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR] [--web-root DIR]
 //               [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]
 //               [--print-config] [--migrate-only]
 //
@@ -16,16 +16,21 @@
 #include <csignal>
 #include <cerrno>
 #include <filesystem>
+#include <malloc.h>
 #include <sys/mman.h>
 #include <trantor/utils/ConcurrentTaskQueue.h>
 #include <trantor/utils/Logger.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <csignal>
 #include <cstdlib>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
+#include <utility>
 
 #include "api/chats.h"
 #include "api/documents.h"
@@ -35,6 +40,7 @@
 #include "api/runs.h"
 #include "api/system.h"
 #include "rag/ingest.h"
+#include "store/retention.h"
 #include "eval/runner.h"
 #include "api/evals.h"
 #include "api/web.h"
@@ -62,7 +68,7 @@ namespace log = doli::log;
 [[noreturn]] void usage(const std::string& why = {}) {
   if (!why.empty()) std::cerr << "doli-server: " << why << "\n";
   std::cerr << "usage: doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]\n"
-               "                   [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR]\n"
+               "                   [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR] [--web-root DIR]\n"
                "                   [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]\n"
                "                   [--print-config] [--migrate-only]\n";
   std::exit(2);
@@ -71,7 +77,7 @@ namespace log = doli::log;
 struct Args {
   std::optional<std::string> config_file;
   std::optional<int> port;
-  std::optional<std::string> db, engine_bin, socket_dir, log_dir, runs_dir, log_level;
+  std::optional<std::string> db, engine_bin, socket_dir, log_dir, runs_dir, web_root, log_level;
   bool no_llm = false, no_aux = false, print_config = false, migrate_only = false;
 };
 
@@ -96,6 +102,7 @@ Args parse_args(int argc, char** argv) {
     else if (arg == "--socket-dir") a.socket_dir = value();
     else if (arg == "--log-dir") a.log_dir = value();
     else if (arg == "--runs-dir") a.runs_dir = value();
+    else if (arg == "--web-root") a.web_root = value();
     else if (arg == "--log-level") a.log_level = value();
     else if (arg == "--no-engines") a.no_llm = a.no_aux = true;
     else if (arg == "--no-llm") a.no_llm = true;
@@ -117,6 +124,8 @@ srv::Config load_config(const Args& a) {
   if (a.socket_dir) cfg.engines.socket_dir = *a.socket_dir;
   if (a.log_dir) cfg.engines.log_dir = *a.log_dir;
   if (a.runs_dir) cfg.engines.runs_dir = *a.runs_dir;
+  if (a.web_root) cfg.web_root = *a.web_root;
+  if (cfg.upload_dir.empty()) cfg.upload_dir = cfg.engines.runs_dir.parent_path() / "uploads";
   if (a.log_level) cfg.log_level = *a.log_level;
   if (a.no_llm) cfg.engines.llm.enabled = false;
   if (a.no_aux) cfg.engines.aux.enabled = false;
@@ -154,6 +163,18 @@ void remove_stale_rings() {
 }
 
 int main(int argc, char** argv) {
+#ifdef __GLIBC__
+  // Memory goes back to the system (soak, plan M3.5). The server's large,
+  // short-lived buffers (frame traces for replay and analytics, base64
+  // images, big JSON replies) are freed on many threads; glibc keeps freed
+  // arena memory, and its dynamic mmap threshold moves such buffers into the
+  // arenas after the first one is freed. The 8-hour soak grew to 3.3 GB that
+  // way, 97% of it free. A fixed threshold keeps big buffers in mmap (given
+  // back on free), and a trim each minute (below) returns the arenas' free
+  // pages.
+  mallopt(M_MMAP_THRESHOLD, 256 * 1024);
+  mallopt(M_TRIM_THRESHOLD, 4 * 1024 * 1024);
+#endif
   const Args args = parse_args(argc, argv);
   srv::Config cfg;
   try {
@@ -175,8 +196,32 @@ int main(int argc, char** argv) {
   const auto& bi = doli::build_info();
   log::info("doli-server {} ({}) starting", bi.version, bi.git_revision);
 
+  // At boot PostgreSQL may still be starting: wait for it (up to
+  // database.startup_wait_ms) instead of exiting into systemd's restart limit.
+  std::unique_ptr<srv::db::PgConnection> first;
+  for (const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(cfg.db_startup_wait_ms);;) {
+    try {
+      first = std::make_unique<srv::db::PgConnection>(cfg.db_conninfo);
+      break;
+    } catch (const srv::db::PgError& e) {
+      // Only a server that is not up yet is worth waiting for; a missing
+      // database or a refused login will not fix itself.
+      const std::string m = e.what();
+      const bool not_up = m.find("No such file or directory") != std::string::npos ||
+                          m.find("Connection refused") != std::string::npos ||
+                          m.find("starting up") != std::string::npos ||
+                          m.find("not yet accepting connections") != std::string::npos;
+      if (!not_up || std::chrono::steady_clock::now() >= until) {
+        log::error("db: {}", e.what());
+        return 3;
+      }
+      static bool said = false;
+      if (!std::exchange(said, true)) log::warn("db: waiting for PostgreSQL: {}", e.what());
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+  }
   try {
-    srv::db::PgConnection pg(cfg.db_conninfo);
+    auto& pg = *first;
     const auto r = srv::db::migrate(pg, srv::db::builtin_migrations());
     log::info("db: schema version {} ({} migration(s) applied now)", r.schema_version, r.applied.size());
   } catch (const srv::db::PgError& e) {
@@ -251,6 +296,7 @@ int main(int argc, char** argv) {
     log::warn("eval: {}", e.what());
   }
   srv::eval::EvalRunner evals(serving, cfg.db_conninfo, &ingest);
+  srv::RunRetention retention(cfg.db_conninfo, cfg.engines.runs_dir, cfg.run_retention_days);
   trantor::ConcurrentTaskQueue blocking(4, "doli-blocking");
 
   srv::AppContext ctx;
@@ -265,12 +311,14 @@ int main(int argc, char** argv) {
   ctx.blocking = &blocking;
   ctx.ingest = &ingest;
   ctx.evals = &evals;
+  ctx.retention = &retention;
 
   supervisor.start();
   aggregator.start();
   queue.start();
   live.start();
   ingest.start();
+  retention.start();
 
   route_drogon_logs();
   srv::register_health_routes(ctx);
@@ -282,6 +330,9 @@ int main(int argc, char** argv) {
   srv::register_eval_routes(ctx);
   srv::register_web_routes(ctx);
   srv::start_sse_keepalive();
+#ifdef __GLIBC__
+  drogon::app().getLoop()->runEvery(60.0, [&blocking] { blocking.runTaskInQueue([] { malloc_trim(0); }); });
+#endif
 
   auto& app = drogon::app();
   const auto quit = [] {
@@ -306,6 +357,7 @@ int main(int argc, char** argv) {
   ingest.stop();
   live.stop();
   aggregator.stop();
+  retention.stop();
   supervisor.stop();
   ::shm_unlink(("/" + ring).c_str());
   log::info("doli-server: stopped");
