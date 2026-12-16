@@ -36,9 +36,24 @@ Run records (the frames used for playback and replay, about 2 KB per generated t
 
 ## Running
 
-### Installed (recommended)
+### One command: `./doli.sh`
 
-[`deploy/install.md`](deploy/install.md) takes a clean Ubuntu 24.04 machine to a running service. It was checked end to end by `deploy/check-install.sh`. In short:
+```bash
+./doli.sh              # build what changed (web app, engine, server), start, wait until ready, print the URL
+./doli.sh status       # running? database and engines ready?
+./doli.sh logs         # follow the server log
+./doli.sh restart      # pick up a new build
+./doli.sh down         # stop the server; it stops both engines and frees the GPUs
+./doli.sh --service    # instead: install to /opt/doli and run as the systemd service (sudo)
+```
+
+Before starting, it checks the machine: the driver, CUDA 12.8, the toolchain, Node.js, PostgreSQL and the model files. Anything missing is reported with the `deploy/install.md` step that sets it up. It builds Drogon and creates the `doli` database when they are missing, and warns when a GPU lacks the roughly 10.5 GB the engines need.
+
+Without `--service`, the server runs from the build tree in the background. Its log and pid are in `~/.local/state/doli/`. Other options: `--port N`, `--no-build`, `--test` (run the unit tests after the build).
+
+### Installed (recommended for daily use)
+
+[`deploy/install.md`](deploy/install.md) takes a clean Ubuntu 24.04 machine to a running service. It was checked end to end by `deploy/check-install.sh`. `./doli.sh --service` does the build, install and service steps for you. By hand:
 
 ```bash
 deploy/build-drogon.sh                                     # Drogon 1.9 into ~/.local/opt/doli-deps
