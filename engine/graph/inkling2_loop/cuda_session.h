@@ -24,13 +24,18 @@
 #include <vector>
 
 #include "graph/inkling2_loop/cuda_model.h"
+#include "graph/decode_session.h"
 #include "graph/inkling2_loop/session.h"
 #include "kv/kv.h"
 #include "telemetry/frame.h"
 
+namespace doli::cpu {
+class ThreadPool;
+}
+
 namespace doli::inkling {
 
-class CudaSession final : public Session {
+class CudaSession final : public graph::DecodeSession {
  public:
   struct Options {
     std::int64_t max_ctx = 8192;
@@ -42,6 +47,17 @@ class CudaSession final : public Session {
     // experts to a device staging buffer (one DMA) instead of reading them
     // across PCIe tile by tile. Decode reads the few experts it needs in place.
     int stage_min_tokens = 16;
+    // CPU-executed experts (tier T3, qwen4 spec 6.3): chunks shorter than
+    // stage_min_tokens run the routed experts of host-resident layers on the
+    // CPU, on this pool, instead of reading them across PCIe. One round trip
+    // per such layer visit: the MoE input and routing go to the host, the
+    // weighted expert sum comes back (a host node inside replayed graphs).
+    // Null: off. Off while a visit hook is set (its expert taps need the
+    // device path). With stage_min_tokens > ubatch every chunk runs this way
+    // and the session holds no staging buffer (the one-card default: on both
+    // cards here the CPU beats streaming at every chunk size, H0 report).
+    cpu::ThreadPool* t3_pool = nullptr;
+    bool t3_only() const noexcept { return t3_pool && stage_min_tokens > ubatch; }
     // Single-token steps are captured once as CUDA graphs and replayed.
     bool cuda_graphs = true;
     // Global KV block size (rows) and, per cache slot, the number of leading
@@ -75,34 +91,30 @@ class CudaSession final : public Session {
   // Generation step (spec 5.3: sampling on the head device): appends one
   // token and returns the k most likely next tokens with their
   // log-probabilities. Only those cross to the host, not the logits row.
-  struct TopK {
-    std::vector<std::int32_t> ids;  // highest first
-    std::vector<float> logprobs;
-  };
-  TopK step(std::int32_t token, int k);
+  using TopK = graph::TopK;
+  TopK step(std::int32_t token, int k) override;
 
   // Speculative verification: appends tokens (at most verify_max) and
   // returns the top-k of the next-token distribution after each of them.
   // commit(n_keep) then keeps the first n_keep tokens (1..size) and rewinds
   // the rest, convolution state included.
-  std::vector<TopK> verify(std::span<const std::int32_t> tokens, int k);
-  void commit(int n_keep);
+  std::vector<TopK> verify(std::span<const std::int32_t> tokens, int k) override;
+  void commit(int n_keep) override;
 
   // Called after every chunk whose features should reach the drafter (all
   // chunks except verify()), on the head device's stream, with the chunk's
-  // features in device memory. After verify(), features() holds the rows of
-  // the verified tokens until the next forward pass.
-  using FeatureSink =
-      std::function<void(std::int64_t p0, std::int64_t T, const float* features, cudaStream_t s)>;
-  void set_feature_sink(FeatureSink sink) { sink_ = std::move(sink); }
-  const float* features() const noexcept;
+  // features in device memory (the stream argument is the head stream, a
+  // cudaStream_t). After verify(), features() holds the rows of the
+  // verified tokens until the next forward pass.
+  void set_feature_sink(FeatureSink sink) override { sink_ = std::move(sink); }
+  const float* features() const noexcept override;
 
   // Telemetry frames of the rows of the last single step or verify chunk
   // (after commit(), of the kept rows). `next`, the speculative counters and
   // the sampling time are left for the caller.
-  const std::vector<telemetry::TokenFrame>& frames() const noexcept { return frames_; }
+  const std::vector<telemetry::TokenFrame>& frames() const noexcept override { return frames_; }
   // Pauses or resumes capture (Options::telemetry allocates it; A/B benchmarks).
-  void set_telemetry(bool on);
+  void set_telemetry(bool on) override;
 
   // Replay capture (Tier C): called on the host after each layer visit is
   // enqueued, with device pointers that stay valid in stream order until the
@@ -122,7 +134,8 @@ class CudaSession final : public Session {
   using VisitHook = std::function<void(const VisitTap&)>;
   void set_visit_hook(VisitHook hook) { visit_hook_ = std::move(hook); }
   cudaStream_t head_stream() const noexcept;
-  int head_device() const noexcept;
+  int head_device() const noexcept override;
+  void* head_stream_handle() const noexcept override { return head_stream(); }
 
   void reset() override;
   std::int64_t n_past() const noexcept override { return n_past_; }
@@ -131,7 +144,7 @@ class CudaSession final : public Session {
   std::int64_t n_embd_rows() const noexcept override { return host_.hp.n_embd; }
 
  public:
-  std::int64_t max_ctx() const noexcept { return opt_.max_ctx; }
+  std::int64_t max_ctx() const noexcept override { return opt_.max_ctx; }
 
   // Memory held by the session, summed over devices.
   std::size_t kv_bytes() const noexcept;       // device

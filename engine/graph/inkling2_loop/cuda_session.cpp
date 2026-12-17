@@ -13,9 +13,11 @@
 
 #include "backend/cpu/ops.h"
 #include "backend/cpu/quant.h"
+#include "backend/cpu/thread_pool.h"
 #include "backend/cuda/buffer.h"
 #include "backend/cuda/cuda_check.h"
 #include "backend/cuda/kernels.h"
+#include "graph/inkling2_loop/cpu_moe.h"
 
 namespace doli::inkling {
 
@@ -241,6 +243,34 @@ struct Stage {
   std::size_t kv_dev_bytes = 0, kv_host_bytes = 0;
 
   cuda::DeviceBuffer expert_stage;  // one host-resident layer's experts during prefill
+
+  // T3: experts of host-resident layers executed on the CPU (Options::t3_pool).
+  struct T3Call {
+    const HParams* hp = nullptr;
+    const LayerWeights* L = nullptr;
+    cpu::ThreadPool* pool = nullptr;
+    CpuMoe* moe = nullptr;
+    std::exception_ptr* error = nullptr;
+    i64 T = 0;
+    float* h = nullptr;  // pinned: [T][E] MoE input
+    int* sel = nullptr;  // pinned: [T][KU]
+    float* wsel = nullptr;
+    float* out = nullptr;  // pinned: [T][E] weighted expert sum
+  };
+  cuda::PinnedBuffer t3_buf;
+  std::vector<LayerWeights> t3_layers;  // host layers, experts read from the pinned copies
+  std::unique_ptr<CpuMoe> t3_moe;
+  // Per chunk length, per visit. A captured graph holds pointers to its
+  // calls, so a call is only ever used for one T (a shared one would replay
+  // with the T of whichever chunk ran last). Vectors never resize once made.
+  T3Call t3_proto;
+  std::map<i64, std::vector<T3Call>> t3_calls;
+  T3Call& t3_call(i64 T, int visit, int n_visits) {
+    auto& v = t3_calls[T];
+    if (v.empty()) v.assign(static_cast<std::size_t>(n_visits), t3_proto);
+    return v[static_cast<std::size_t>(visit)];
+  }
+  std::exception_ptr t3_error;
   cuda::PinnedBuffer embed;         // embeddings of one chunk (prefix stage)
   cuda::Event embed_free;
   cuda::DeviceBuffer pos_dev;
@@ -289,6 +319,23 @@ struct Stage {
 
 // Graph shape key: 0 full-logits step, 1 top-k step, 1 + T verify chunk;
 // times four, plus telemetry (2) and Tier B (1).
+// Host node of a T3 layer visit: runs on a CUDA driver thread once the MoE
+// input and routing are in pinned memory; the stream waits for it.
+void CUDART_CB run_t3(void* p) {
+  auto& c = *static_cast<Stage::T3Call*>(p);
+  thread_local const cpu::ThreadPool* pinned_for = nullptr;
+  if (pinned_for != c.pool) {
+    c.pool->pin_caller();
+    pinned_for = c.pool;
+  }
+  try {
+    std::fill(c.out, c.out + c.T * c.hp->n_embd, 0.0f);
+    c.moe->apply(*c.pool, *c.hp, *c.L, c.h, c.T, c.sel, c.wsel, c.out);
+  } catch (...) {
+    if (!*c.error) *c.error = std::current_exception();
+  }
+}
+
 int graph_key(i64 T, bool verifying, int top_k, bool tel_on, bool tier_b) {
   const int base = verifying ? 1 + static_cast<int>(T) : (top_k > 0 ? 1 : 0);
   return 4 * base + (tel_on ? 2 : 0) + (tier_b ? 1 : 0);
@@ -357,7 +404,7 @@ std::size_t CudaSession::device_reserve(const Model& m, const Options& o, bool h
   const auto& hp = m.hp;
   const std::size_t conv = sz(i64{hp.n_conv_channels()} * (hp.n_conv - 1)) * sz(hp.n_slots()) * 4;
   return kv::make_layout(layout_params(m, o)).total_bytes() + conv + scratch_bytes_for(hp, o) +
-         (host_experts ? staging_bytes(m) : 0) + kReserveMargin;
+         (host_experts && !o.t3_only() ? staging_bytes(m) : 0) + kReserveMargin;
 }
 
 CudaSession::CudaSession(const CudaModel& model, Options options)
@@ -527,7 +574,38 @@ void CudaSession::init(std::vector<const CudaModel*> seg_models) {
 
     bool any_host = false;
     for (const auto& L : st.model->layers) any_host |= L.present && L.experts_on_host;
-    if (any_host) st.expert_stage = cuda::DeviceBuffer(st.device, staging_bytes(host_));
+    if (any_host && !opt_.t3_only()) {
+      st.expert_stage = cuda::DeviceBuffer(st.device, staging_bytes(host_));
+    }
+    const i64 t3_rows = std::min<i64>(opt_.ubatch, opt_.stage_min_tokens - 1);
+    if (any_host && opt_.t3_pool && t3_rows > 0) {
+      const i64 E = hp.n_embd, KU = hp.n_expert_used;
+      const std::size_t rows = sz(t3_rows);
+      st.t3_buf = cuda::PinnedBuffer(rows * sz(2 * E) * sizeof(float) +
+                                     rows * sz(KU) * (sizeof(int) + sizeof(float)));
+      float* h = st.t3_buf.as<float>();
+      float* out = h + rows * sz(E);
+      int* sel = reinterpret_cast<int*>(out + rows * sz(E));
+      float* wsel = reinterpret_cast<float*>(sel + rows * sz(KU));
+      st.t3_layers = host_.layers;
+      for (std::size_t il = 0; il < st.t3_layers.size(); ++il) {
+        const auto& D = st.model->layers[il];
+        if (!D.present || !D.experts_on_host) continue;
+        // Mapped pinned memory: the device pointer is the host pointer (UVA).
+        st.t3_layers[il].gate_up_exps.data = static_cast<const std::byte*>(D.gate_up_exps.data);
+        st.t3_layers[il].down_exps.data = static_cast<const std::byte*>(D.down_exps.data);
+      }
+      st.t3_moe = std::make_unique<CpuMoe>();
+      auto& c = st.t3_proto;
+      c.hp = &host_.hp;
+      c.pool = opt_.t3_pool;
+      c.moe = st.t3_moe.get();
+      c.error = &st.t3_error;
+      c.h = h;
+      c.sel = sel;
+      c.wsel = wsel;
+      c.out = out;
+    }
     if (I.seg_stage[kPrefix] == st.idx) {
       st.embed = cuda::PinnedBuffer(sz(i64{opt_.ubatch} * hp.n_embd) * sizeof(float));
       st.embed_free = cuda::Event(st.device);
@@ -1131,25 +1209,43 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
       }
       cuda::router_topk(b.router, L.expert_bias, T, static_cast<int>(NE), static_cast<int>(KU),
                         hp.expert_weights_scale, b.sel, b.wsel, s, tel_on ? &tap : nullptr);
-      cuda::moe_sort(b.sel, T, static_cast<int>(KU), static_cast<int>(NE), b.sort, s);
-      auto rows = cuda::moe_rows(b.sort, T, static_cast<int>(KU), static_cast<int>(NE));
-      cuda::Weight gate_up = L.gate_up_exps, down = L.down_exps;
-      if (L.experts_on_host && T >= opt_.stage_min_tokens) {
-        Arena stage(st.expert_stage.data(), st.expert_stage.size());
-        for (cuda::Weight* w : {&gate_up, &down}) {
-          const std::size_t bytes = w->expert_stride * sz(NE);
-          void* dst = stage.alloc(bytes);
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(dst, w->data, bytes, cudaMemcpyHostToDevice, s));
-          w->data = dst;
+      const bool t3 = L.experts_on_host && T < opt_.stage_min_tokens && st.t3_moe &&
+                      !visit_hook_;
+      if (t3) {
+        // Tier T3: the CPU runs this visit's experts (one round trip).
+        auto& call = st.t3_call(T, visit, hp.n_slots());
+        call.L = &st.t3_layers[sz(il)];
+        call.T = T;
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(call.h, b.h, sz(T * E) * sizeof(float),
+                                        cudaMemcpyDeviceToHost, s));
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(call.sel, b.sel, sz(T * KU) * sizeof(int),
+                                        cudaMemcpyDeviceToHost, s));
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(call.wsel, b.wsel, sz(T * KU) * sizeof(float),
+                                        cudaMemcpyDeviceToHost, s));
+        DOLI_CUDA_CHECK(cudaLaunchHostFunc(s, run_t3, &call));
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(b.moe, call.out, sz(T * E) * sizeof(float),
+                                        cudaMemcpyHostToDevice, s));
+      } else {
+        cuda::moe_sort(b.sel, T, static_cast<int>(KU), static_cast<int>(NE), b.sort, s);
+        auto rows = cuda::moe_rows(b.sort, T, static_cast<int>(KU), static_cast<int>(NE));
+        cuda::Weight gate_up = L.gate_up_exps, down = L.down_exps;
+        if (L.experts_on_host && T >= opt_.stage_min_tokens) {
+          Arena stage(st.expert_stage.data(), st.expert_stage.size());
+          for (cuda::Weight* w : {&gate_up, &down}) {
+            const std::size_t bytes = w->expert_stride * sz(NE);
+            void* dst = stage.alloc(bytes);
+            DOLI_CUDA_CHECK(cudaMemcpyAsync(dst, w->data, bytes, cudaMemcpyHostToDevice, s));
+            w->data = dst;
+          }
         }
+        cuda::mat_mul_experts(gate_up, b.h, E, rows, b.gu, 2 * FF, s);
+        cuda::situ(b.gu, T * KU, FF, b.sort.sorted_expert, L.gate_up_scale, hp.situ_beta,
+                   hp.situ_linear_beta, b.act, s);
+        rows.x_rows = nullptr;
+        cuda::mat_mul_experts(down, b.act, FF, rows, b.ysorted, E, s);
+        cuda::moe_combine(b.ysorted, b.sort.pos_of_pair, b.sel, b.wsel, L.down_scale, T,
+                          static_cast<int>(KU), E, b.moe, s);
       }
-      cuda::mat_mul_experts(gate_up, b.h, E, rows, b.gu, 2 * FF, s);
-      cuda::situ(b.gu, T * KU, FF, b.sort.sorted_expert, L.gate_up_scale, hp.situ_beta,
-                 hp.situ_linear_beta, b.act, s);
-      rows.x_rows = nullptr;
-      cuda::mat_mul_experts(down, b.act, FF, rows, b.ysorted, E, s);
-      cuda::moe_combine(b.ysorted, b.sort.pos_of_pair, b.sel, b.wsel, L.down_scale, T,
-                        static_cast<int>(KU), E, b.moe, s);
       cuda::short_conv(b.moe, E, T, L.ffn_post_conv, K, nullptr, 0,
                        conv_state + 2 * Hkv * Hc + E * Hc, s, hist_at(2 * Hkv + E), hl);
       cuda::add(b.ffn_inp, b.moe, x, T * E, s);
@@ -1512,6 +1608,12 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
   for (auto& st : I.stages) {
     cuda::DeviceGuard guard(st->device);
     DOLI_CUDA_CHECK(cudaEventSynchronize(st->done.get()));
+  }
+  for (auto& st : I.stages) {
+    if (st->t3_error) {
+      auto e = std::exchange(st->t3_error, nullptr);
+      std::rethrow_exception(e);
+    }
   }
   if (tel_chunk) build_frames(tel_p0, tel_b, tel_ms);
   return logits;

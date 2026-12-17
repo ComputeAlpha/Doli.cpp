@@ -39,14 +39,14 @@ double SpecStats::speedup(int n) const {
   return expected_tokens(n) / c * c0;
 }
 
-Speculator::Speculator(inkling::CudaSession& session, CudaDrafter* drafter, SpecOptions options)
+Speculator::Speculator(graph::DecodeSession& session, Drafter* drafter, SpecOptions options)
     : s_(session), d_(drafter), opt_(options) {
   if (opt_.n_max < 0 || opt_.n_max > kMaxDraft || opt_.top_k < 1)
     throw std::invalid_argument("speculator options");
   if (d_ && d_->device() != session.head_device())
     throw std::invalid_argument("drafter must run on the target's head device");
   if (d_) {
-    s_.set_feature_sink([this](std::int64_t p0, std::int64_t T, const float* f, cudaStream_t st) {
+    s_.set_feature_sink([this](std::int64_t p0, std::int64_t T, const float* f, void* st) {
       d_->inject(p0, T, f, st);
     });
   }
@@ -120,7 +120,7 @@ std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick,
                                             const std::vector<std::int32_t>* given) {
   const auto t0 = Clock::now();
   const std::int64_t pos0 = s_.n_past();
-  const auto draft = given ? *given : d_->draft(last, pos0, n_draft, s_.head_stream());
+  const auto draft = given ? *given : d_->draft(last, pos0, n_draft, s_.head_stream_handle());
   const auto t1 = Clock::now();
 
   std::vector<std::int32_t> block;
@@ -145,7 +145,7 @@ std::vector<std::int32_t> Speculator::round(std::int32_t last, const Pick& pick,
   const auto t3 = Clock::now();
   const int keep = 1 + accepted;  // `last` and the accepted drafts
   s_.commit(keep);
-  if (!given) d_->inject(pos0, keep, s_.features(), s_.head_stream());
+  if (!given) d_->inject(pos0, keep, s_.features(), s_.head_stream_handle());
   round_.draft = draft;
   round_.accepted = accepted;
   round_.out = out;

@@ -29,8 +29,8 @@
 #include <functional>
 #include <vector>
 
-#include "graph/inkling2_loop/cuda_session.h"
-#include "mtp/cuda_drafter.h"
+#include "graph/decode_session.h"
+#include "mtp/drafter.h"
 
 namespace doli::mtp {
 
@@ -66,16 +66,17 @@ struct SpecStats {
 class Speculator {
  public:
   // Picks the next token from the target's top-k of one position.
-  using Pick = std::function<std::int32_t(const inkling::CudaSession::TopK&)>;
+  using Pick = std::function<std::int32_t(const graph::TopK&)>;
   // Whether a picked token ends the run (stop token, length, cancellation).
   // A round stops picking after it and keeps no draft beyond it, so the
   // session then holds exactly the tokens before the final one.
   using Final = std::function<bool(std::int32_t)>;
 
-  // Installs the feature sink on the session; the session must have been
+  // Installs the feature sink on the session (works with any backend whose
+  // drafter runs on the head device); the session must have been
   // built with the drafter's feature visits and verify_max >= n_max + 1.
   // Without a drafter every round is a plain step (replay still works).
-  Speculator(inkling::CudaSession& session, CudaDrafter* drafter, SpecOptions options);
+  Speculator(graph::DecodeSession& session, Drafter* drafter, SpecOptions options);
   ~Speculator();
   Speculator(const Speculator&) = delete;
   Speculator& operator=(const Speculator&) = delete;
@@ -114,8 +115,8 @@ class Speculator {
   std::vector<std::int32_t> plain(std::int32_t last, const Pick& pick);
   int choose(int room);
 
-  inkling::CudaSession& s_;
-  CudaDrafter* d_;
+  graph::DecodeSession& s_;
+  Drafter* d_;
   SpecOptions opt_;
   SpecStats stats_;
   Round round_;

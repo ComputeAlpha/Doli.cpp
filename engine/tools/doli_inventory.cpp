@@ -35,8 +35,10 @@ constexpr std::uint64_t kInlineArrayLimit = 256;  // longer arrays are summarise
 
 double mib(std::uint64_t bytes) { return static_cast<double>(bytes) / kMiB; }
 
-// "blk.12.attn_q.weight" -> 12
+// "blk.12.attn_q.weight" -> 12,
+// "v.blk.3.attn_qkv.weight" -> 3 (vision encoder blocks)
 std::optional<int> layer_of(std::string_view name) {
+  if (name.starts_with("v.")) name.remove_prefix(2);
   if (!name.starts_with("blk.")) return std::nullopt;
   name.remove_prefix(4);
   int layer = 0;
@@ -54,6 +56,22 @@ std::string_view category_of(std::string_view name) {
     return "router";
   }
   if (name.find(".loop_") != std::string_view::npos) return "loop_controller";
+  // Hybrid models (qwen4exp): n-gram tables, MTP block, shared expert,
+  // hyper-connection mixers, linear-attention (GDN) and sparse-attention
+  // indexer tensors. Inkling has none of these names.
+  if (name.starts_with("per_layer_token_embd") || name.find(".ple_") != std::string_view::npos) {
+    return "ngram";
+  }
+  if (name.find(".nextn.") != std::string_view::npos) return "mtp";
+  if (name.find("_shexp") != std::string_view::npos) return "shared_expert";
+  if (name.find(".hc_") != std::string_view::npos || name.starts_with("output_hc_")) {
+    return "hyper_connection";
+  }
+  if (name.find(".ssm_") != std::string_view::npos ||
+      name.find(".attn_qkv_gate") != std::string_view::npos) {
+    return "linear_attention";
+  }
+  if (name.find(".indexer.") != std::string_view::npos) return "indexer";
   if (name.find(".attn_") != std::string_view::npos) return "attention";
   return "other";
 }
@@ -79,10 +97,29 @@ struct Arch {
   std::int64_t key_length = 0;
   std::int64_t value_length = 0;
   bool has_loop = false;
+  // Hybrid models: per stored layer, true = recurrent (linear attention);
+  // compress ratio > 0 = sparse attention with block-pooled indexer keys.
+  std::vector<bool> is_recurrent;
+  std::vector<std::int64_t> compress_ratio;
+  int nextn_layers = 0;  // trailing MTP blocks
+  bool is_clip = false;
+
+  bool is_mtp(int layer) const { return nextn_layers > 0 && layer >= block_count - nextn_layers; }
+  // Attention kind of a layer for the summary, or empty when unknown.
+  std::string_view attn_kind(int layer) const {
+    const auto li = static_cast<std::size_t>(layer);
+    if (li < is_recurrent.size()) {
+      if (is_recurrent[li]) return "gdn";
+      return li < compress_ratio.size() && compress_ratio[li] > 0 ? "qsa" : "full";
+    }
+    if (li < is_local.size()) return is_local[li] ? "local" : "GLOBAL";
+    return {};
+  }
 
   bool in_loop(int layer) const { return has_loop && layer >= loop_start && layer < loop_end; }
   int evaluations(int layer) const { return in_loop(layer) ? loop_count : 1; }
   std::string_view role(int layer) const {
+    if (is_mtp(layer)) return "mtp";
     if (!has_loop) return "layer";
     if (layer < loop_start) return "prefix";
     if (layer < loop_end) return "core";
@@ -93,8 +130,21 @@ struct Arch {
 Arch read_arch(const GgufFile& f) {
   Arch a;
   a.name = std::string(f.require_string("general.architecture"));
+  if (a.name == "clip") {
+    // Vision projector files keep the encoder's keys under clip.vision.
+    a.is_clip = true;
+    a.block_count = static_cast<int>(f.get_int("clip.vision.block_count").value_or(0));
+    return a;
+  }
   const std::string p = a.name + ".";
   a.block_count = static_cast<int>(f.require_int(p + "block_count"));
+  a.nextn_layers = static_cast<int>(f.get_int(p + "nextn_predict_layers").value_or(0));
+  if (const Array* rec = f.get_array(p + "attention.recurrent_layers")) {
+    if (auto b = rec->as_bools()) a.is_recurrent = *b;
+  }
+  if (const Array* cr = f.get_array(p + "attention.compress_ratios")) {
+    if (auto v = cr->as_ints()) a.compress_ratio = *v;
+  }
   if (auto s = f.get_int(p + "loop.start")) {
     a.has_loop = true;
     a.loop_start = static_cast<int>(*s);
@@ -217,6 +267,48 @@ double kv_bytes_per_token(const Arch& a, double bytes_per_value) {
   return static_cast<double>(a.head_count_kv * (a.key_length + a.value_length)) * bytes_per_value;
 }
 
+// Derived figures for hybrid models (qwen4exp): layer kinds, routed-expert
+// sizes and per-token cache sizes of the sparse-attention layers.
+void print_hybrid(const Arch& a, const Report& r) {
+  std::string gdn, qsa;
+  int n_gdn = 0, n_qsa = 0;
+  std::uint64_t expert_bytes = 0;
+  int expert_layers = 0;
+  for (int l = 0; l < a.block_count; ++l) {
+    if (a.is_mtp(l)) continue;
+    const auto k = a.attn_kind(l);
+    if (k == "gdn") {
+      ++n_gdn;
+    } else {
+      ++n_qsa;
+      qsa += (qsa.empty() ? "" : ",") + std::to_string(l);
+    }
+    if (auto it = r.by_layer.find(l); it != r.by_layer.end()) {
+      if (auto e = it->second.find("experts"); e != it->second.end()) {
+        expert_bytes += e->second.bytes;
+        ++expert_layers;
+      }
+    }
+  }
+  std::printf("\nDerived (%s)\n", a.name.c_str());
+  std::printf("  layers           : %d trunk (%d linear attention, %d sparse attention), %d MTP\n",
+              a.block_count - a.nextn_layers, n_gdn, n_qsa, a.nextn_layers);
+  std::printf("  sparse attention : layers %s\n", qsa.c_str());
+  if (expert_layers > 0) {
+    std::printf("  routed experts   : %.1f MiB in %d layers, %.1f MiB per layer\n", mib(expert_bytes),
+                expert_layers, mib(expert_bytes) / expert_layers);
+  }
+  // K and V rows of the sparse-attention layers per token, at three storage
+  // types: f16, q8_0 (34 bytes per 32 values), nvfp4 (36 bytes per 64 values).
+  const double values = static_cast<double>(a.head_count_kv * (a.key_length + a.value_length));
+  for (const std::int64_t ctx : {65536LL, 262144LL, 1048576LL}) {
+    const double c = static_cast<double>(ctx) * n_qsa / kMiB;
+    std::printf("  K/V rows %5lldK  : %8.1f MiB f16, %8.1f MiB q8_0, %8.1f MiB nvfp4\n",
+                static_cast<long long>(ctx / 1024), values * 2.0 * c, values * 34.0 / 32.0 * c,
+                values * 36.0 / 64.0 * c);
+  }
+}
+
 void print_summary(const GgufFile& f, const Arch& a, const Report& r, const char* path,
                    bool list_tensors) {
   std::printf("File        : %s\n", path);
@@ -251,9 +343,8 @@ void print_summary(const GgufFile& f, const Arch& a, const Report& r, const char
     const auto total = layer_bytes(cats);
     const auto exp_it = cats.find("experts");
     const std::uint64_t experts = exp_it == cats.end() ? 0 : exp_it->second.bytes;
-    const bool local = layer >= 0 && static_cast<std::size_t>(layer) < a.is_local.size() &&
-                       a.is_local[static_cast<std::size_t>(layer)];
-    const std::string_view kind = a.is_local.empty() ? "?" : (local ? "local" : "GLOBAL");
+    std::string_view kind = a.attn_kind(layer);
+    if (kind.empty()) kind = "?";
     std::printf("  %5d %-7.*s %-6.*s %5d %10.1f %10.1f %10.1f\n", layer,
                 static_cast<int>(a.role(layer).size()), a.role(layer).data(),
                 static_cast<int>(kind.size()), kind.data(), a.evaluations(layer), mib(experts),
@@ -298,6 +389,8 @@ void print_summary(const GgufFile& f, const Arch& a, const Report& r, const char
                 per_tok_f16 * static_cast<double>(a.sliding_window) * (evals - global_evals) / kMiB,
                 evals - global_evals);
   }
+
+  if (!a.is_recurrent.empty()) print_hybrid(a, r);
 
   if (list_tensors) {
     std::printf("\nTensors\n");
@@ -358,7 +451,11 @@ std::string build_json(const GgufFile& f, const Arch& a, const Report& r, const 
     j.begin_object();
     j.field("layer", layer);
     j.field("role", a.role(layer));
-    if (li < a.is_local.size()) j.field("attention", a.is_local[li] ? "local" : "global");
+    if (li < a.is_recurrent.size()) {
+      j.field("attention", a.attn_kind(layer));
+    } else if (li < a.is_local.size()) {
+      j.field("attention", a.is_local[li] ? "local" : "global");
+    }
     j.field("evaluations_per_token", a.evaluations(layer));
     j.field("bytes", layer_bytes(cats));
     j.key("by_category").begin_object();

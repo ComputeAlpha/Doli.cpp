@@ -254,7 +254,8 @@ TEST_F(InklingDual, PipelinedPrefillFeaturesAreExact) {
     so.profile_layers = sequential;
     ink::CudaSession session(*edge_, *core_, so);
     std::vector<float> all;
-    session.set_feature_sink([&](std::int64_t, std::int64_t T, const float* f, cudaStream_t s) {
+    session.set_feature_sink([&](std::int64_t, std::int64_t T, const float* f, void* sv) {
+      const auto s = static_cast<cudaStream_t>(sv);
       std::vector<float> h(static_cast<std::size_t>(T) * nf * static_cast<std::size_t>(hp.n_embd));
       DOLI_CUDA_CHECK(cudaMemcpyAsync(h.data(), f, h.size() * 4, cudaMemcpyDeviceToHost, s));
       DOLI_CUDA_CHECK(cudaStreamSynchronize(s));

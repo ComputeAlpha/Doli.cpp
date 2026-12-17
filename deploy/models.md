@@ -14,6 +14,9 @@ Repo heads checked on 2026-12-02.
 | M1.5 (vision) | `inkling-2-mini/mmproj-F16.gguf` | 0.64 GB | `unsloth/Inkling-2-Mini-GGUF` (root) | To fetch before M1.5 |
 | M2.3 (RAG embeddings) | `qwen3/Qwen3-Embedding-0.6B-Q8_0.gguf` | 0.64 GB | `Qwen/Qwen3-Embedding-0.6B-GGUF` | To fetch before M2.3 |
 | M2.3 (RAG rerank) | `qwen3/qwen3-reranker-0.6b-q8_0.gguf` | 0.64 GB | `ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` | To fetch before M2.3 |
+| Qwen4 (Q0 onward) | `qwen4/Qwen4-35B-A3B-Q4_K_M.gguf` (merged from 3 shards) | 32.9 GB | `ggml-org/Qwen4-35B-A3B-GGUF` | Fetched 2026-12-17 |
+| Qwen4 MTP drafter (Q5) | `qwen4/mtp-Qwen4-35B-A3B-Q8_0.gguf` (also `-Q4_0`) | 2.01 GB | `ggml-org/Qwen4-35B-A3B-GGUF` | Fetched 2026-12-17 |
+| Qwen4 vision (Q6) | `qwen4/mmproj-F16.gguf` | 0.90 GB | `unsloth/Qwen4-35B-A3B-GGUF` | Fetched 2026-12-17 |
 
 Phase 3 (frontend) needs no model files.
 
@@ -85,3 +88,26 @@ Qwen does not publish an official reranker GGUF. The ggml-org conversion is the 
 ## Checking what is present
 
 `doli-inventory <file>` parses any of these files and prints its metadata and tensor table. Model tests for these add-ons, added in M1.4, M1.5 and M2.3, will skip with a message when the file is missing.
+
+## Qwen4-35B-A3B (spec qwen4, milestone Q0)
+
+Repo heads checked on 2026-12-17. Choice and reasons: spec qwen4 3.1 [decision 2026-12-17]. ggml-org's Q4_K_M is cut into 3 shards by size only (the first holds just the metadata), so it is merged into one file; Doli reads only single files.
+
+```bash
+mkdir -p ~/models/qwen4 && cd ~/models/qwen4
+hf download ggml-org/Qwen4-35B-A3B-GGUF \
+    Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf \
+    Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf \
+    mtp-Qwen4-35B-A3B-Q8_0.gguf mtp-Qwen4-35B-A3B-Q4_0.gguf --local-dir .
+hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir .
+
+# one file; then the shards can go
+~/llama.cpp-qwen4-bin/llama-gguf-split --merge Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf Qwen4-35B-A3B-Q4_K_M.gguf
+rm Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf
+```
+
+Name the files with explicit names as above: `hf download` 2.4 ignores `--include` patterns when any file name is also given.
+
+- **Architecture** `qwen4exp`, 40 trunk layers; the `mtp-*` sidecars hold the MTP block as layer 40 plus copies of the embedding table and LM head, which Doli does not load (the model shares the main ones).
+- **Do not** take ggml-org's mmproj: it is Q8_0 only. Unsloth's F16 projector is the same encoder.
+- **Oracle:** llama.cpp release **b13415** (first build with `qwen4exp` support is PR #33626, merged 2026-12-03), the prebuilt `llama-b13415-bin-ubuntu-cuda-12.8-x64` from the release page, kept in `~/llama.cpp-qwen4-bin`. The Inkling oracle stays b12779 in `~/llama.cpp`. The source checkout was not used because GitHub's git transfers kept failing on this link; the headers that `bench/oracle/expert_usage.cpp` needs are fetched per file from the tag.

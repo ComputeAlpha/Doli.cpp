@@ -142,6 +142,11 @@ void quantize_row_q8_0(const float* x, std::int8_t* q, float* d, std::int64_t n)
 
 void QuantizedActs::quantize(ThreadPool& pool, const float* x, std::int64_t n_tok,
                              std::int64_t x_stride, std::int64_t n_in) {
+  quantize(&pool, x, n_tok, x_stride, n_in);
+}
+
+void QuantizedActs::quantize(ThreadPool* pool, const float* x, std::int64_t n_tok,
+                             std::int64_t x_stride, std::int64_t n_in) {
   if (n_in % kBlock != 0) throw std::invalid_argument("QuantizedActs: n_in must be a multiple of 32");
   n_tok_ = n_tok;
   n_in_ = n_in;
@@ -157,7 +162,7 @@ void QuantizedActs::quantize(ThreadPool& pool, const float* x, std::int64_t n_to
     corr_.reset(new std::int32_t[need_blocks]);
     cap_blocks_ = need_blocks;
   }
-  pool.parallel_for(n_tok, 4, [&](std::int64_t t0, std::int64_t t1, int) {
+  auto rows = [&](std::int64_t t0, std::int64_t t1, int) {
     for (std::int64_t t = t0; t < t1; ++t) {
       std::int8_t* q = q_.get() + t * n_in;
       float* d = d_.get() + t * blocks_;
@@ -169,7 +174,12 @@ void QuantizedActs::quantize(ThreadPool& pool, const float* x, std::int64_t n_to
         c[b] = -128 * s;
       }
     }
-  });
+  };
+  if (pool) {
+    pool->parallel_for(n_tok, 4, rows);
+  } else {
+    rows(0, n_tok, 0);
+  }
 }
 
 void gemm_q8(ThreadPool& pool, const PackedQ8& w, const QuantizedActs& x, float* y,

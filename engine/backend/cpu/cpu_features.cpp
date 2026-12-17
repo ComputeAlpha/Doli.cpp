@@ -15,6 +15,7 @@ const CpuFeatures& detect_features() noexcept {
     f.avx512vl = __builtin_cpu_supports("avx512vl");
     f.avx512vnni = __builtin_cpu_supports("avx512vnni");
     f.avx512bf16 = __builtin_cpu_supports("avx512bf16");
+    f.avx512vbmi = __builtin_cpu_supports("avx512vbmi");
     return f;
   }();
   return features;
@@ -37,6 +38,28 @@ std::string CpuFeatures::to_string() const {
   add(avx512vl, "avx512vl");
   add(avx512vnni, "avx512vnni");
   add(avx512bf16, "avx512bf16");
+  add(avx512vbmi, "avx512vbmi");
+  return out;
+}
+
+std::string CpuFeatures::missing() const {
+  std::string out;
+  const auto need = [&out](bool present, const char* name) {
+    if (!present) {
+      if (!out.empty()) out += ' ';
+      out += name;
+    }
+  };
+  need(avx2, "avx2");
+  need(fma, "fma");
+  need(f16c, "f16c");
+  need(avx512f, "avx512f");
+  need(avx512bw, "avx512bw");
+  need(avx512dq, "avx512dq");
+  need(avx512vl, "avx512vl");
+  need(avx512vnni, "avx512vnni");
+  need(avx512bf16, "avx512bf16");
+  need(avx512vbmi, "avx512vbmi");
   return out;
 }
 

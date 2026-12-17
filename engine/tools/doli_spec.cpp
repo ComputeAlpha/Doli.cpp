@@ -124,7 +124,7 @@ int main(int argc, char** argv) {
   for (const auto& e : fs::directory_iterator(gen_dir)) files.push_back(e.path());
   std::sort(files.begin(), files.end());
 
-  const auto greedy = [](const ink::CudaSession::TopK& t) { return t.ids[0]; };
+  const auto greedy = [](const doli::graph::TopK& t) { return t.ids[0]; };
   doli::JsonWriter w;
   w.begin_object();
   w.key("engine_build").value(std::string(doli::build_info().git_revision));

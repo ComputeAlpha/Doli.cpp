@@ -1,6 +1,6 @@
 # Engine command-line tools. Planned (spec 14): bench, validate, inventory, replay.
 
-set(_doli_info_deps doli::common doli::backend_cpu)
+set(_doli_info_deps doli::common doli::backend_cpu doli::gguf doli::graph_inkling2_loop)
 if(DOLI_ENABLE_CUDA)
   list(APPEND _doli_info_deps doli::backend_cuda)
 endif()
@@ -28,11 +28,6 @@ if(DOLI_ENABLE_CUDA)
     DEPS doli::common doli::gguf doli::backend_cuda doli::graph_inkling2_loop)
   target_compile_definitions(doli-calibrate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
-  doli_add_tool(doli-bench
-    SOURCES doli_bench.cpp
-    DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop doli::telemetry)
-  target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
-
   doli_add_tool(doli-spec
     SOURCES doli_spec.cpp
     DEPS doli::common doli::gguf doli::mtp)
@@ -48,16 +43,19 @@ if(DOLI_ENABLE_CUDA)
     DEPS doli::common doli::gguf doli::runtime)
 endif()
 
+doli_add_tool(doli-bench
+  SOURCES doli_bench.cpp
+  DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop doli::telemetry)
+target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+
 doli_add_tool(doli-aux-bench
   SOURCES doli_aux_bench.cpp
   DEPS doli::common doli::graph_qwen3)
 target_compile_definitions(doli-aux-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
-# The engine process (both roles); the llm role needs CUDA.
-set(_doli_engine_deps doli::common doli::ipc doli::tokenizer doli::graph_qwen3)
-if(DOLI_ENABLE_CUDA)
-  list(APPEND _doli_engine_deps doli::runtime doli::graph_inkling2_loop doli::mtp doli::sampler doli::telemetry doli::vision)
-endif()
+# The engine process (both roles). Without CUDA the llm role runs on the CPU.
+set(_doli_engine_deps doli::common doli::ipc doli::tokenizer doli::graph_qwen3 doli::runtime
+    doli::graph_inkling2_loop doli::mtp doli::sampler doli::telemetry doli::vision)
 doli_add_tool(doli-engine
   SOURCES doli_engine.cpp
   DEPS ${_doli_engine_deps})

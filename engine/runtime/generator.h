@@ -1,6 +1,6 @@
 #pragma once
 
-// Generation loop on the dual-GPU engine: prefill, sampling, speculative
+// Generation loop over any DecodeSession (GPU or CPU): prefill, sampling, speculative
 // rounds, stop handling and telemetry export, with a run record that a
 // deterministic replay follows (spec 5.9, 6.1 Tier C, 6.2 "Run").
 //
@@ -18,7 +18,7 @@
 #include <string_view>
 #include <vector>
 
-#include "graph/inkling2_loop/cuda_session.h"
+#include "graph/decode_session.h"
 #include "mtp/speculative.h"
 #include "sampler/sampler.h"
 #include "telemetry/recorder.h"
@@ -89,7 +89,7 @@ class Generator {
  public:
   // drafter may be null (plain steps). recorder may be null (no telemetry
   // export); with one, the session should have Options::telemetry.
-  Generator(inkling::CudaSession& session, mtp::CudaDrafter* drafter, mtp::SpecOptions spec = {},
+  Generator(graph::DecodeSession& session, mtp::Drafter* drafter, mtp::SpecOptions spec = {},
             telemetry::Recorder* recorder = nullptr);
 
   // Generates after `prompt`. on_token sees each emitted token; returning
@@ -122,7 +122,7 @@ class Generator {
                            const std::vector<std::int32_t>& history, int candidates) const;
   void export_frames(const mtp::Speculator::Round& r, std::int64_t round_index);
 
-  inkling::CudaSession& s_;
+  graph::DecodeSession& s_;
   mtp::Speculator spec_;
   telemetry::Recorder* rec_;
   std::vector<std::int32_t> resident_;
