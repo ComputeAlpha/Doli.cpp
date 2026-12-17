@@ -2,7 +2,7 @@
 # CUDA forward pass (3-pass loop over layers 6-17, depth mixing, MoE,
 # relative-bias attention).
 
-set(_ink_sources cpu_session.cpp model.cpp)
+set(_ink_sources cpu_moe.cpp cpu_session.cpp fast_cpu_session.cpp model.cpp runtime.cpp)
 set(_ink_deps doli::common doli::gguf doli::tensor doli::backend_cpu doli::kv doli::telemetry)
 if(DOLI_ENABLE_CUDA)
   list(APPEND _ink_sources cuda_model.cpp cuda_session.cpp engine.cpp)

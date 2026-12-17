@@ -84,6 +84,11 @@ doli_add_test(test_inkling_cpu
   DEPS doli::graph_inkling2_loop
   LABELS cpu-model)
 
+doli_add_test(test_inkling_fast_cpu
+  SOURCES test_inkling_fast_cpu.cpp
+  DEPS doli::graph_inkling2_loop
+  LABELS cpu-model)
+
 doli_add_test(test_mtp
   SOURCES test_mtp.cpp
   DEPS doli::mtp
@@ -97,6 +102,16 @@ doli_add_test(test_telemetry
 doli_add_test(test_q8_gemm
   SOURCES test_q8_gemm.cpp
   DEPS doli::backend_cpu
+  LABELS unit)
+
+doli_add_test(test_qmatmul
+  SOURCES test_qmatmul.cpp
+  DEPS doli::backend_cpu
+  LABELS unit)
+
+doli_add_test(test_runtime_config
+  SOURCES test_runtime_config.cpp
+  DEPS doli::graph_inkling2_loop
   LABELS unit)
 
 doli_add_test(test_qwen3

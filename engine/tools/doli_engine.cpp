@@ -1,7 +1,13 @@
 // doli-engine: the engine process that doli-server supervises (spec 4).
 //
 //   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode 32k|64k|128k] [--kv f16|q8_0]
+//               [--devices auto|cpu|N|N,M] [--threads N]
 //               [--drafter-on | --no-drafter] [--runs DIR] [--shm NAME] [--tier-b N]
+//
+// --devices picks the hardware configuration (qwen4 spec 17.1): both cards,
+// one card (experts that do not fit run on the CPU during decode), or the
+// CPU alone. "auto" uses what the machine and the build provide. Builds
+// without CUDA serve the llm role on the CPU.
 //   doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE] [--threads N]
 //
 // Protocol: docs/contracts/ipc.md. One job runs at a time (generate,
@@ -39,22 +45,25 @@
 
 #include "common/build_info.h"
 #include "common/json.h"
+#include "backend/cpu/cpu_features.h"
+#include "gguf/gguf.h"
+#include "graph/inkling2_loop/model.h"
+#include "graph/inkling2_loop/runtime.h"
 #include "graph/qwen3/qwen3.h"
 #include "ipc/ipc.h"
-#include "tokenizer/tokenizer.h"
-
-#ifdef DOLI_WITH_CUDA
-#include "backend/cuda/cuda_check.h"
-#include "gguf/gguf.h"
-#include "graph/inkling2_loop/engine.h"
-#include "graph/inkling2_loop/model.h"
-#include "mtp/cuda_drafter.h"
 #include "mtp/draft_model.h"
+#include "mtp/drafter.h"
 #include "runtime/generator.h"
 #include "sampler/grammar.h"
 #include "telemetry/recorder.h"
 #include "tokenizer/chat_template.h"
+#include "tokenizer/tokenizer.h"
 #include "vision/vision.h"
+
+#ifdef DOLI_WITH_CUDA
+#include "backend/cuda/cuda_check.h"
+#include "graph/inkling2_loop/engine.h"
+#include "mtp/cuda_drafter.h"
 #endif
 
 namespace fs = std::filesystem;
@@ -77,7 +86,8 @@ fs::path model_dir() {
 }
 
 struct Args {
-  std::string role, socket, mode = "64k", shm;
+  std::string role, socket, mode, shm;  // mode empty: the configuration's default
+  std::string devices = "auto";
   fs::path model, drafter, embed, rerank, runs, mmproj;
   std::optional<bool> use_drafter;
   std::string kv;  // global KV storage, f16 or q8_0; empty: the mode's
@@ -90,6 +100,7 @@ struct Args {
   if (!why.empty()) std::cerr << "doli-engine: " << why << "\n";
   std::cerr << "usage: doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE]\n"
                "                   [--mode 32k|64k|128k] [--drafter-on | --no-drafter] [--kv f16|q8_0]\n"
+               "                   [--devices auto|cpu|N|N,M] [--threads N]\n"
                "                   [--runs DIR] [--shm NAME] [--tier-b N] [--mmproj FILE | --no-vision]\n"
                "       doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE]\n"
                "                   [--threads N]\n";
@@ -109,6 +120,7 @@ Args parse(int argc, char** argv) {
     else if (s == "--model") a.model = next();
     else if (s == "--drafter") a.drafter = next();
     else if (s == "--mode") a.mode = next();
+    else if (s == "--devices") a.devices = next();
     else if (s == "--drafter-on") a.use_drafter = true;
     else if (s == "--no-drafter") a.use_drafter = false;
     else if (s == "--kv") {
@@ -279,7 +291,6 @@ class AuxRole final : public Role {
   double load_s_ = 0;
 };
 
-#ifdef DOLI_WITH_CUDA
 namespace ink = doli::inkling;
 namespace mtp = doli::mtp;
 
@@ -349,7 +360,7 @@ class LlmRole final : public Role {
       const std::string mode = str_field(job.req, "mode");
       std::optional<bool> drafter;
       if (const auto* d = job.req.find("drafter"); d && d->is_bool()) drafter = d->as_bool();
-      ink::Engine::mode_spec(mode);  // validates the name
+      ink::Runtime::mode_spec(mode, config_);  // validates the name
       const auto t0 = Clock::now();
       build(mode, drafter);
       last_load_s_ = seconds_since(t0);
@@ -357,7 +368,7 @@ class LlmRole final : public Role {
       json::Value r = ipc::make("result", job.id);
       r.set("mode", mode_);
       r.set("drafter", drafter_ != nullptr);
-      r.set("global_kv", std::string(doli::kv::name(engine_->mode().global_kv)));
+      r.set("global_kv", std::string(doli::kv::name(runtime_->mode().global_kv)));
       r.set("load_s", last_load_s_);
       job.conn->send(r);
       return;
@@ -378,17 +389,21 @@ class LlmRole final : public Role {
     models.push_back(args_.model.filename().string());
     h.set("models", models);
     h.set("mode", mode_);
-    h.set("max_ctx", engine_->session().max_ctx());
+    h.set("configuration", runtime_->configuration());
+    json::Value devs = json::Array{};
+    for (int dv : runtime_->devices()) devs.push_back(static_cast<std::int64_t>(dv));
+    h.set("devices", devs);
+    h.set("max_ctx", runtime_->session().max_ctx());
     h.set("drafter", drafter_ != nullptr);
     h.set("eos", static_cast<std::int64_t>(tok_->eos()));
     h.set("vision", vision_ != nullptr);
     h.set("tier_b_every", args_.tier_b_every);
     h.set("load_s", load_s_);
     json::Value st = h;
-    st.set("global_kv", std::string(doli::kv::name(engine_->mode().global_kv)));
-    st.set("ubatch", engine_->ubatch());
+    st.set("global_kv", std::string(doli::kv::name(runtime_->mode().global_kv)));
+    st.set("ubatch", runtime_->ubatch());
     st.set("resident_tokens", static_cast<std::int64_t>(gen_->resident().size()));
-    st.set("plan", json::parse(engine_->plan().to_json()));
+    st.set("plan", json::parse(runtime_->plan_json()));
     st.set("last_load_s", last_load_s_);
     std::lock_guard lock(snap_mu_);
     hello_ = std::move(h);
@@ -398,27 +413,35 @@ class LlmRole final : public Role {
   void build(const std::string& mode, std::optional<bool> use_drafter) {
     gen_.reset();
     drafter_.reset();
-    engine_.reset();
+    runtime_.reset();
     dm_.reset();
     df_.reset();
-    ink::Engine::Options eo;
-    eo.mode = mode;
-    if (!args_.kv.empty()) eo.global_kv = args_.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
-    eo.telemetry = recorder_ != nullptr;
-    eo.tier_b_every = args_.tier_b_every;
+    if (config_.empty()) config_ = ink::Runtime::resolve(args_.devices);
+    const std::string m = mode.empty() ? ink::Runtime::default_mode(config_) : mode;
+    ink::Runtime::Options ro;
+    ro.devices = args_.devices;
+    ro.mode = m;
+    if (!args_.kv.empty()) ro.global_kv = args_.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
+    ro.telemetry = recorder_ != nullptr;
+    ro.tier_b_every = args_.tier_b_every;
+    ro.threads = args_.threads;
+#ifdef DOLI_WITH_CUDA
     mtp::CudaDrafter::Options dopt;
-    dopt.max_ctx = ink::Engine::mode_spec(mode).max_ctx;
-    const bool want = use_drafter.value_or(ink::Engine::mode_spec(mode).drafter_default);
+    dopt.max_ctx = ink::Runtime::mode_spec(m, config_).max_ctx;
+    // The drafter runs in the dual configuration only (on one card its
+    // VRAM would displace experts; the CPU session has no verify path).
+    const bool default_on = ink::Engine::mode_spec(m).drafter_default;
+    const bool want = config_ == "dual" && use_drafter.value_or(default_on);
     if (want && fs::exists(args_.drafter)) {
       df_ = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(args_.drafter));
       dm_ = std::make_unique<mtp::DraftModel>(mtp::DraftModel::load(*df_, *model_));
-      eo.drafter = true;
-      eo.feature_visits = dm_->hp.target_layers;
-      eo.verify_max = dm_->hp.block_size;
-      eo.edge_reserved = mtp::CudaDrafter::device_bytes(*dm_, model_->hp, dopt);
+      ro.drafter = true;
+      ro.feature_visits = dm_->hp.target_layers;
+      ro.verify_max = dm_->hp.block_size;
+      ro.drafter_bytes = mtp::CudaDrafter::device_bytes(*dm_, model_->hp, dopt);
     }
     try {
-      engine_ = std::make_unique<ink::Engine>(*model_, eo);
+      runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
     } catch (const doli::cuda::CudaError&) {
       throw;
     } catch (const std::exception& e) {
@@ -426,16 +449,20 @@ class LlmRole final : public Role {
       std::cerr << "doli-engine: drafter does not fit (" << e.what() << "); running without it\n";
       dm_.reset();
       df_.reset();
-      eo.drafter = false;
-      eo.feature_visits.clear();
-      eo.verify_max = 0;
-      eo.edge_reserved = 0;
-      engine_ = std::make_unique<ink::Engine>(*model_, eo);
+      ro.drafter = false;
+      ro.feature_visits.clear();
+      ro.verify_max = 0;
+      ro.drafter_bytes = 0;
+      runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
     }
-    if (dm_) drafter_ = std::make_unique<mtp::CudaDrafter>(*dm_, engine_->head_model(), dopt);
-    gen_ = std::make_unique<doli::runtime::Generator>(engine_->session(), drafter_.get(),
+    if (dm_) drafter_ = std::make_unique<mtp::CudaDrafter>(*dm_, *runtime_->head_model(), dopt);
+#else
+    (void)use_drafter;
+    runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
+#endif
+    gen_ = std::make_unique<doli::runtime::Generator>(runtime_->session(), drafter_.get(),
                                                       doli::mtp::SpecOptions{}, recorder_.get());
-    mode_ = mode;
+    mode_ = runtime_->mode().name;
   }
 
   static doli::sampler::Params sampling(const json::Value& req) {
@@ -567,7 +594,7 @@ class LlmRole final : public Role {
     if (prompt.empty()) throw BadRequest("empty prompt");
     double vision_ms = 0;
     auto imgs = images(req, prompt, vision_ms);
-    if (static_cast<std::int64_t>(prompt.size()) >= engine_->session().max_ctx()) {
+    if (static_cast<std::int64_t>(prompt.size()) >= runtime_->session().max_ctx()) {
       throw BadRequest("prompt of " + std::to_string(prompt.size()) + " tokens does not fit the context");
     }
     for (auto t : prompt) {
@@ -647,9 +674,13 @@ class LlmRole final : public Role {
     ipc::Utf8Stream utf8;
     long fault_in = injected_fault();
     auto rec = gen_->generate(prompt, go, [&](std::int32_t t) {
+#ifdef DOLI_WITH_CUDA
       if (fault_in >= 0 && fault_in-- == 0)
         throw doli::cuda::CudaError(cudaErrorIllegalAddress, "injected fault (DOLI_INJECT_CUDA_FAULT_FILE)", __FILE__,
                                     __LINE__);
+#else
+      (void)fault_in;
+#endif
       json::Value e = ipc::make("token", job.id);
       e.set("token", static_cast<std::int64_t>(t));
       e.set("text", utf8.push(tok_->piece(t, true)));
@@ -686,8 +717,8 @@ class LlmRole final : public Role {
       rec.model = args_.model.filename().string();
       rec.drafter = drafter_ ? args_.drafter.filename().string() : "";
       rec.mode = mode_;
-      rec.global_kv = doli::kv::name(engine_->mode().global_kv);
-      rec.ubatch = engine_->ubatch();
+      rec.global_kv = doli::kv::name(runtime_->mode().global_kv);
+      rec.ubatch = runtime_->ubatch();
       std::ofstream(run_dir / "run.json") << rec.to_json() << "\n";
       d.set("run_id", run_id);
     }
@@ -703,8 +734,9 @@ class LlmRole final : public Role {
   std::unique_ptr<ink::Model> model_;
   std::unique_ptr<doli::tok::Tokenizer> tok_;
   std::unique_ptr<mtp::DraftModel> dm_;
-  std::unique_ptr<ink::Engine> engine_;
-  std::unique_ptr<mtp::CudaDrafter> drafter_;
+  std::unique_ptr<ink::Runtime> runtime_;
+  std::string config_;  // resolved --devices
+  std::unique_ptr<mtp::Drafter> drafter_;
   std::unique_ptr<doli::telemetry::Recorder> recorder_;
   std::unique_ptr<doli::runtime::Generator> gen_;
   std::string mode_;
@@ -732,7 +764,6 @@ class LlmRole final : public Role {
     return n < 0 ? 0 : n;
   }
 };
-#endif
 
 // --------------------------------------------------------------------------
 // The process: queue, worker, dispatch
@@ -978,12 +1009,7 @@ int main(int argc, char** argv) {
     if (args.role == "aux") {
       role = std::make_unique<AuxRole>(args);
     } else {
-#ifdef DOLI_WITH_CUDA
       role = std::make_unique<LlmRole>(args);
-#else
-      std::cerr << "doli-engine: built without CUDA; the llm role is not available\n";
-      return kUsage;
-#endif
     }
   } catch (const std::exception& e) {
     std::cerr << "doli-engine: load failed: " << e.what() << "\n";

@@ -58,6 +58,9 @@ class QuantizedActs {
   // Quantizes n_tok rows of n_in floats (x rows x_stride floats apart).
   void quantize(ThreadPool& pool, const float* x, std::int64_t n_tok, std::int64_t x_stride,
                 std::int64_t n_in);
+  // Same, on the calling thread (pool null) or the pool.
+  void quantize(ThreadPool* pool, const float* x, std::int64_t n_tok, std::int64_t x_stride,
+                std::int64_t n_in);
 
   std::int64_t n_tok() const noexcept { return n_tok_; }
   std::int64_t n_in() const noexcept { return n_in_; }

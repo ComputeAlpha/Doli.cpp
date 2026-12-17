@@ -115,7 +115,7 @@ RunRecord RunRecord::from_json(std::string_view text) {
   return o;
 }
 
-Generator::Generator(inkling::CudaSession& session, mtp::CudaDrafter* drafter,
+Generator::Generator(graph::DecodeSession& session, mtp::Drafter* drafter,
                      mtp::SpecOptions spec, telemetry::Recorder* recorder)
     : s_(session),
       spec_(session, drafter,
@@ -171,7 +171,7 @@ void Generator::export_frames(const mtp::Speculator::Round& r, std::int64_t roun
 RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const GenerateOptions& o,
                               const std::function<bool(std::int32_t)>& on_token) {
   if (prompt.empty()) throw std::invalid_argument("generate: empty prompt");
-  if (o.candidates < 1 || o.candidates > cuda::kMaxTopK)
+  if (o.candidates < 1 || o.candidates > graph::kMaxTopK)
     throw std::invalid_argument("generate: candidates out of range");
   if (o.max_tokens < 1) throw std::invalid_argument("generate: max_tokens must be >= 1");
   if (static_cast<std::int64_t>(prompt.size()) >= s_.max_ctx())
@@ -195,7 +195,7 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
   // Output count including picks of the current round not yet appended.
   std::size_t pending = 0;
   bool cancelled = false;
-  auto pick = [&](const inkling::CudaSession::TopK& t) {
+  auto pick = [&](const graph::TopK& t) {
     const auto n = std::min<std::ptrdiff_t>(static_cast<std::ptrdiff_t>(t.logprobs.size()), o.candidates);
     ++pending;
     return choose(std::vector<std::int32_t>(t.ids.begin(), t.ids.begin() + n),
@@ -240,7 +240,7 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
   const bool reuse = lcp > 0 && lcp == resident_.size() && lcp < prompt.size();
   // Rows of the images that are prefilled, relative to the first prefilled token.
   auto rows_from = [&](std::int64_t first) {
-    std::vector<inkling::Session::InputRows> rows;
+    std::vector<graph::Session::InputRows> rows;
     for (const auto& im : o.images) {
       if (im.pos + im.rows <= first) continue;
       if (im.pos < first) throw std::logic_error("prefix reuse split an image");
@@ -339,7 +339,7 @@ std::vector<std::int32_t> Generator::replay(const RunRecord& rec,
   if (!rec.images.empty()) throw std::invalid_argument("runs with images cannot be replayed from the record");
   sampler::Sampler smp(rec.sampling);
   std::vector<std::int32_t> history = rec.prompt;
-  auto pick = [&](const inkling::CudaSession::TopK& t) {
+  auto pick = [&](const graph::TopK& t) {
     const std::vector<float> l(
         t.logprobs.begin(),
         t.logprobs.begin() + std::min<std::ptrdiff_t>(

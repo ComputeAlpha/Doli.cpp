@@ -23,13 +23,15 @@
 // Usage:
 //   doli-validate <model.gguf> [--oracle DIR] [--case ID]... [--steps N]
 //                 [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X] [--json FILE]
-//                 [--backend cpu|cuda|dual] [--device N] [--kv f16|q8_0] [--ubatch N]
+//                 [--backend cpu|fastcpu|cuda|dual] [--device N] [--t3] [--kv f16|q8_0] [--ubatch N]
 //                 [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]
 //
 // The dual backend runs the two-GPU engine (placement plan, pipeline, context
 // mode; budgets cap the memory the planner may use, to exercise spill).
 // The CUDA backend runs the whole model on one device; expert tensors that do
 // not fit stay in mapped host memory (plan M1.2, reduced configuration).
+// The fastcpu backend is the CPU runtime (FastCpuSession, plan H0): quantized
+// VNNI kernels on a pinned pool of one thread per physical core.
 
 #include <algorithm>
 #include <chrono>
@@ -55,6 +57,7 @@
 #include "common/json_writer.h"
 #include "gguf/gguf.h"
 #include "graph/inkling2_loop/cpu_session.h"
+#include "graph/inkling2_loop/fast_cpu_session.h"
 #include "graph/inkling2_loop/model.h"
 #include "graph/inkling2_loop/session.h"
 #ifdef DOLI_WITH_CUDA
@@ -90,6 +93,7 @@ struct Args {
   std::string kv = "f16";
   bool kv_set = false;  // dual backend: override the mode's KV precision
   int ubatch = 0;       // 0: backend default
+  bool t3 = false;      // cuda backend: CPU-executed experts for host-resident layers
   std::string mode = "64k";
   long core_budget_mib = 0, edge_budget_mib = 0;
 };
@@ -100,7 +104,7 @@ struct Args {
          "                     [--max-prompt N] [--threads N] [--tol X] [--tol-plausible X]\n"
          "                     [--tol-plausible-mean X] [--min-margin X] [--json FILE]\n"
          "                     [--reference oracle|cpu]\n"
-         "                     [--backend cpu|cuda|dual] [--device N] [--kv f16|q8_0] [--ubatch "
+         "                     [--backend cpu|fastcpu|cuda|dual] [--device N] [--t3] [--kv f16|q8_0] [--ubatch "
          "N]\n"
          "                     [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]\n"
          "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
@@ -152,6 +156,8 @@ Args parse_args(int argc, char** argv) {
     } else if (s == "--kv") {
       a.kv = next();
       a.kv_set = true;
+    } else if (s == "--t3") {
+      a.t3 = true;
     } else if (s == "--ubatch") {
       a.ubatch = std::stoi(next());
     } else if (s == "--dump-layers") {
@@ -165,7 +171,7 @@ Args parse_args(int argc, char** argv) {
     }
   }
   if (a.model.empty()) usage();
-  if (a.backend != "cpu" && a.backend != "cuda" && a.backend != "dual") usage();
+  if (a.backend != "cpu" && a.backend != "fastcpu" && a.backend != "cuda" && a.backend != "dual") usage();
   if (a.kv != "f16" && a.kv != "q8_0") usage();
   if (a.oracle.empty()) {
     a.oracle = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle" / "llamacpp-b12779";
@@ -325,6 +331,15 @@ int main(int argc, char** argv) {
     std::cerr << "this build has no CUDA backend\n";
     return 2;
 #endif
+  } else if (args.backend == "fastcpu") {
+    // The CPU runtime (plan H0): its own pinned pool, one thread per core.
+    static doli::cpu::ThreadPool fast_pool(0, {doli::cpu::core_cpus(), 200});
+    make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
+      doli::inkling::FastCpuSession::Options so;
+      so.max_ctx = max_ctx;
+      if (args.ubatch > 0) so.ubatch = args.ubatch;
+      return std::make_unique<doli::inkling::FastCpuSession>(model, fast_pool, so);
+    };
   } else if (args.backend == "cpu") {
     make_session = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::inkling::Session> {
       doli::inkling::CpuSession::Options so;
@@ -355,6 +370,13 @@ int main(int argc, char** argv) {
     cuda_opt.max_ctx = ctx_needed;
     if (args.ubatch > 0) cuda_opt.ubatch = args.ubatch;
     cuda_opt.global_kv = args.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
+    static std::unique_ptr<doli::cpu::ThreadPool> t3_pool;
+    if (args.t3) {
+      t3_pool = std::make_unique<doli::cpu::ThreadPool>(
+          0, doli::cpu::ThreadPool::Options{doli::cpu::core_cpus(), 200});
+      cuda_opt.t3_pool = t3_pool.get();
+      cuda_opt.stage_min_tokens = cuda_opt.ubatch + 1;  // every chunk, as the runtime does
+    }
     {
       const std::size_t reserve = doli::inkling::CudaSession::device_reserve(model, cuda_opt);
       const std::size_t budget = dev.free_bytes > reserve ? dev.free_bytes - reserve : 0;

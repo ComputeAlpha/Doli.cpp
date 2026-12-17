@@ -39,6 +39,18 @@ inline __m512 v_expf(__m512 x) {
   return _mm512_mask_blend_ps(d, res, alt);
 }
 
+// tanh(x) = sign(x) (1 - e) / (1 + e), e = exp(-2|x|). Absolute error about
+// 1e-7 (relative error grows near 0, where tanh(x) ~ x is tiny).
+inline __m512 v_tanh(__m512 x) {
+  const __m512 ax = _mm512_abs_ps(x);
+  const __m512 e = v_expf(_mm512_mul_ps(ax, _mm512_set1_ps(-2.0f)));
+  const __m512 one = _mm512_set1_ps(1.0f);
+  const __m512 t = _mm512_div_ps(_mm512_sub_ps(one, e), _mm512_add_ps(one, e));
+  // Copy the sign of x onto t.
+  const __m512i sign = _mm512_and_si512(_mm512_castps_si512(x), _mm512_set1_epi32(INT32_MIN));
+  return _mm512_castsi512_ps(_mm512_or_si512(_mm512_castps_si512(t), sign));
+}
+
 // silu(x) = x / (1 + exp(-x)), as ggml_v_silu.
 inline __m512 v_silu(__m512 x) {
   const __m512 e = v_expf(_mm512_sub_ps(_mm512_setzero_ps(), x));

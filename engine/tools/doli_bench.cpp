@@ -1,4 +1,5 @@
-// doli-bench: end-to-end speed of the dual-GPU engine (plan M1.3 exit).
+// doli-bench: end-to-end speed of the engine (plan M1.3 exit) in a hardware
+// configuration (--devices, qwen4 spec 17.1; default auto: both cards here).
 //
 //   decode   tokens/s at each context fill in --fill. Positions are reached
 //            with CudaSession::set_position_for_timing (attention runs over
@@ -11,7 +12,7 @@
 // Usage:
 //   doli-bench <model.gguf> [--mode 32k|64k|128k] [--kv f16|q8_0] [--fill 0,32768,65000]
 //              [--tokens N] [--prefill N] [--core-budget-mib N] [--edge-budget-mib N]
-//              [--json FILE] [--no-history] [--profile]
+//              [--json FILE] [--no-history] [--profile] [--devices auto|cpu|N|N,M]
 //
 // --profile adds per-segment GPU time (stream launches, events per layer).
 // --passkey R: functional long-context check. Builds the long_passkey prompt
@@ -35,8 +36,12 @@
 #include "common/json.h"
 #include "common/json_writer.h"
 #include "gguf/gguf.h"
+#ifdef DOLI_WITH_CUDA
 #include "graph/inkling2_loop/engine.h"
+#endif
+#include "graph/inkling2_loop/fast_cpu_session.h"
 #include "graph/inkling2_loop/model.h"
+#include "graph/inkling2_loop/runtime.h"
 #include "telemetry/recorder.h"
 #include "tokenizer/chat_template.h"
 #include "tokenizer/tokenizer.h"
@@ -48,7 +53,8 @@ namespace {
 
 struct Args {
   fs::path model;
-  std::string mode = "64k";
+  std::string mode;  // empty: the configuration's default
+  std::string devices = "auto";
   std::string kv;  // empty: the mode's default
   std::vector<std::int64_t> fill = {0, 32768};
   int tokens = 64;
@@ -62,6 +68,8 @@ struct Args {
   bool graphs = true;
   int telemetry_ab = 0;  // A/B pairs of telemetry on/off blocks; 0: off
   int ubatch = 0;        // prefill chunk size; 0: the engine default
+  int t3_max = 0;        // one card: longest chunk whose experts run on the CPU; 0: default
+  int threads = 0;       // CPU pool (CPU session, T3 experts); 0: physical cores
 };
 
 [[noreturn]] void usage() {
@@ -69,7 +77,8 @@ struct Args {
                "                  [--fill 0,32768,65000] [--tokens N] [--prefill N]\n"
                "                  [--core-budget-mib N] [--edge-budget-mib N] [--json FILE]\n"
                "                  [--no-history] [--profile] [--passkey REPEAT]\n"
-               "                  [--chunks 1,2,4,8] [--telemetry-ab PAIRS] [--ubatch N]\n";
+               "                  [--chunks 1,2,4,8] [--telemetry-ab PAIRS] [--ubatch N]\n"
+               "                  [--devices auto|cpu|N|N,M] [--t3-max N] [--threads N]\n";
   std::exit(2);
 }
 
@@ -83,6 +92,12 @@ Args parse(int argc, char** argv) {
     };
     if (s == "--mode") {
       a.mode = next();
+    } else if (s == "--threads") {
+      a.threads = std::stoi(next());
+    } else if (s == "--t3-max") {
+      a.t3_max = std::stoi(next());
+    } else if (s == "--devices") {
+      a.devices = next();
     } else if (s == "--kv") {
       a.kv = next();
     } else if (s == "--fill") {
@@ -138,20 +153,89 @@ int main(int argc, char** argv) {
   const auto file = doli::gguf::GgufFile::open(args.model);
   const auto model = ink::Model::load(file);
 
-  ink::Engine::Options eo;
-  eo.mode = args.mode;
-  if (!args.kv.empty())
-    eo.global_kv = args.kv == "f16" ? doli::kv::Storage::F16 : doli::kv::Storage::Q8_0;
-  eo.core_budget = static_cast<std::size_t>(args.core_budget_mib) << 20;
-  eo.edge_budget = static_cast<std::size_t>(args.edge_budget_mib) << 20;
-  eo.telemetry = args.telemetry_ab > 0;
-  if (args.ubatch > 0) eo.ubatch = args.ubatch;
-  ink::Engine engine(model, eo);
-  const std::string kv_name = doli::kv::name(engine.mode().global_kv);
-  std::cerr << "plan: " << engine.plan().to_json() << "\nloaded in " << engine.last_load_seconds()
-            << " s\n";
-  auto& session = engine.session();
-  session.set_cuda_graphs(args.graphs);
+  // Both cards: the dual engine directly (budgets, ubatch); otherwise the
+  // runtime's single-card or CPU configuration.
+  const std::string config = ink::Runtime::resolve(args.devices);
+  const std::string mode = args.mode.empty() ? ink::Runtime::default_mode(config) : args.mode;
+#ifdef DOLI_WITH_CUDA
+  std::unique_ptr<ink::Engine> engine;
+#endif
+  std::unique_ptr<ink::Runtime> rt;
+  doli::graph::DecodeSession* sp = nullptr;
+  std::int64_t max_ctx = 0;
+  int ubatch = 0;
+  std::string kv_name, plan_json;
+  std::size_t t2_bytes = 0;
+  if (config == "dual") {
+#ifdef DOLI_WITH_CUDA
+    ink::Engine::Options eo;
+    eo.mode = mode;
+    if (!args.kv.empty())
+      eo.global_kv = args.kv == "f16" ? doli::kv::Storage::F16 : doli::kv::Storage::Q8_0;
+    eo.core_budget = static_cast<std::size_t>(args.core_budget_mib) << 20;
+    eo.edge_budget = static_cast<std::size_t>(args.edge_budget_mib) << 20;
+    eo.telemetry = args.telemetry_ab > 0;
+    if (args.ubatch > 0) eo.ubatch = args.ubatch;
+    if (args.devices != "auto") {
+      std::cerr << "--devices: the dual configuration takes its devices by architecture\n";
+    }
+    engine = std::make_unique<ink::Engine>(model, eo);
+    sp = &engine->session();
+    max_ctx = engine->mode().max_ctx;
+    ubatch = engine->ubatch();
+    kv_name = doli::kv::name(engine->mode().global_kv);
+    plan_json = engine->plan().to_json();
+    t2_bytes = engine->plan().host_kv_bytes + engine->plan().host_expert_bytes;
+    std::cerr << "loaded in " << engine->last_load_seconds() << " s\n";
+#endif
+  } else {
+    ink::Runtime::Options ro;
+    ro.devices = args.devices;
+    ro.mode = mode;
+    if (!args.kv.empty())
+      ro.global_kv = args.kv == "f16" ? doli::kv::Storage::F16 : doli::kv::Storage::Q8_0;
+    ro.telemetry = args.telemetry_ab > 0;
+    ro.t3_max_tokens = args.t3_max;
+    ro.threads = args.threads;
+    rt = std::make_unique<ink::Runtime>(model, ro);
+    sp = &rt->session();
+    max_ctx = rt->mode().max_ctx;
+    ubatch = rt->ubatch();
+    kv_name = doli::kv::name(rt->mode().global_kv);
+    plan_json = rt->plan_json();
+    const auto plan = doli::json::parse(plan_json);  // find() points into it
+    if (const auto* v = plan.find("host_expert_bytes")) {
+      t2_bytes = static_cast<std::size_t>(v->as_int());
+    }
+    std::cerr << "loaded in " << rt->last_load_seconds() << " s\n";
+  }
+  std::cerr << "configuration " << config << ", plan: " << plan_json << "\n";
+  // The configuration as recorded in bench/history.csv: one card is named,
+  // since device indices change when other cards are hidden.
+  std::string config_label = config;
+  const auto plan_v = doli::json::parse(plan_json);
+  if (const auto* n = plan_v.find("device_name")) {
+    config_label += " " + n->as_string();
+  }
+  auto& session = *sp;
+#ifdef DOLI_WITH_CUDA
+  auto* cuda_session = dynamic_cast<ink::CudaSession*>(sp);
+#else
+  struct NoCuda {
+    void set_position_for_timing(std::int64_t) {}
+    void set_cuda_graphs(bool) {}
+    void set_profile_layers(bool) {}
+    const std::vector<float>& last_visit_ms() const { return v; }
+    std::size_t hop_bytes_per_token(int) const { return 0; }
+    std::vector<float> v;
+  }* cuda_session = nullptr;
+#endif
+  auto* cpu_session = dynamic_cast<ink::FastCpuSession*>(sp);
+  auto set_position = [&](std::int64_t n) {
+    if (cuda_session) cuda_session->set_position_for_timing(n);
+    if (cpu_session) cpu_session->set_position_for_timing(n);
+  };
+  if (cuda_session) cuda_session->set_cuda_graphs(args.graphs);
 
   std::vector<std::int32_t> text_tokens;
   auto chunk_text = [&]() -> const std::vector<std::int32_t>& {
@@ -179,12 +263,12 @@ int main(int argc, char** argv) {
   };
   std::vector<Row> rows;
   for (std::int64_t fill : args.fill) {
-    if (fill + args.tokens + 16 >= engine.mode().max_ctx) {
-      std::cerr << "fill " << fill << " does not fit the " << args.mode << " mode\n";
+    if (fill + args.tokens + 16 >= max_ctx) {
+      std::cerr << "fill " << fill << " does not fit the " << mode << " mode\n";
       return 2;
     }
     session.reset();
-    session.set_position_for_timing(fill);
+    set_position(fill);
     for (int i = 0; i < 8; ++i) one();  // warm-up (first step captures the graphs)
     const auto t0 = std::chrono::steady_clock::now();
     for (int i = 0; i < args.tokens; ++i) one();
@@ -201,7 +285,7 @@ int main(int argc, char** argv) {
       const int reps = 16;
       double total = 0;
       for (int r = 0; r < reps + 2; ++r) {
-        session.set_position_for_timing(fill);
+        set_position(fill);
         const auto off = static_cast<std::size_t>((r * 37) % static_cast<int>(text.size() - 16));
         const auto c0 = std::chrono::steady_clock::now();
         session.decode(
@@ -214,17 +298,18 @@ int main(int argc, char** argv) {
       std::printf("        chunk %2d tokens %7.2f ms (%.2f x one step)\n", T, total / reps,
                   total / reps / ms);
     }
-    if (args.profile) {
+    if (args.profile && cuda_session) {
+      auto& cs = *cuda_session;
       const auto& hp = model.hp;
-      session.set_profile_layers(true);
+      cs.set_profile_layers(true);
       std::vector<double> sum(static_cast<std::size_t>(hp.n_slots() + 1), 0.0);
       const int n = 8;
       for (int i = 0; i < n; ++i) {
         one();
-        const auto& v = session.last_visit_ms();
+        const auto& v = cs.last_visit_ms();
         for (std::size_t k = 0; k < sum.size(); ++k) sum[k] += v[k] / n;
       }
-      session.set_profile_layers(false);
+      cs.set_profile_layers(false);
       auto range = [&](int a, int b) {
         double x = 0;
         for (int k = a; k < b; ++k) x += sum[static_cast<std::size_t>(k)];
@@ -249,7 +334,7 @@ int main(int argc, char** argv) {
     doli::telemetry::Recorder rec(ro);
     const std::int64_t fill = args.fill.empty() ? 0 : args.fill.back();
     session.reset();
-    session.set_position_for_timing(fill);
+    set_position(fill);
     std::int32_t t = 0;
     auto block = [&](bool on) {
       session.set_telemetry(on);
@@ -273,9 +358,9 @@ int main(int argc, char** argv) {
       on_sum += on;
       off_sum += off;
       ratios.push_back(on / off);
-      if (session.n_past() + 2 * (args.tokens + 4) + 16 >= engine.mode().max_ctx) {
+      if (session.n_past() + 2 * (args.tokens + 4) + 16 >= max_ctx) {
         session.reset();
-        session.set_position_for_timing(fill);
+        set_position(fill);
       }
     }
     std::sort(ratios.begin(), ratios.end());
@@ -301,7 +386,7 @@ int main(int argc, char** argv) {
     const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     prefill_tps = args.prefill / s;
     std::printf("prefill %d tokens  %.1f s  %.0f tok/s  (chunks of %d)\n", args.prefill, s,
-                prefill_tps, engine.ubatch());
+                prefill_tps, ubatch);
   }
   struct Passkey {
     long tokens = 0;
@@ -330,7 +415,7 @@ int main(int argc, char** argv) {
     co.reasoning_effort = "none";
     const auto toks = doli::tok::encode_chat(tokenizer, messages, co);
     pk.tokens = static_cast<long>(toks.size());
-    if (pk.tokens + 80 > engine.mode().max_ctx) {
+    if (pk.tokens + 80 > max_ctx) {
       std::cerr << "passkey prompt (" << pk.tokens << " tokens) does not fit the mode\n";
       return 2;
     }
@@ -352,8 +437,11 @@ int main(int argc, char** argv) {
                 pk.tokens, pk.prefill_s, static_cast<double>(pk.tokens) / pk.prefill_s,
                 pk.found ? "FOUND" : "MISSING", pk.answer.c_str());
   }
-  std::printf("hand-offs per token: %zu bytes to the core, %zu back\n",
-              session.hop_bytes_per_token(0), session.hop_bytes_per_token(1));
+  const std::size_t hop0 = cuda_session ? cuda_session->hop_bytes_per_token(0) : 0;
+  const std::size_t hop1 = cuda_session ? cuda_session->hop_bytes_per_token(1) : 0;
+  if (config == "dual") {
+    std::printf("hand-offs per token: %zu bytes to the core, %zu back\n", hop0, hop1);
+  }
 
   char when[32];
   const std::time_t now = std::time(nullptr);
@@ -364,9 +452,10 @@ int main(int argc, char** argv) {
     w.field("tool", "doli-bench");
     w.field("build", doli::build_info().git_revision);
     w.field("time", std::string(when));
-    w.field("mode", args.mode);
+    w.field("configuration", config);
+    w.field("mode", mode);
     w.field("kv", kv_name);
-    w.key("plan").raw(engine.plan().to_json());
+    w.key("plan").raw(plan_json);
     w.key("decode").begin_array();
     for (const auto& r : rows) {
       w.begin_object();
@@ -377,10 +466,10 @@ int main(int argc, char** argv) {
     }
     w.end_array();
     w.field("prefill_tokens", args.prefill);
-    w.field("ubatch", engine.ubatch());
+    w.field("ubatch", ubatch);
     w.field("prefill_tokens_per_s", prefill_tps);
-    w.field("hop_bytes_to_core", static_cast<std::uint64_t>(session.hop_bytes_per_token(0)));
-    w.field("hop_bytes_to_edge", static_cast<std::uint64_t>(session.hop_bytes_per_token(1)));
+    w.field("hop_bytes_to_core", static_cast<std::uint64_t>(hop0));
+    w.field("hop_bytes_to_edge", static_cast<std::uint64_t>(hop1));
     if (args.passkey > 0) {
       w.key("passkey").begin_object();
       w.field("prompt_tokens", static_cast<std::int64_t>(pk.tokens));
@@ -397,12 +486,11 @@ int main(int argc, char** argv) {
     const bool fresh = !fs::exists(hist);
     std::ofstream out(hist, std::ios::app);
     if (fresh)
-      out << "time,build,tool,mode,kv,fill,decode_tok_s,prefill_tokens,prefill_tok_s,t2_mib\n";
+      out << "time,build,tool,mode,kv,fill,decode_tok_s,prefill_tokens,prefill_tok_s,t2_mib,config\n";
     for (const auto& r : rows) {
-      out << when << ',' << doli::build_info().git_revision << ",doli-bench," << args.mode << ','
+      out << when << ',' << doli::build_info().git_revision << ",doli-bench," << mode << ','
           << kv_name << ',' << r.fill << ',' << 1000.0 / r.ms_per_token << ',' << args.prefill
-          << ',' << prefill_tps << ','
-          << ((engine.plan().host_kv_bytes + engine.plan().host_expert_bytes) >> 20) << '\n';
+          << ',' << prefill_tps << ',' << (t2_bytes >> 20) << ',' << config_label << '\n';
     }
   }
   return args.passkey > 0 && !pk.found ? 1 : 0;

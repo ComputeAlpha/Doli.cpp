@@ -1,11 +1,14 @@
 // Chat turns against the real LLM engine (label gpu): prefix reuse through
 // the real chat template, cancellation within a token, an engine killed
 // mid-turn, run aggregates from real frames, and replay. Needs both cards
-// and the models in ~/models (deploy/models.md); a database (deploy/postgres.md).
+// (or DOLI_TEST_LLM_ARGS="--devices ...") and the models in ~/models
+// (deploy/models.md); a database (deploy/postgres.md).
 
 #include <gtest/gtest.h>
 
+#include <cstdlib>
 #include <fstream>
+#include <sstream>
 #include <signal.h>
 
 #include <future>
@@ -44,6 +47,16 @@ class EngineTurn : public ::testing::Test {
     cfg_.engines.log_dir = dir_.path() / "logs";
     cfg_.engines.runs_dir = dir_.path() / "runs";
     cfg_.engines.aux.enabled = false;
+    // DOLI_TEST_LLM_ARGS: extra engine arguments, space-separated, e.g.
+    // "--devices cpu --mode 32k" to run these turns in another hardware
+    // configuration (qwen4 spec 17.1).
+    if (const char* extra = std::getenv("DOLI_TEST_LLM_ARGS")) {
+      std::istringstream in(extra);
+      for (std::string a; in >> a;) {
+        if (a == "cpu") slow_ = 8;  // decode about 6x slower than on the cards
+        cfg_.engines.llm.args.push_back(a);
+      }
+    }
     settings_ = std::make_unique<SettingsStore>(cfg_.db_conninfo);
     settings_->load();
     // Greedy, short answers: the tests compare runs.
@@ -92,6 +105,7 @@ class EngineTurn : public ::testing::Test {
 
   test::TempDir dir_;
   std::unique_ptr<test::TempDatabase> tdb_;
+  int slow_ = 1;  // generation waits scale by this (the CPU configuration)
   Config cfg_ = default_config();
   std::unique_ptr<db::PgConnection> conn_;
   std::unique_ptr<SettingsStore> settings_;
@@ -145,7 +159,7 @@ TEST_F(EngineTurn, CancelWithinATokenThenContinue) {
         for (const auto& e : t->events()) n += e.first == "token";
         return n >= 20;
       },
-      120s));
+      120s * slow_));
   const std::size_t before = t->events().size();
   std::printf("[before the cancel: %zu reasoning bytes; reasoning starts: %s]\n", t->text("reasoning").size(),
               t->text("reasoning").substr(0, 200).c_str());
@@ -174,7 +188,7 @@ TEST_F(EngineTurn, CancelWithinATokenThenContinue) {
 TEST_F(EngineTurn, EngineKilledMidTurnRecoversWithoutServerRestart) {
   const auto chat = new_chat();
   auto t = turn(chat, "Count from 1 to 1000, one number per line, nothing else.", 4000);
-  ASSERT_TRUE(t->wait_event("token", 120s));
+  ASSERT_TRUE(t->wait_event("token", 120s * slow_));
   const auto pid = supervisor_->get("llm")->status().pid;
   const auto t0 = Clock::now();
   ::kill(pid, SIGKILL);

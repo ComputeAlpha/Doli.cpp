@@ -190,7 +190,7 @@ TEST_F(Spec, GreedyLoopMatchesPlainDecoding) {
   mtp::CudaDrafter::Options dopt;
   dopt.max_ctx = s.max_ctx();
   mtp::CudaDrafter d(*dm_, engine.head_model(), dopt);
-  const auto greedy = [](const ink::CudaSession::TopK& t) { return t.ids[0]; };
+  const auto greedy = [](const doli::graph::TopK& t) { return t.ids[0]; };
   const int n_gen = 48;
 
   std::vector<std::int32_t> plain;
@@ -228,7 +228,7 @@ TEST_F(Spec, GreedyLoopMatchesPlainDecoding) {
 TEST_F(Spec, InjectionLargerThanDrafterUbatch) {
   ink::Engine engine(*target_, engine_options());
   auto& s = engine.session();
-  const auto greedy = [](const ink::CudaSession::TopK& t) { return t.ids[0]; };
+  const auto greedy = [](const doli::graph::TopK& t) { return t.ids[0]; };
   const int n_gen = 32;
   auto run = [&](int drafter_ubatch) {
     mtp::CudaDrafter::Options dopt;
