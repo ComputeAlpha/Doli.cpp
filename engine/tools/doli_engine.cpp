@@ -299,6 +299,12 @@ class LlmRole final : public Role {
   explicit LlmRole(const Args& a) : args_(a) {
     const auto t0 = Clock::now();
     file_ = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(a.model));
+    // The file's architecture picks the graph (spec qwen4 4); one this build
+    // does not ship is a load failure (exit 3), never a fallback.
+    if (const auto arch = file_->require_string("general.architecture"); arch != "inkling2_loop") {
+      throw std::runtime_error("architecture '" + std::string(arch) +
+                               "' is not supported by this build (supported: inkling2_loop)");
+    }
     model_ = std::make_unique<ink::Model>(ink::Model::load(*file_));
     tok_ = std::make_unique<doli::tok::Tokenizer>(doli::tok::Tokenizer::from_gguf(*file_));
     if (!a.shm.empty() || !a.runs.empty()) {

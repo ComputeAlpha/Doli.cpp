@@ -13,9 +13,12 @@
 // session reports head_device() == -1 and a null stream, and its features
 // (if any) are host pointers.
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
+#include <stdexcept>
 #include <vector>
 
 #include "graph/session.h"
@@ -67,6 +70,23 @@ class DecodeSession : public Session {
   // empty vector.
   virtual const std::vector<telemetry::TokenFrame>& frames() const noexcept = 0;
   virtual void set_telemetry(bool on) = 0;
+
+  // Rewind points (spec qwen4 8.2). A snapshot holds the sequence state at
+  // the session's current position, in host memory; restore() returns the
+  // session to that position and drops every later one. Only a session
+  // whose state can be saved supports it (Inkling's cannot, main 5.8): the
+  // others return null from snapshot(). A snapshot is restored only into the
+  // session that took it.
+  class Snapshot {
+   public:
+    virtual ~Snapshot() = default;
+    virtual std::int64_t position() const noexcept = 0;
+    virtual std::size_t bytes() const noexcept = 0;
+  };
+  virtual std::unique_ptr<Snapshot> snapshot() { return nullptr; }
+  virtual void restore(const Snapshot& /*s*/) {
+    throw std::logic_error("this session cannot restore a snapshot");
+  }
 };
 
 }  // namespace doli::graph

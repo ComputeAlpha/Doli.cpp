@@ -73,39 +73,47 @@ Unchanged from main 2 except where noted.
 
 ## 3. Model facts: Qwen4-35B-A3B
 
-Every row is **[verify]** until `doli-inventory` has read the files (Q0).
+**[verified Q0 2026-12-17]** Every row was checked against the GGUF files (`doli-inventory`), the official `config.json` and model card, and llama.cpp b13415's `src/models/qwen4exp.cpp`, the oracle (Q0 report: `docs/reports/q0-foundation.md`). Rows that changed are marked *corrected*. GGUF architecture name: `qwen4exp`.
 
 | Property | Value |
 |---|---|
-| Parameters | About 35B backbone with about 3.3B active per token, plus a 20B n-gram embedding table and a 2B MTP module (56.8B stored) |
+| Parameters | 35B with about 3B active per token, plus a 20B n-gram embedding table and a 2B MTP module |
 | Layers | 40: the block "3 Gated DeltaNet layers, then 1 Qwen Sparse Attention (QSA) layer" repeated 10 times. QSA layers are 3, 7, …, 39 (0-based) |
 | Hidden size | 2,048 |
-| MoE | 256 routed experts per layer, 8 routed per token, plus 1 shared expert; expert intermediate size 512 |
-| Gated DeltaNet (GDN) | 32 value heads, 16 query/key heads, head dimension 128; fixed-size recurrent state, about 60 MiB in FP32 for all 30 layers (2 MiB per layer) |
-| QSA | 16 query heads, 2 KV heads, head dimension 256. Each query attends to the top 512 blocks of 4 tokens (2,048 tokens) plus the current partial block |
-| QSA indexer | 4 query heads, 1 key head, key dimension 128, one pooled key per 4-token block |
-| N-gram embeddings | A table of 160,003,584 rows × 128 values, indexed by hashed bigrams and trigrams, read at layer 2 and folded into the residual through a gated projection and a short convolution |
-| Residual path | Gated residual reads over four branches, each RMS-normalised before mixing |
-| MTP | One MTP layer, trained for several draft steps (served as 3 draft tokens by vLLM) |
-| Vision | 27-layer encoder, shipped as a separate mmproj file (about 0.84 GiB in F16) |
-| Vocabulary | 248,320 (padded) |
+| MoE | 256 routed experts per layer, 8 routed per token (softmax over all 256, then the 8 weights renormalised), plus 1 shared expert with its own sigmoid gate (`ffn_gate_inp_shexp`, one value per token); expert intermediate size 512, SiLU-gated |
+| Gated DeltaNet (GDN) | 32 value heads, 16 query/key heads, head dimension 128; one fused `attn_qkv_gate` projection (q, k, v and the output gate z); causal convolution of kernel 4 over the 8,192 q/k/v channels; L2-normalised q and k; decay `-exp(A)·softplus(α + dt_bias)`, `β = sigmoid`; RMS-normed output with a **sigmoid** gate (Qwen3-Next uses SiLU). State 2 MiB per layer in FP32, 60 MiB for all 30 layers, plus 3 × 8,192 convolution values per layer |
+| QSA | 16 query heads, 2 KV heads, head dimension 256. The query projection holds query and output gate interleaved per head (sigmoid gate on the attention output); RMS norm on q and k per head. Each query attends to the top 512 blocks of 4 tokens (2,048 tokens) plus its own incomplete block (up to 3 tokens). Nothing else is forced in: no sink and no local window |
+| Positions *(corrected)* | Interleaved M-RoPE ("IMRoPE"), rotating 64 of the 256 head dimensions (partial rotary factor 0.25), sections [11, 11, 10] pairs for time, height and width, base 10,000,000. Text tokens use the same position on all three axes. The indexer's queries and pooled keys are rotated the same way |
+| QSA indexer | 4 query heads, 1 key head, key dimension 128. A block's key is the mean of its 4 tokens' raw keys, then RMS-normed, then rotated at the block's first position. Score = Σ over the 4 heads of ReLU(q·k) / √128, unweighted. Blocks become visible when complete; the top 512 visible blocks are selected per query |
+| N-gram embeddings *(corrected)* | A table of 160,003,584 rows × 128 values in 16 hash heads (8 for bigrams, 8 for trigrams, about 10M rows each), read at the input of layer **1** (0-based; the model card's "layer 2" counts from 1). Each token gathers 16 rows (2,048 values), which go through a key and a value projection; a per-stream gate (signed square root of a scaled dot product with the residual, then sigmoid) scales the value; a depthwise causal convolution (kernel 4, dilation 3, over 4 × 2,048 channels, SiLU) runs on the gated value; both are added to the residual. Convolution history: 9 positions × 8,192 values |
+| Residual path *(corrected)* | Hyper-connections: 4 residual streams of 2,048, rank 256. Before the token mixer and before the MoE of each layer, the streams are RMS-normed per stream, a low-rank bottleneck (8,192 → 256, SiLU, → 8,192) gates them with a sigmoid, and their mean is the block input; the block output is added back to every stream with its own weight 2·sigmoid(inject). The final mixer replaces the output norm. The residual is 8,192 values per token |
+| MTP | One block (a QSA layer with its own indexer, plus a 256-expert MoE), fed by `eh_proj([RMS(embedding(next token)); RMS(trunk residual)])` per stream; it **uses the main model's embedding table and LM head** (`mtp_use_dedicated_embeddings = false`). Trained for several steps; each step feeds its own residual to the next. Updated by Qwen on 2026-12-07 (mean accepted length 2.5 → 3.1 at 3 draft tokens in Unsloth's measurement) |
+| Vision | 27-layer encoder, width 1,152, 16 heads, FFN 4,304 (GELU, tanh form), LayerNorm with bias; patch 16 with 2 temporal slices; learned 48 × 48 position grid, bilinearly resized; 2D rotary positions in every block; 2 × 2 merge to a 2-layer MLP projector (`qwen3vl_merger`) to 2,048. No deepstack. Separate mmproj file, 0.84 GiB in F16 |
+| Vocabulary | 248,320 (padded). Pre-tokenizer `qwen4`: the Qwen3.5 split pattern (Qwen2's with combining marks `\p{M}` kept in letter runs) and **ignore_merges** (a pre-token that is itself a vocabulary entry is not merged further). EOS `<\|im_end\|>` 248046; the n-gram reset token is 248044; image token 248056 |
 | Context | 1,048,576 tokens native |
-| KV cache | Trained for an NVFP4 KV cache; FP8 indexer keys |
+| KV cache *(corrected)* | Neither the model card nor the configuration says the model was trained for an NVFP4 KV cache or FP8 indexer keys. The KV precision is Doli's choice and its quality is measured (6.4) |
 | Licence | Apache 2.0 |
 
 ### 3.1 Files
 
+**[decision 2026-12-17]** ggml-org's `Qwen4-35B-A3B-Q4_K_M`, merged into **one file** with `llama-gguf-split --merge` (open decision 1 in section 15, closed). Reasons, against Unsloth's `UD-Q4_K_M`:
+
+- ggml-org splits by size only: shard 1 holds only metadata and the other two cut across tensors, so merging loses nothing. Unsloth's split has one purpose, to keep the n-gram table in its own file so it can be swapped for a more precise one. Doli can offer the same as an optional override flag later, without two files.
+- ggml-org's routed experts are all Q4_K: 16.9 GiB. Unsloth's are a mix of Q4_K, IQ4_XS, Q5_K and Q6_K tuned with an imatrix: 19.3 GiB, which would put 2.4 GiB more experts in host RAM and need an IQ4_XS kernel. The n-gram table is IQ4_NL in both.
+- The cost is no imatrix. If the Q1 oracle comparison shows a quality gap that matters, Unsloth's file is the fallback; the engine reads either.
+
 | File | Size | Notes |
 |---|---|---|
-| Qwen4-35B-A3B Q4_K_M GGUF | about 33.1 GiB | **[decision 2026-12-11]** Q4_K_M. Reported header breakdown: routed experts 18.16 GiB, everything else 1.79 GiB, n-gram table (`per_layer_token_embd.weight`, Q5_0) 13.11 GiB. Which publisher's build (ggml-org single file, or Unsloth's two-shard `UD-Q4_K_M`) is an open decision (15) |
-| MTP head GGUF | 1.29 GB (Q4_K_M) or 2.02 GB (Q8_0) | Separate file |
-| mmproj GGUF | about 0.84 GiB (F16) | Separate file |
+| `qwen4/Qwen4-35B-A3B-Q4_K_M.gguf` (merged from 3 shards) | 30.63 GiB of tensors | Routed experts Q4_K 17,280 MiB; attention, GDN, shared experts, router and hyper-connections (Q8_0, BF16, F32) 2,066 MiB; LM head Q8_0 515 MiB; token embeddings Q8_0 515 MiB; n-gram table (`per_layer_token_embd.weight`) **IQ4_NL** 10,987 MiB *(corrected: was Q5_0, 13.11 GiB)* |
+| `qwen4/mtp-Qwen4-35B-A3B-Q8_0.gguf` | 1.87 GiB | ggml-org sidecar, updated MTP of 2026-12-07. The MTP block is 873 MiB; the rest is copies of the embedding table and LM head, which Doli does not load (the main model's are shared). Q4_0 sidecar: 1.01 GiB |
+| `qwen4/mmproj-F16.gguf` | 0.84 GiB | Unsloth's F16 projector (ggml-org ships Q8_0 only) |
 
-Derived sizes **[estimate]**:
+Derived sizes:
 
-- One routed expert: 18.16 GiB / (40 × 256) = **1.82 MiB**. One layer's routed experts: **465 MiB**.
-- Expert bytes read per token: 40 × 8 × 1.82 MiB = 581 MiB, plus the shared experts.
-- One n-gram row: 128 values in Q5_0 (4 blocks of 22 bytes) = 88 bytes. 160,003,584 rows × 88 bytes = 13.11 GiB, which matches the header.
+- One routed expert: 17,280 MiB / (40 × 256) = **1.69 MiB**. One layer's routed experts: **432 MiB**.
+- Expert bytes read per token: 40 × 8 × 1.69 MiB = 540 MiB, plus the shared experts (1 MiB per layer).
+- The VRAM core (experts, base weights, LM head) is **19,861 MiB** *(was 20,440)*; the token embeddings stay in host RAM as for Inkling.
+- One n-gram row: 128 values in IQ4_NL (4 blocks of 18 bytes) = 72 bytes. A token gathers 16 rows: 1.1 KB.
 
 ### 3.2 KV cache and state arithmetic
 
@@ -121,7 +129,11 @@ At 1M in NVFP4 the two parts are very different in size: the K/V rows are 5,760 
 
 vLLM reports about 8 GiB of NVFP4 cache per 1M tokens, which would be 2,048 MiB at 256K. The computed figure is lower; the difference is expected to be allocation granularity. The planner uses measured sizes.
 
-Fixed-size state: GDN 60 MiB (FP32), plus the n-gram convolution state (small).
+Fixed-size state: GDN 60 MiB (FP32), GDN convolution history 2.8 MiB (30 layers × 3 × 8,192), n-gram convolution history 0.3 MiB (9 × 8,192) **[verified Q0]**.
+
+The indexer needs only the pooled key of each complete block, plus the raw keys of the current incomplete block (at most 3). llama.cpp stores a raw and a pooled slot for every token; Doli's layout follows the table above.
+
+**The MTP block keeps a cache too [verified Q0]:** it is a QSA layer with its own indexer, so the drafter adds one layer's cache at the same size per token: 152 MiB at 256K in NVFP4, 608 MiB at 1M.
 
 **Consequence for speed.** QSA reads 2,048 selected tokens per query whatever the context length, so decode attention cost is flat. Only the indexer scan grows: at 256K it reads 65,536 block keys per layer, about 84 MB per token over all 10 layers in FP8; at 1M, 262,144 keys per layer and about 335 MB per token **[estimate]**.
 
@@ -162,7 +174,7 @@ Rule: **share the leaves, specialise the graph.** Kernels, loaders, samplers and
 | `placement/` | Shared device, budget and plan-JSON types; a Qwen4 planner with per-expert tiers (6.2). The Inkling planner keeps its behaviour |
 | `kv/` | NVFP4 row storage; per-block indexer keys; session parking (8.3) |
 | `chat/` (new) | Per-model chat format: prompt rendering, output channel parser, tool-call grammar, turn-closing tokens, image placeholder (section 9) |
-| `tokenizer/` | Qwen4 vocabulary and pre-tokenizer **[verify]** `tokenizer.ggml.pre`; the Qwen2 splitter already exists for the aux models |
+| `tokenizer/` | Qwen4 vocabulary and pre-tokenizer `qwen4` **[verified Q0]**: the Qwen2 splitter (already there for the aux models) with combining marks in letter runs, plus ignore_merges (section 3) |
 | `mtp/` | A second drafter kind for the built-in MTP layer (section 8.4) |
 | `vision/` | Qwen4 encoder and projector (section 10) |
 | `telemetry/` | Frame version 2 (section 12) |
@@ -178,8 +190,8 @@ Every kernel gets a unit test against the CPU reference, as in main 5.9.
 | GDN decode step | Per head: decay and rank-1 update of the state, then the read. Bandwidth-light (2 MiB of state per layer) |
 | GDN chunked prefill | Chunkwise-parallel form of the delta rule, so a 1,024-token chunk does not run 1,024 sequential updates. Also serves speculative verification (8.4) |
 | QSA indexer | Scores every block key for each query (a small GEMM over FP8 keys), then selects the top 512 blocks per query |
-| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positional scheme **[verify]** |
-| KV rows in NVFP4 | Encode on store, decode on read. The quantiser must match the reference implementation **[verify]** |
+| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positions: interleaved M-RoPE on 64 of 256 dimensions (section 3) **[verified Q0]** |
+| KV rows in NVFP4 | Encode on store, decode on read. There is no reference quantiser to match **[verified Q0]**: the model is not documented as trained for an NVFP4 cache (section 3), and llama.cpp stores K/V at the precision it is given. Doli's quantiser is judged by output quality against FP16 rows (6.4) |
 | N-gram path | Gated projection and short convolution on the GPU; hashing and row gather on the CPU (6.5) |
 | Gated residual read | RMS norm of four branches and the mix, fused |
 
@@ -193,6 +205,8 @@ Per-architecture rule as in main 5.2: FP16 tensor-core paths on both cards; INT8
 
 The Q4_K_M core (experts plus everything else) is 19.96 GiB = 20,440 MiB. The budget is 20,244 MiB before KV, scratch and the drafter. **[decision 2026-12-11]** Q4_K_M is kept, and part of the experts live in host RAM.
 
+**Measured in Q0:** the chosen file's core (routed experts 17,280, other trunk weights 2,066, LM head 515) is **19,861 MiB**, 579 MiB less than estimated. It still does not fit once KV, scratch and the drafter are counted, so the design stands; the tables in 6.6 are estimates to be recomputed by the Q3 planner from these sizes (with 1.69 MiB experts, the same shortfall leaves about 8% more experts resident).
+
 ### 6.2 Tiers
 
 | Tier | Location | Used for |
@@ -205,7 +219,7 @@ The Q4_K_M core (experts plus everything else) is 19.96 GiB = 20,440 MiB. The bu
 
 **New: per-expert placement.** The Inkling planner moves a whole layer's expert tensor. With 465 MiB per layer and a shortfall of a few GiB, the Qwen4 planner ranks individual experts (1.82 MiB each) by expected use and keeps the most used in VRAM.
 
-- **Initial ranking:** a usage table from a calibration run over the evaluation prompts, including code and tool-call prompts (`doli-calibrate --usage`, stored in `bench/calibration/`).
+- **Initial ranking:** a usage table from a calibration run over the evaluation prompts, including code and tool-call prompts (`doli-calibrate --usage`, stored in `bench/calibration/`). It ranks on the routing of **generated tokens**: Q0 measured that prompt-token routing does not predict decode routing.
 - **Re-ranking:** the server's expert-usage aggregates (main 6.2) feed an updated table. Experts move between tiers only between requests, never during a token (main 5.5, rule 2).
 - **Titan V rule:** every layer placed on the Titan V keeps all its experts in VRAM. Its link is too slow to stream experts during prefill.
 
@@ -221,7 +235,7 @@ Which path each layer uses comes from the calibrated cost table (`doli-calibrate
 Decode cost model **[estimate]**, for the plan in 6.6 (4.7 GiB of experts in host RAM, all in the 3080 Ti's 24 layers):
 
 - Uniform routing (worst case): 42% of those layers' routed experts are cold, about 81 expert evaluations and 147 MiB of weights per token.
-- With usage-ranked placement the cold share of accesses is lower than the cold share of bytes. How much lower is measured in Q0.
+- With usage-ranked placement the cold share of accesses is lower than the cold share of bytes. **Measured in Q0:** ranked by the routing of *generated* tokens (other prompts, held out), 60% resident on those layers leaves 17% of decode accesses cold (uniform: 40%), about 33 expert evaluations per token instead of 81; a ranking from prompt tokens does no better than uniform (`docs/reports/q0-foundation.md`).
 - CPU time at 30–60 GB/s effective: 2.5–5 ms per token in the worst case, plus about 24 round trips at roughly 50 µs each.
 - The same 147 MiB through T2 at about 12 GB/s would take about 12 ms, so T3 is the expected choice.
 
@@ -229,7 +243,7 @@ Decode cost model **[estimate]**, for the plan in 6.6 (4.7 GiB of experts in hos
 
 Both modes store K/V rows as NVFP4 and indexer keys as FP8. Reasons for the format:
 
-- The model is trained for an NVFP4 cache, so this should cost no quality **[verify]** (A/B against FP16 on the evaluation set, as M1.3 did for 8-bit).
+- *(corrected Q0)* The model is **not** documented as trained for an NVFP4 cache, so the format's quality cost is unknown. The A/B against FP16 rows on the evaluation set (as M1.3 did for 8-bit) is a gate, not a formality: if NVFP4 fails it, 8-bit rows are the fallback (2,800 MiB at 256K, about 1.3 GiB fewer resident experts).
 - Attention decodes only 2,048 rows per query, so the format's decode cost is negligible.
 
 **`256k` mode: everything in VRAM.** 1,520 MiB **[estimate]**. No host reads on the attention path.
@@ -274,7 +288,7 @@ Prefill at long context reads more: a 1,024-token chunk selects up to 2,048 rows
 | Server, PostgreSQL, desktop | about 6 GiB |
 | **Total** | **about 42 GiB of 64 GiB** in `1m` mode with the parking budget full; about 37 GiB in `256k` mode |
 
-The n-gram lookup hashes each token's bigram and trigram on the CPU (hash function **[verify]**), gathers the rows and uploads them with the token, in the same way the embedding table is handled for Inkling. After weights are uploaded, their file ranges are dropped from the page cache so the 33 GiB file does not occupy RAM twice.
+The n-gram lookup hashes each token's bigram and trigram on the CPU **[verified Q0]**: with `t0` the token and `t1`, `t2` its predecessors, `h_n = XOR_{j<n} (t_j · m_j)` in wrapping 64-bit arithmetic (`m` = `ple.layer_multipliers`), and the row of head `i` is `h_n mod vocab_i + offset_i`. A missing predecessor, or anything at or before an EOS (token 248044) in the window, reads as 248044; image positions hash as the image token 248056, gathers the rows and uploads them with the token, in the same way the embedding table is handled for Inkling. After weights are uploaded, their file ranges are dropped from the page cache so the 33 GiB file does not occupy RAM twice.
 
 ### 6.6 Planned placement at 256K **[estimate]**
 
@@ -374,7 +388,7 @@ Snapshots to disk for restart (main 13, item 2) stay deferred.
 
 **[decision 2026-12-11]** In scope.
 
-- The MTP layer drafts from the main model's last hidden state; whether it uses the main embedding table and LM head is **[verify]**. It runs on the 3080 Ti next to the head.
+- The MTP layer drafts from the main model's last residual (all 4 hyper-connection streams, 8,192 values, before the final mixer) and the next token's embedding. It **uses the main embedding table and LM head [verified Q0]** (`mtp_use_dedicated_embeddings = false`), so only its 873 MiB block (Q8_0) is loaded. It is a QSA layer with its own cache (3.2). Each further draft step feeds the block's own output residual back as its input. It runs on the 3080 Ti next to the head.
 - The existing draft-and-verify loop and its adaptive draft length are reused (main 5.7). Each verified token still reads close to a full set of routed experts, so short drafts (1–3) are expected to win.
 - **Partial acceptance without a second pass:** `verify` runs the GDN layers in the chunkwise form from the pre-chunk state and does not write the state. `commit(n_keep)` applies only the kept tokens' updates. QSA rows beyond the kept tokens are truncated. The convolution state rolls back from its input history, as today.
 - The drafter costs about 1.2 GiB of VRAM that would otherwise hold experts (6.6). The loop reports measured speed-up; when it stays below 1.0 the engine reports that the drafter should be disabled at the next start.
@@ -401,7 +415,7 @@ Snapshots to disk for restart (main 13, item 2) stay deferred.
 
 One implementation per format, behind one interface:
 
-- **Render:** OpenAI-shaped messages, tools and reasoning options to prompt text, written directly from the Jinja template in the GGUF and matched against llama.cpp's rendering, as was done for Inkling. Qwen4's template, reasoning controls and tool-call syntax are **[verify]** from the file.
+- **Render:** OpenAI-shaped messages, tools and reasoning options to prompt text, written directly from the Jinja template in the GGUF and matched against llama.cpp's rendering, as was done for Inkling. Qwen4's template, reasoning controls and tool-call syntax **[verified Q0]**: ChatML turns (`<|im_start|>role\n … <|im_end|>\n`, roles system, user, assistant, tool); the template always opens with a system turn `Reasoning effort is set to E.` (E = `xhigh`, `high` (default), `low` or `off`; `enable_thinking=false` means `off`), followed by the tool declarations, and a caller's own system message becomes a second system turn after it, so the effort line and tool list form a stable prefix ahead of the agent's system prompt; assistant turns are `<think>reasoning</think>content` and reasoning is kept in history by default (`preserve_thinking`), which helps prefix reuse; the generation prompt is `<|im_start|>assistant\n<think>`, plus `</think>` when the effort is `off`. Tool calls use the Qwen3-Coder XML form `<tool_call>\n<function=NAME>\n<parameter=ARG>\nVALUE\n</parameter>\n</function>\n</tool_call>`, with string values unquoted and others as JSON; arguments must be an object. Tool results are `tool` turns. Images are `<|vision_start|><|image_pad|><|vision_end|>`. Message text is tokenized without special tokens. Recommended sampling: thinking temperature 1.0, top-p 0.95, top-k 20; non-thinking 0.7, 0.8, 20 with presence penalty 1.5.
 - **Output parser:** splits the token stream into channels (`reasoning`, `text`, `tool_call`) as it is generated. The Inkling parser moves from `server/chat/output_parser` into this module.
 - **Grammar:** the tool-call constraint (JSON syntax and declared tool name within the top-32 candidates) in the format's own syntax.
 - **Turn recipe:** the tokens that close a turn and the image placeholder, so prefix reuse works without the client knowing the format.
@@ -473,7 +487,7 @@ Limits on the VS Code side, from its documentation:
 
 ## 10. Vision
 
-- Qwen4's encoder (27 layers) and projector, from the separate mmproj file. Geometry, resolution handling and positional scheme are **[verify]**.
+- Qwen4's encoder (27 layers) and projector, from the separate mmproj file. Geometry and positional scheme **[verified Q0]**: 16-pixel patches, so one image token per 32 × 32 pixels after the 2 × 2 merge; a learned 48 × 48 position grid resized bilinearly to the image's patch grid; 2D rotary positions (head dimension 72, base 10,000) in every block (section 3). Resolution limits come from llama.cpp's preprocessing and are matched against it in Q6. The encoder is the same family as Inkling's (`qwen3vl_merger` against Inkling's own projector), so most of `vision/` carries over.
 - First implementation on the CPU in FP32, held to llama.cpp's CPU encoder by the same cosine criterion as main 5.9.
 - Coding agents send screenshots, which are larger than the photo used for Inkling's timings, and CPU encoding time grows with the square of the token count. The server caps image size per request (configurable). A GPU port is decided after measuring a 1920×1080 screenshot **[decision pending measurement]**; the VRAM for it would come from experts.
 - Encodings are cached by image hash, as today.
@@ -517,10 +531,10 @@ Absolute numbers are set after the Q0 baselines, as in main 11. The estimates sh
 
 | Metric | Target |
 |---|---|
-| Decode at 256k mode | Floor: the best tuned llama.cpp result on these two cards with the same file, measured in Q0. Expectation **[estimate]**: 70–90 tok/s without the drafter. Basis: about 2.0 GB of weights read per token against Inkling's 3.4 GB at 13.1 ms, plus 3–6 ms for cold experts |
+| Decode at 256k mode | Floor: the best tuned llama.cpp result on these two cards with the same file, measured in Q0: **47.3 tok/s at 256K depth** (llama.cpp b13415; 77.4 at 32K, 92.9 at empty with the whole model in VRAM; `docs/reports/q0-foundation.md`). Expectation **[estimate]**: 70–90 tok/s without the drafter. Basis: about 2.0 GB of weights read per token against Inkling's 3.4 GB at 13.1 ms, plus 3–6 ms for cold experts |
 | Decode slowdown with fill | ≤ 1.5 ms per token from empty to 256K **[estimate]** (indexer scan and block selection only) |
 | Decode at 1M fill, `1m` mode | ≤ 6 ms per token slower than empty **[estimate]** (indexer over 1M, plus host reads), which is roughly 50–60 tok/s if the 256K expectation holds. Below the roll-out point: within noise of `256k` mode |
-| Prefill | ≥ 1,200 tok/s at any fill up to 256K **[estimate]**; a cold 256K prompt in under 4 minutes |
+| Prefill | ≥ 1,200 tok/s at any fill up to 256K **[estimate]**; a cold 256K prompt in under 4 minutes. llama.cpp in Q0: 2,941 tok/s cold at 4K, 1,686 at 32K depth, 902 at 128K, 466 at 256K |
 | Prefill beyond 256K, `1m` mode | Reported, not targeted. Expectation **[estimate]**: a cold 1M prompt takes 15–30 minutes, so the mode is meant for contexts that grow over a session or resume from a snapshot, not for cold loads |
 | Time to first token, warm | New tokens only; a diverged prompt resumes from a snapshot; a parked session resumes in under 0.5 s plus new tokens |
 | Speculative decoding | Measured net speed-up > 1.0, or reported for disabling |
@@ -568,7 +582,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 
 | Risk | Mitigation |
 |---|---|
-| Expert usage is flat, so the cold experts take close to the worst-case share of accesses | Q0 measures it before any kernel is written. Levers: run without the drafter (81% resident), NVFP4 cache already assumed, a smaller quant for the coldest experts only |
+| Expert usage is flat, so the cold experts take close to the worst-case share of accesses | Q0 measured it: flat when ranked on prompt tokens, concentrated when ranked on generated tokens (a third of the uniform cold share at 70–80% resident), so the ranking uses generated tokens. Levers: run without the drafter (81% resident), NVFP4 cache already assumed, a smaller quant for the coldest experts only |
 | CPU round trips cost more than estimated, or interfere with the CUDA driver threads | Calibrated cost table chooses T2 or T3 per layer; fixed pinned pool (7.4); graphs split only where needed |
 | Chunkwise GDN and chunked QSA do not reach the prefill target on the Titan V | The cost table can move a layer to the 3080 Ti; snapshots and parking reduce how often cold prefill is paid |
 | NVFP4 KV on cards without FP4 hardware is slow to encode, or its quantiser cannot be matched | 8-bit rows (2,800 MiB) as fallback, at the cost of about 1.3 GiB of resident experts |
@@ -587,7 +601,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 
 ### Open decisions
 
-1. Which Q4_K_M build: ggml-org's single file or Unsloth's `UD-Q4_K_M` shards. Affects the tensor types and whether split-file loading is needed.
+1. ~~Which Q4_K_M build~~ Closed in Q0 [decision 2026-12-17]: ggml-org's Q4_K_M merged into one file (3.1); no split-file loading is needed.
 2. Whether `1m` becomes the default mode (6.7).
 3. Whether a second API format (Anthropic Messages or Responses) is added for VS Code, after V0 shows what Chat Completions loses.
 4. GPU vision port (section 10).

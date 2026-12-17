@@ -89,8 +89,9 @@ def prompt_text(url, case):
     body = {"messages": render_messages(case)}
     if "tools" in case:
         body["tools"] = case["tools"]
-    if "reasoning_effort" in case:
-        body["chat_template_kwargs"] = {"reasoning_effort": case["reasoning_effort"]}
+    kwargs = {k: case[k] for k in ("reasoning_effort", "enable_thinking") if k in case}
+    if kwargs:
+        body["chat_template_kwargs"] = kwargs
     return post(url, "/apply-template", body)["prompt"]
 
 
