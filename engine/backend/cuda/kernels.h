@@ -27,6 +27,12 @@ struct Weight {
   std::size_t row_stride = 0;
   const void* data = nullptr;
   std::size_t expert_stride = 0;
+  // Tensor-core GEMM (prefill): split the activations into a high and a low
+  // FP16 part as well (one more MMA per tile) and sum each K block in IEEE
+  // f32, for f32-level results (about 5e-7 of the output scale, FP16: 2e-4).
+  // Qwen4 sets it: its routing amplifies FP16 activation rounding beyond the
+  // main 5.9 bands (docs/reports/q2-cuda-kernels.md).
+  bool split_x = false;
 };
 
 // True for the weight types the matmul kernels decode.

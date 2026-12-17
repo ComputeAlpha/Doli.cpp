@@ -186,16 +186,18 @@ Every kernel gets a unit test against the CPU reference, as in main 5.9.
 
 | Kernel | Notes |
 |---|---|
-| Q4_K and Q6_K mat-vec and tensor-core GEMM | The Inkling file holds no Q4_K tensors, and the CUDA matmul covers NVFP4, Q5_K and Q8_0 today. The exact type set comes from the Q0 inventory. Same approach as M1.5: weights split into FP16 parts that represent them exactly |
-| GDN decode step | Per head: decay and rank-1 update of the state, then the read. Bandwidth-light (2 MiB of state per layer) |
+| Q4_K and Q6_K mat-vec and tensor-core GEMM | The Inkling file holds no Q4_K tensors, and the CUDA matmul covers NVFP4, Q5_K and Q8_0 today. The exact type set comes from the Q0 inventory. Same approach as M1.5: weights split into FP16 parts that represent them exactly. **[done Q2]** Q4_K added; the chosen file has no Q6_K tensors, so none was built. For Qwen4 the prefill GEMM also splits the activations (`cuda::Weight::split_x`, below) |
+| GDN decode step | Per head: decay and rank-1 update of the state, then the read. Bandwidth-light (2 MiB of state per layer). **[done Q2]** `gdn_recurrence`: one block per value head, the state row in registers; it also runs prefill, token by token, until Q4's chunked form |
 | GDN chunked prefill | Chunkwise-parallel form of the delta rule, so a 1,024-token chunk does not run 1,024 sequential updates. Also serves speculative verification (8.4) |
-| QSA indexer | Scores every block key for each query (a small GEMM over FP8 keys), then selects the top 512 blocks per query |
-| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positions: interleaved M-RoPE on 64 of 256 dimensions (section 3) **[verified Q0]** |
+| QSA indexer | Scores every block key for each query (a small GEMM over FP8 keys), then selects the top 512 blocks per query. **[done Q2]** `idx_pool`, `idx_select` (radix select, ties to the earlier block) over FP16 keys, the CPU reference's precision; FP8 keys come with Q3's K/V formats |
+| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positions: interleaved M-RoPE on 64 of 256 dimensions (section 3) **[verified Q0]**. **[done Q2]** `qsa_prep`, `qsa_attention` (one block per query and head, FP16 K/V); chunked QSA stays in Q4 |
 | KV rows in NVFP4 | Encode on store, decode on read. There is no reference quantiser to match **[verified Q0]**: the model is not documented as trained for an NVFP4 cache (section 3), and llama.cpp stores K/V at the precision it is given. Doli's quantiser is judged by output quality against FP16 rows (6.4) |
-| N-gram path | Gated projection and short convolution on the GPU; hashing and row gather on the CPU (6.5) |
-| Gated residual read | RMS norm of four branches and the mix, fused |
+| N-gram path | Gated projection and short convolution on the GPU; hashing and row gather on the CPU (6.5). **[done Q2]** `ple_gate`, `ple_conv` |
+| Gated residual read | RMS norm of four branches and the mix, fused. **[done Q2]** `hc_norm`, `hc_lowrank`, `hc_mix_out`, `hc_combine`, around two GEMMs; not yet fused into one kernel (Q4) |
 
 Per-architecture rule as in main 5.2: FP16 tensor-core paths on both cards; INT8 paths only on sm_86.
+
+**Prefill precision [Q2, decision pending: Q2 report decision 1].** Inkling's tensor-core GEMM rounds activations to FP16 once (M1.5). For Qwen4 that alone puts a third of the short cases outside the main 5.9 bands against the CPU reference (worst 1.45 likely, 2.31 plausible), because near-tie top-8 routing amplifies it, as in Q1. Qwen4's weights therefore set `cuda::Weight::split_x`: the activations are split into a high and a low FP16 part (one more MMA per tile), and each K block is summed in IEEE f32, since the tensor cores' in-MMA accumulation truncates (coarser on sm_86). GEMM error drops from 2·10⁻⁴ to 5·10⁻⁷ of the output scale on both cards. Inkling's kernels are unchanged (the flag defaults off).
 
 ---
 
@@ -539,7 +541,7 @@ Absolute numbers are set after the Q0 baselines, as in main 11. The estimates sh
 | Time to first token, warm | New tokens only; a diverged prompt resumes from a snapshot; a parked session resumes in under 0.5 s plus new tokens |
 | Speculative decoding | Measured net speed-up > 1.0, or reported for disabling |
 | Telemetry overhead | ≤ 1% |
-| Numerical agreement | Main 5.9 criterion against the Qwen4 oracle, in `64k` mode with FP16 KV. NVFP4 KV is judged against the FP16 run on the evaluation set |
+| Numerical agreement | Against llama.cpp: the layer-by-layer check (below). Between Doli's own backends (CUDA against the CPU reference, 14 Q2): the main 5.9 bands, in `64k` mode with FP16 KV. NVFP4 KV is judged against the FP16 run on the evaluation set |
 | 256K function | A passkey placed near 250K is retrieved |
 | 1M function | Passkeys placed near 10K, 500K and 1M of a 1M-token context are all retrieved; the first one checks that old blocks survive roll-out |
 | Host-side KV exactness | With the VRAM row budget reduced, output is bit-identical to the all-VRAM run |
@@ -559,7 +561,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **V0 VS Code endpoint for Inkling** | Independent of Qwen4 and can ship first: `/v1/chat/completions` and `/v1/models` on the existing server, using the server's current Inkling parser and tool-call grammar; keep-alive; the VS Code model entry | Agent end-to-end criterion under Inkling; prefix-reuse report; VS Code timeout and reasoning-field **[verify]** items resolved |
 | **H0 Inkling on one card and on the CPU** | Independent of Qwen4, and the first thing other people can run: CPU-executed experts (T3) for Inkling's single-card path, the fast CPU session for Inkling, start-up selection of the configuration | Section 17.6 criteria for Inkling on the Titan V alone, the 3080 Ti alone and the CPU alone |
 | **Q0 Foundation** | Fetch files; `doli-inventory`; pin a llama.cpp build that runs Qwen4 as the oracle; tuned llama.cpp baseline on both cards (decode at empty, 32K, 128K, 256K; prefill); expert-usage capture on the evaluation prompts; lift the session interfaces (5.1) | Every **[verify]** in sections 3, 8.4, 9.2 and 10 resolved; Inkling regression criterion met after the refactor |
-| **Q1 CPU reference** | Tokenizer, chat render, full `qwen4` graph on AVX-512 (GDN, QSA with indexer, n-gram path, MoE), FP16 KV | Logits match the oracle within the main 5.9 criterion on the prompt set |
+| **Q1 CPU reference** | Tokenizer, chat render, full `qwen4` graph on AVX-512 (GDN, QSA with indexer, n-gram path, MoE), FP16 KV | Tokenizer and chat render identical to the oracle; the layer-by-layer check below passes on the prompt set *(was: logits within the main 5.9 criterion, which llama.cpp misses against itself on Qwen4)* |
 | **Q2 CUDA kernels** | Section 5.2 on sm_86, then sm_70; a reduced configuration on each card alone, with experts spilled through the existing T2 path | Each kernel matches the CPU; end-to-end on each card matches the CPU reference |
 | **Q3 Dual GPU and placement** | Per-expert planner, T3 CPU path, NVFP4 KV, the `64k` and `256k` modes, the `1m` mode with rolling host-side rows, calibration, usage table | 256K and 1M functional; decode ≥ Q0 baseline at 256K; NVFP4 A/B reported; host-side KV exactness; selection statistics reported; spill verified under reduced budgets |
 | **Q4 Performance** | Chunkwise GDN prefill, chunked QSA, cold-expert prefill policy, staged host selections for `1m` prefill, promotion policy, decode fusion, thread pinning | Section 13 decode and prefill criteria measured back to back against Q3 and the oracle, in both `256k` and `1m` modes; default-mode decision |
@@ -568,6 +570,8 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **Q6 Vision, chat module, IPC, telemetry** | Qwen4 vision; engine chat module and structured events; capabilities in `hello`; frame version 2; soak | Additive contract revisions written; 1-hour soak over IPC with no leak |
 | **Q7 Server and interface** | Model profiles, per-model settings, the V0 endpoint moved onto structured events and served for Qwen4, analytics adaptation, migration | Agent end-to-end criterion under both models; web interface works under both models |
 | **Gate** | Reports, bench, open-issue list | All of section 13 |
+
+**Agreement with llama.cpp [decision 2026-12-17, Q1 report decision 1]:** Qwen4's logits are too sensitive for main 5.9's per-step bands against llama.cpp. Its CPU backend rounds matmul activations to 8 bits; 40 layers and top-8-of-256 routing amplify that until llama.cpp's own CPU and GPU runs differ by 1.56 nats (likely) and 3.37 (plausible), with decisive flips. The criterion against llama.cpp is therefore the **layer-by-layer check** (`bench/oracle/layer_check.sh`): the CPU reference rounds activations as llama.cpp's CPU backend does (`DOLI_QWEN4_GGML_ROUNDING`), each layer reads llama.cpp's residual from the layer below (`doli-validate --dump-inject`), and the median relative error of each layer's update must stay ≤ 2% (Q1: worst 1.06%). Per-case logit bands against the `-dev none` capture (`eval/oracle/llamacpp-b13415-qwen4-cpu`, the default oracle) are reported, not gated.
 
 **Order [decision 2026-12-17]:** H0 first, then the Q series (Q0–Q7, with H1 between Q4 and Q5), then V0 last. Work happens on the branch `engine-build/qwen4`. Consequences:
 

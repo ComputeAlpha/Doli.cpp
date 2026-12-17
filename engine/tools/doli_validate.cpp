@@ -35,7 +35,7 @@
 //
 // The model's general.architecture picks the graph: inkling2_loop (every
 // backend), or qwen4exp (the CPU reference only, spec qwen4 Q1; its oracle
-// defaults to eval/oracle/llamacpp-b13415-qwen4).
+// defaults to eval/oracle/llamacpp-b13415-qwen4-cpu, the -dev none capture).
 
 #include <algorithm>
 #include <chrono>
@@ -66,6 +66,9 @@
 #include "graph/inkling2_loop/model.h"
 #include "graph/inkling2_loop/session.h"
 #include "graph/qwen4/cpu_session.h"
+#ifdef DOLI_WITH_CUDA
+#include "graph/qwen4/cuda_session.h"
+#endif
 #include "graph/qwen4/model.h"
 #ifdef DOLI_WITH_CUDA
 #include "backend/cuda/device.h"
@@ -200,7 +203,7 @@ Args parse_args(int argc, char** argv) {
 // The captured oracle for a model architecture (--oracle overrides).
 fs::path default_oracle(const std::string& arch) {
   const fs::path root = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle";
-  return arch == "qwen4exp" ? root / "llamacpp-b13415-qwen4" : root / "llamacpp-b12779";
+  return arch == "qwen4exp" ? root / "llamacpp-b13415-qwen4-cpu" : root / "llamacpp-b12779";
 }
 
 std::vector<fs::path> case_files(const fs::path& oracle) {
@@ -495,8 +498,8 @@ void write_json(const Args& args, const std::vector<CaseResult>& results,
 // Qwen4 (spec qwen4 14, Q1): the CPU reference against the b13415 oracle.
 int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
               const doli::tok::Tokenizer& tokenizer) {
-  if (args.backend != "cpu") {
-    std::cerr << "qwen4exp: only --backend cpu exists so far (CUDA kernels come in Q2)\n";
+  if (args.backend != "cpu" && args.backend != "cuda") {
+    std::cerr << "qwen4exp: --backend cpu or cuda\n";
     return 2;
   }
   const auto model = doli::qwen4::Model::load(file);
@@ -505,7 +508,7 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
   // DOLI_QWEN4_GGML_ROUNDING (debug): round activations as llama.cpp's CPU
   // backend does (CpuSession::Options::ggml_rounding).
   const bool ggml_rounding = std::getenv("DOLI_QWEN4_GGML_ROUNDING") != nullptr;
-  if (ggml_rounding) std::cerr << "qwen4exp: ggml activation rounding on (debug)\n";
+  if (ggml_rounding) std::cerr << "qwen4exp: ggml activation rounding on (debug, cpu only)\n";
   const auto make_cpu = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
     doli::qwen4::CpuSession::Options so;
     so.max_ctx = max_ctx;
@@ -514,17 +517,62 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
     return std::make_unique<doli::qwen4::CpuSession>(model, pool, so);
   };
 
+#ifdef DOLI_WITH_CUDA
+  // CUDA: the whole model on one device, experts that do not fit in its
+  // free memory in mapped pinned host memory (the reduced configuration).
+  // Sized for the longest case of the run (or the dump prompt).
+  std::unique_ptr<doli::qwen4::CudaModel> cuda_model;
+  const auto ensure_cuda_model = [&](std::int64_t max_ctx, int ubatch) {
+    if (cuda_model) return;
+    doli::cuda::pin_device_order();
+    const auto devs = doli::cuda::enumerate_devices();
+    if (args.device < 0 || args.device >= static_cast<int>(devs.size()))
+      throw std::runtime_error("no CUDA device " + std::to_string(args.device));
+    const auto& dev = devs[static_cast<std::size_t>(args.device)];
+    doli::qwen4::CudaSession::Options so;
+    so.max_ctx = max_ctx;
+    so.ubatch = ubatch;
+    const std::size_t reserve = doli::qwen4::CudaSession::device_reserve(model.hp, so);
+    std::size_t budget = dev.free_bytes > reserve ? dev.free_bytes - reserve : 0;
+    if (args.core_budget_mib > 0) budget = std::min(budget, static_cast<std::size_t>(args.core_budget_mib) << 20);
+    doli::qwen4::CudaModel::Options mo;
+    mo.device = dev.index;
+    mo.host_expert_layers = doli::qwen4::CudaModel::choose_host_experts(model, budget);
+    // DOLI_QWEN4_FP16_ACTIVATIONS (comparison): prefill GEMMs round the
+    // activations to FP16, as Inkling's do (CudaModel::Options).
+    mo.split_activations = std::getenv("DOLI_QWEN4_FP16_ACTIVATIONS") == nullptr;
+    cuda_model = std::make_unique<doli::qwen4::CudaModel>(model, mo);
+    std::cerr << "device " << dev.index << ": " << dev.name << ", weights " << (cuda_model->device_bytes >> 20)
+              << " MiB on device, " << (cuda_model->host_bytes >> 20) << " MiB in host memory ("
+              << mo.host_expert_layers.size() << " layers' experts), session "
+              << (reserve >> 20) << " MiB, ubatch " << so.ubatch << ", prefill activations "
+              << (mo.split_activations ? "split (f32)" : "fp16") << "\n";
+  };
+  std::int64_t cuda_ctx = 0;  // the session size the model was planned for
+  const auto make_cuda = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
+    doli::qwen4::CudaSession::Options so;
+    so.max_ctx = max_ctx;
+    if (args.ubatch > 0) so.ubatch = args.ubatch;
+    ensure_cuda_model(std::max(max_ctx, cuda_ctx), so.ubatch);
+    return std::make_unique<doli::qwen4::CudaSession>(*cuda_model, so);
+  };
+#endif
+#ifdef DOLI_WITH_CUDA
+  const SessionFactory make_session = args.backend == "cuda" ? SessionFactory(make_cuda) : SessionFactory(make_cpu);
+#else
+  if (args.backend == "cuda") {
+    std::cerr << "built without CUDA\n";
+    return 2;
+  }
+  const SessionFactory make_session = make_cpu;
+#endif
+
   if (!args.dump_layers.empty()) {
     // Per-layer stats of the hc residual, to set beside llama.cpp's eval
     // callback (l_last-N, result_norm) when hunting a mismatch.
     const auto toks = tokenizer.encode(args.dump_layers, args.dump_special);
-    doli::qwen4::CpuSession::Options so;
-    so.max_ctx = static_cast<std::int64_t>(toks.size()) + 1;
-    so.ubatch = static_cast<int>(toks.size());
-    so.ggml_rounding = ggml_rounding;
-    doli::qwen4::CpuSession session(model, pool, so);
     if (!args.dump_dir.empty()) fs::create_directories(args.dump_dir);
-    session.set_trace([&](const char* stage, int layer, float* x, std::int64_t T, std::int64_t W) {
+    const auto hook = [&](const char* stage, int layer, float* x, std::int64_t T, std::int64_t W) {
       if (!args.dump_dir.empty()) {
         // <stage>-<layer>.f32: T rows of W floats, the layout llama.cpp's
         // tensors have (bench/oracle/tensor_dump.cpp --out writes the same).
@@ -546,8 +594,30 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
       const float* last = x + (T - 1) * W;
       std::printf("%s %d sum %.6f first %.4f %.4f %.4f last %.4f %.4f %.4f\n", stage, layer, sum, x[0],
                   x[1], x[2], last[W - 3], last[W - 2], last[W - 1]);
-    });
-    session.decode(toks);
+    };
+    const auto n = static_cast<std::int64_t>(toks.size());
+#ifdef DOLI_WITH_CUDA
+    if (args.backend == "cuda") {
+      // One chunk, so each stage is traced once over every token.
+      ensure_cuda_model(n + 1, static_cast<int>(n));
+      doli::qwen4::CudaSession::Options so;
+      so.max_ctx = n + 1;
+      so.ubatch = static_cast<int>(n);
+      doli::qwen4::CudaSession session(*cuda_model, so);
+      session.set_trace(hook);
+      session.decode(toks);
+      return 0;
+    }
+#endif
+    {
+      doli::qwen4::CpuSession::Options so;
+      so.max_ctx = n + 1;
+      so.ubatch = static_cast<int>(n);
+      so.ggml_rounding = ggml_rounding;
+      doli::qwen4::CpuSession session(model, pool, so);
+      session.set_trace(hook);
+      session.decode(toks);
+    }
     return 0;
   }
 
@@ -558,13 +628,30 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
     if (const auto* t = c.find("tools")) o.tools = *t;
     return doli::tok::render_qwen4_chat(c.at("messages"), o);
   };
+  const auto files = case_files(args.oracle.empty() ? default_oracle("qwen4exp") : args.oracle);
+#ifdef DOLI_WITH_CUDA
+  // The largest context any selected case needs decides the session size
+  // the weights are planned around.
+  for (const auto& path : files) {
+    const auto g = json::parse(read_file(path));
+    const auto id = g.at("case").at("id").as_string();
+    if (!args.cases.empty() && std::find(args.cases.begin(), args.cases.end(), id) == args.cases.end()) continue;
+    const auto n = static_cast<std::int64_t>(g.at("prompt_tokens").as_array().size());
+    if (n <= args.max_prompt) cuda_ctx = std::max(cuda_ctx, n + args.steps + 1);
+  }
+#endif
   bool all_ok = true;
   const auto results =
-      run_cases(args, case_files(args.oracle.empty() ? default_oracle("qwen4exp") : args.oracle),
-                tokenizer, render, make_cpu, args.reference == "cpu" ? SessionFactory(make_cpu) : nullptr,
-                all_ok);
+      run_cases(args, files, tokenizer, render, make_session,
+                args.reference == "cpu" ? SessionFactory(make_cpu) : nullptr, all_ok);
   if (!args.json_out.empty()) {
-    write_json(args, results, [](doli::JsonWriter& w) { w.field("model", "qwen4exp"); });
+    write_json(args, results, [&](doli::JsonWriter& w) {
+      w.field("model", "qwen4exp");
+      if (cuda_model) {
+        w.field("device", args.device);
+        w.field("host_expert_layers", static_cast<std::int64_t>(cuda_model->host_expert_layers.size()));
+      }
+    });
   }
   std::cerr << (all_ok ? "ALL PASS" : "FAILURES") << "\n";
   return all_ok ? 0 : 1;

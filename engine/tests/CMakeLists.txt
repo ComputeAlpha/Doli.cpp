@@ -20,6 +20,10 @@ if(DOLI_ENABLE_CUDA)
     SOURCES test_cuda_kernels.cpp
     DEPS doli::backend_cuda doli::backend_cpu
     LABELS gpu)
+  doli_add_test(test_qwen4_cuda
+    SOURCES test_qwen4_cuda.cpp
+    DEPS doli::graph_qwen4 doli::backend_cuda doli::backend_cpu
+    LABELS gpu)
   doli_add_test(test_inkling_cuda
     SOURCES test_inkling_cuda.cpp
     DEPS doli::graph_inkling2_loop
