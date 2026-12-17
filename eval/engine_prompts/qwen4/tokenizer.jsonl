@@ -1,0 +1,39 @@
+// Tokenizer reference strings for Qwen4 (Q1): the shared M1.0 set with Qwen4 special tokens, plus
+// combining marks, which the qwen4 pre-tokenizer keeps in letter runs (Qwen2 splits them off).
+{"id": "ascii", "text": "Hello, world!"}
+{"id": "leading_spaces", "text": "   three leading spaces"}
+{"id": "whitespace_runs", "text": "a  b\t\tc\n\n\nd \n e"}
+{"id": "only_newlines", "text": "\n\n\n\n"}
+{"id": "numbers", "text": "0 1 12 123 1234 12345 1234567890 3.14159 -42 1e-6"}
+{"id": "contractions", "text": "I'm sure you'll see they've done it, don't you think? It's John's."}
+{"id": "case_mix", "text": "HELLO hello Hello hElLo"}
+{"id": "punctuation", "text": "...!!!???---___***///\\\\"}
+{"id": "url_email", "text": "See https://example.com/path?q=1&x=y#frag or mail test@example.org."}
+{"id": "code_cpp", "text": "template <typename T>\nT add(T a, T b) {\n\treturn a + b;  // sum\n}\n"}
+{"id": "code_python", "text": "def f(x):\n    return {k: v for k, v in x.items() if v}\n"}
+{"id": "json", "text": "{\"name\":\"doc_read\",\"args\":{\"start_line\":3}}"}
+{"id": "markdown", "text": "# Title\n\n- item one\n- item **two**\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"}
+{"id": "accents", "text": "café naïve résumé Ångström façade"}
+{"id": "german", "text": "Größenwahnsinnige Straßenbahnschaffner"}
+{"id": "devanagari", "text": "मौसम आज बहुत अच्छा है"}
+{"id": "japanese", "text": "今日はとても良い天気ですね。"}
+{"id": "chinese", "text": "我们今天去图书馆学习。"}
+{"id": "korean", "text": "안녕하세요, 반갑습니다."}
+{"id": "arabic", "text": "الطقس جميل اليوم"}
+{"id": "emoji", "text": "Great job 👍🏽🎉 — see you 🙂"}
+{"id": "zwj_emoji", "text": "👩‍👩‍👧‍👦 family"}
+{"id": "long_word", "text": "Pneumonoultramicroscopicsilicovolcanoconiosis supercalifragilisticexpialidocious"}
+{"id": "repeated_chars", "text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"id": "mixed_scripts", "text": "Doli says नमस्ते, こんにちは and 你好 in one line."}
+{"id": "control_chars", "text": "tab\there\rcarriage\u000bvtab"}
+{"id": "special_tokens_text", "text": "<|im_start|>user\nhi<|im_end|>\n<|im_start|>assistant\n"}
+{"id": "thinking_marker", "text": "<think>Let me think.</think>The answer is 4.<|im_end|>"}
+{"id": "tool_call_markup", "text": "<tool_call>\n<function=read_file>\n<parameter=path>\nsrc/util.cpp\n</parameter>\n</function>\n</tool_call>"}
+{"id": "vision_markers", "text": "<|vision_start|><|image_pad|><|vision_end|>Describe it."}
+{"id": "combining_decomposed", "text": "cafe\u0301 nai\u0308ve re\u0301sume\u0301 A\u030Angstro\u0308m"}
+{"id": "combining_leading", "text": "\u0301abc \u0308\u0301x ,\u0301 1\u0301"}
+{"id": "devanagari_signs", "text": "हिन्दी किताबें पढ़ना संस्कृत"}
+{"id": "thai", "text": "ภาษาไทยเป็นภาษาที่สวยงาม"}
+{"id": "vietnamese", "text": "Tiếng Việt có nhiều dấu thanh: ặ ễ ộ ữ"}
+{"id": "hebrew_points", "text": "שָׁלוֹם עֲלֵיכֶם"}
+{"id": "zalgo", "text": "h\u0336e\u0337l\u0338l\u0335o w\u0334o\u0336r\u0337l\u0338d"}

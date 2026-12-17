@@ -74,6 +74,16 @@ doli_add_test(test_tokenizer_model
   DEPS doli::tokenizer doli::backend_cpu
   LABELS cpu-model)
 
+doli_add_test(test_qwen4
+  SOURCES test_qwen4.cpp
+  DEPS doli::graph_qwen4 doli::tokenizer
+  LABELS unit)
+
+doli_add_test(test_qwen4_model
+  SOURCES test_qwen4_model.cpp
+  DEPS doli::graph_qwen4 doli::tokenizer doli::backend_cpu
+  LABELS cpu-model)
+
 doli_add_test(test_sampler
   SOURCES test_sampler.cpp
   DEPS doli::sampler

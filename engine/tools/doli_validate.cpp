@@ -32,12 +32,17 @@
 // not fit stay in mapped host memory (plan M1.2, reduced configuration).
 // The fastcpu backend is the CPU runtime (FastCpuSession, plan H0): quantized
 // VNNI kernels on a pinned pool of one thread per physical core.
+//
+// The model's general.architecture picks the graph: inkling2_loop (every
+// backend), or qwen4exp (the CPU reference only, spec qwen4 Q1; its oracle
+// defaults to eval/oracle/llamacpp-b13415-qwen4).
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -60,6 +65,8 @@
 #include "graph/inkling2_loop/fast_cpu_session.h"
 #include "graph/inkling2_loop/model.h"
 #include "graph/inkling2_loop/session.h"
+#include "graph/qwen4/cpu_session.h"
+#include "graph/qwen4/model.h"
 #ifdef DOLI_WITH_CUDA
 #include "backend/cuda/device.h"
 #include "graph/inkling2_loop/cuda_model.h"
@@ -67,6 +74,7 @@
 #include "graph/inkling2_loop/engine.h"
 #endif
 #include "tokenizer/chat_template.h"
+#include "tokenizer/qwen4_chat.h"
 #include "tokenizer/tokenizer.h"
 
 namespace fs = std::filesystem;
@@ -87,6 +95,9 @@ struct Args {
   double min_margin = 1.0;     // oracle top-1 lead that makes an arg-max flip a failure
   fs::path json_out;
   std::string dump_layers;  // raw text: print per-layer stats instead of validating
+  fs::path dump_dir;        // with --dump-layers (qwen4exp): also write each stage as raw f32
+  bool dump_special = false;  // with --dump-layers: parse special tokens in TEXT
+  fs::path dump_inject;       // with --dump-layers (qwen4exp): l_last-N.f32 from tensor_dump
   std::string backend = "cpu";
   std::string reference = "oracle";  // "cpu": judge against the CPU reference instead
   int device = 0;
@@ -108,7 +119,11 @@ struct Args {
          "N]\n"
          "                     [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]\n"
          "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
-         "as llama.cpp)\n";
+         "as llama.cpp)\n"
+         "                     [--dump-dir DIR] [--dump-special] (qwen4exp: raw f32 per stage;\n"
+         "                                                       special tokens in TEXT)\n"
+         "                     [--dump-inject DIR]  (qwen4exp: each layer reads DIR/l_last-N.f32,\n"
+         "                                           llama.cpp's residual, to test layers singly)\n";
   std::exit(2);
 }
 
@@ -162,6 +177,12 @@ Args parse_args(int argc, char** argv) {
       a.ubatch = std::stoi(next());
     } else if (s == "--dump-layers") {
       a.dump_layers = next();
+    } else if (s == "--dump-dir") {
+      a.dump_dir = next();
+    } else if (s == "--dump-special") {
+      a.dump_special = true;
+    } else if (s == "--dump-inject") {
+      a.dump_inject = next();
     } else if (!s.empty() && s[0] == '-') {
       usage();
     } else if (a.model.empty()) {
@@ -173,10 +194,20 @@ Args parse_args(int argc, char** argv) {
   if (a.model.empty()) usage();
   if (a.backend != "cpu" && a.backend != "fastcpu" && a.backend != "cuda" && a.backend != "dual") usage();
   if (a.kv != "f16" && a.kv != "q8_0") usage();
-  if (a.oracle.empty()) {
-    a.oracle = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle" / "llamacpp-b12779";
-  }
   return a;
+}
+
+// The captured oracle for a model architecture (--oracle overrides).
+fs::path default_oracle(const std::string& arch) {
+  const fs::path root = fs::path(DOLI_SOURCE_DIR) / "eval" / "oracle";
+  return arch == "qwen4exp" ? root / "llamacpp-b13415-qwen4" : root / "llamacpp-b12779";
+}
+
+std::vector<fs::path> case_files(const fs::path& oracle) {
+  std::vector<fs::path> files;
+  for (const auto& e : fs::directory_iterator(oracle / "generations")) files.push_back(e.path());
+  std::sort(files.begin(), files.end());
+  return files;
 }
 
 std::string read_file(const fs::path& p) {
@@ -252,6 +283,293 @@ struct CaseResult {
   double mean_plausible = 0;
 };
 
+// Renders a case's chat messages with the model's chat format.
+using Renderer = std::function<std::string(const json::Value& c)>;
+using SessionFactory = std::function<std::unique_ptr<doli::graph::Session>(std::int64_t max_ctx)>;
+
+// Runs every selected case: prompt checks, prefill, teacher-forced steps.
+// make_ref (optional): the --reference cpu session that replaces the oracle.
+std::vector<CaseResult> run_cases(const Args& args, const std::vector<fs::path>& files,
+                                  const doli::tok::Tokenizer& tokenizer, const Renderer& render,
+                                  const SessionFactory& make_session,
+                                  const SessionFactory& make_ref, bool& all_ok) {
+  all_ok = true;
+  std::vector<CaseResult> results;
+  for (const auto& path : files) {
+    const auto g = json::parse(read_file(path));
+    const auto& c = g.at("case");
+    CaseResult r;
+    r.id = c.at("id").as_string();
+    if (!args.cases.empty() &&
+        std::find(args.cases.begin(), args.cases.end(), r.id) == args.cases.end())
+      continue;
+
+    // 1. Prompt text and tokens.
+    const std::string& oracle_text = g.at("prompt_text").as_string();
+    if (c.at("kind").as_string() == "chat") {
+      bool long_input = false;
+      for (const auto& m : c.at("messages").as_array()) long_input |= m.at("content").is_object();
+      if (!long_input) r.prompt_text_ok = render(c) == oracle_text;
+    } else {
+      r.prompt_text_ok = c.at("text").as_string() == oracle_text;
+    }
+    const auto prompt = ids(g.at("prompt_tokens"));
+    r.prompt_tokens_ok = tokenizer.encode(oracle_text, true) == prompt;
+    r.n_prompt = static_cast<long>(prompt.size());
+
+    // 2-3. Logits.
+    if (r.n_prompt > args.max_prompt) {
+      r.skipped = "prompt longer than --max-prompt";
+    } else {
+      const auto& steps = g.at("steps").as_array();
+      const int n_steps = std::min<int>(args.steps, static_cast<int>(steps.size()));
+      const auto session_ptr = make_session(r.n_prompt + n_steps + 1);
+      auto& session = *session_ptr;
+
+      const auto t0 = std::chrono::steady_clock::now();
+      auto logits = session.decode(prompt);
+      const auto t1 = std::chrono::steady_clock::now();
+      r.prefill_s = std::chrono::duration<double>(t1 - t0).count();
+
+      // --reference cpu: the same teacher-forced steps on the CPU reference;
+      // its log-probs of the oracle's top-k ids replace the oracle's values.
+      std::unique_ptr<doli::graph::Session> ref_session;
+      std::vector<float> ref_logits;
+      if (make_ref) {
+        ref_session = make_ref(r.n_prompt + n_steps + 1);
+        ref_logits = ref_session->decode(prompt);
+      }
+
+      for (int s = 0; s < n_steps; ++s) {
+        const auto& st = steps[static_cast<std::size_t>(s)];
+        const LogProbs lp(std::move(logits));
+        StepResult sr;
+        sr.oracle_token = static_cast<int>(st.at("id").as_int());
+        sr.our_argmax = lp.argmax;
+        json::Value ref_top_v;
+        if (ref_session) {
+          const LogProbs rp(std::move(ref_logits));
+          std::vector<std::pair<int, double>> v;
+          for (const auto& e : st.at("top").as_array()) {
+            const int id = static_cast<int>(e.at(0).as_int());
+            v.emplace_back(id, rp.at(id));
+          }
+          if (std::none_of(v.begin(), v.end(), [&](const auto& e) { return e.first == rp.argmax; }))
+            v.emplace_back(rp.argmax, rp.at(rp.argmax));
+          std::sort(v.begin(), v.end(),
+                    [](const auto& a, const auto& b) { return a.second > b.second; });
+          json::Array arr;
+          for (const auto& [id, l] : v) arr.push_back(json::Array{json::Value(id), json::Value(l)});
+          ref_top_v = json::Value(std::move(arr));
+          sr.oracle_token = rp.argmax;  // judged against the reference's pick
+        }
+        const auto& top = ref_session ? ref_top_v.as_array() : st.at("top").as_array();
+        for (std::size_t k = 0; k < top.size(); ++k) {
+          const int id = static_cast<int>(top[k].at(0).as_int());
+          const double d = lp.at(id) - top[k].at(1).as_double();
+          sr.ours_top.emplace_back(id, lp.at(id));
+          if (k == 0) sr.top1_delta = d;
+          // Ignore tokens the oracle itself puts below e^-20: their exact value
+          // carries no information and depends on accumulation order.
+          const double ref = top[k].at(1).as_double();
+          if (ref >= -2.0) sr.d_likely = std::max(sr.d_likely, std::abs(d));
+          if (ref >= -5.0) sr.d_plausible = std::max(sr.d_plausible, std::abs(d));
+          if (ref >= -20.0) sr.d_tail = std::max(sr.d_tail, std::abs(d));
+        }
+        if (sr.our_argmax != sr.oracle_token) {
+          if (r.first_mismatch < 0) r.first_mismatch = s;
+          const double margin =
+              top.size() > 1 ? top[0].at(1).as_double() - top[1].at(1).as_double() : 99.0;
+          (margin >= args.min_margin ? r.decisive_flips : r.near_tie_flips)++;
+        }
+        r.worst_likely = std::max(r.worst_likely, sr.d_likely);
+        r.worst_plausible = std::max(r.worst_plausible, sr.d_plausible);
+        r.worst_tail = std::max(r.worst_tail, sr.d_tail);
+        r.steps.push_back(sr);
+        if (s + 1 < n_steps) {
+          const auto next = static_cast<std::int32_t>(st.at("id").as_int());  // teacher forcing
+          logits = session.decode(std::span<const std::int32_t>(&next, 1));
+          if (ref_session)
+            ref_logits = ref_session->decode(std::span<const std::int32_t>(&next, 1));
+        }
+      }
+      const auto t2 = std::chrono::steady_clock::now();
+      if (n_steps > 1)
+        r.decode_s_per_token = std::chrono::duration<double>(t2 - t1).count() / (n_steps - 1);
+    }
+
+    if (!r.steps.empty()) {
+      double sum = 0;
+      for (const auto& st : r.steps) sum += st.d_plausible;
+      r.mean_plausible = sum / static_cast<double>(r.steps.size());
+    }
+    const bool ok = r.prompt_text_ok && r.prompt_tokens_ok &&
+                    (!r.skipped.empty() || (r.decisive_flips == 0 && r.worst_likely <= args.tol &&
+                                            r.worst_plausible <= args.tol_plausible &&
+                                            r.mean_plausible <= args.tol_plausible_mean));
+    all_ok &= ok;
+    std::fprintf(stderr, "%-22s %s  prompt %5ld tok  text %s  tokens %s", r.id.c_str(),
+                 ok ? "PASS" : "FAIL", r.n_prompt, r.prompt_text_ok ? "ok" : "DIFF",
+                 r.prompt_tokens_ok ? "ok" : "DIFF");
+    if (!r.skipped.empty()) {
+      std::fprintf(stderr, "  (logits skipped: %s)\n", r.skipped.c_str());
+    } else {
+      std::fprintf(stderr,
+                   "  steps %zu  argmax %s  |dlogp| likely %.3f plausible %.3f (mean %.3f) tail "
+                   "%.3f  prefill "
+                   "%.1fs  decode %.2fs/tok\n",
+                   r.steps.size(),
+                   r.first_mismatch < 0 ? "all match"
+                                        : ("first flip at " + std::to_string(r.first_mismatch) +
+                                           " (" + std::to_string(r.near_tie_flips) + " near-tie, " +
+                                           std::to_string(r.decisive_flips) + " decisive)")
+                                              .c_str(),
+                   r.worst_likely, r.worst_plausible, r.mean_plausible, r.worst_tail, r.prefill_s,
+                   r.decode_s_per_token);
+    }
+    results.push_back(std::move(r));
+  }
+
+  return results;
+}
+
+// Writes --json: settings, then per case and step.
+void write_json(const Args& args, const std::vector<CaseResult>& results,
+                const std::function<void(doli::JsonWriter&)>& extra) {
+  if (!args.json_out.empty()) {
+    doli::JsonWriter w;
+    w.begin_object();
+    w.field("tool", "doli-validate");
+    w.field("build", doli::build_info().git_revision);
+    w.field("backend", args.backend);
+    w.field("reference", args.reference);
+    if (extra) extra(w);
+    if (args.backend == "cuda") {
+      w.field("device", args.device);
+      w.field("kv", args.kv);
+    }
+    w.field("tol_likely", args.tol);
+    w.field("tol_plausible", args.tol_plausible);
+    w.field("tol_plausible_mean", args.tol_plausible_mean);
+    w.field("min_margin", args.min_margin);
+    w.key("cases").begin_array();
+    for (const auto& r : results) {
+      w.begin_object();
+      w.field("id", r.id);
+      w.field("prompt_text_ok", r.prompt_text_ok);
+      w.field("prompt_tokens_ok", r.prompt_tokens_ok);
+      w.field("n_prompt", static_cast<std::int64_t>(r.n_prompt));
+      if (!r.skipped.empty()) w.field("skipped", r.skipped);
+      w.field("first_mismatch", r.first_mismatch);
+      w.field("near_tie_flips", r.near_tie_flips);
+      w.field("decisive_flips", r.decisive_flips);
+      w.field("max_delta_likely", r.worst_likely);
+      w.field("max_delta_plausible", r.worst_plausible);
+      w.field("mean_delta_plausible", r.mean_plausible);
+      w.field("max_delta_tail", r.worst_tail);
+      w.field("prefill_s", r.prefill_s);
+      w.field("decode_s_per_token", r.decode_s_per_token);
+      w.key("steps").begin_array();
+      for (const auto& s : r.steps) {
+        w.begin_object();
+        w.field("oracle", s.oracle_token);
+        w.field("ours", s.our_argmax);
+        w.field("d_likely", s.d_likely);
+        w.field("d_plausible", s.d_plausible);
+        w.field("d_tail", s.d_tail);
+        w.field("top1_delta", s.top1_delta);
+        w.key("ours_top").begin_array();
+        for (const auto& [id, l] : s.ours_top) w.begin_array().value(id).value(l).end_array();
+        w.end_array();
+        w.end_object();
+      }
+      w.end_array();
+      w.end_object();
+    }
+    w.end_array();
+    w.end_object();
+    std::ofstream(args.json_out) << w.str() << "\n";
+  }
+}
+
+// Qwen4 (spec qwen4 14, Q1): the CPU reference against the b13415 oracle.
+int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
+              const doli::tok::Tokenizer& tokenizer) {
+  if (args.backend != "cpu") {
+    std::cerr << "qwen4exp: only --backend cpu exists so far (CUDA kernels come in Q2)\n";
+    return 2;
+  }
+  const auto model = doli::qwen4::Model::load(file);
+  doli::cpu::ThreadPool pool(args.threads);
+  std::cerr << "qwen4exp, threads: " << pool.size() << "\n";
+  // DOLI_QWEN4_GGML_ROUNDING (debug): round activations as llama.cpp's CPU
+  // backend does (CpuSession::Options::ggml_rounding).
+  const bool ggml_rounding = std::getenv("DOLI_QWEN4_GGML_ROUNDING") != nullptr;
+  if (ggml_rounding) std::cerr << "qwen4exp: ggml activation rounding on (debug)\n";
+  const auto make_cpu = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
+    doli::qwen4::CpuSession::Options so;
+    so.max_ctx = max_ctx;
+    if (args.ubatch > 0) so.ubatch = args.ubatch;
+    so.ggml_rounding = ggml_rounding;
+    return std::make_unique<doli::qwen4::CpuSession>(model, pool, so);
+  };
+
+  if (!args.dump_layers.empty()) {
+    // Per-layer stats of the hc residual, to set beside llama.cpp's eval
+    // callback (l_last-N, result_norm) when hunting a mismatch.
+    const auto toks = tokenizer.encode(args.dump_layers, args.dump_special);
+    doli::qwen4::CpuSession::Options so;
+    so.max_ctx = static_cast<std::int64_t>(toks.size()) + 1;
+    so.ubatch = static_cast<int>(toks.size());
+    so.ggml_rounding = ggml_rounding;
+    doli::qwen4::CpuSession session(model, pool, so);
+    if (!args.dump_dir.empty()) fs::create_directories(args.dump_dir);
+    session.set_trace([&](const char* stage, int layer, float* x, std::int64_t T, std::int64_t W) {
+      if (!args.dump_dir.empty()) {
+        // <stage>-<layer>.f32: T rows of W floats, the layout llama.cpp's
+        // tensors have (bench/oracle/tensor_dump.cpp --out writes the same).
+        std::ofstream f(args.dump_dir / (std::string(stage) + "-" + std::to_string(layer) + ".f32"),
+                        std::ios::binary);
+        f.write(reinterpret_cast<const char*>(x), static_cast<std::streamsize>(T * W * sizeof(float)));
+      }
+      if (!args.dump_inject.empty() && std::strcmp(stage, "l_out") == 0) {
+        // Replace this layer's output with llama.cpp's (after it was dumped
+        // above), so the next layer runs on the oracle's input. llama.cpp
+        // keeps only the last token at its final layer: skipped there.
+        std::ifstream f(args.dump_inject / ("l_last-" + std::to_string(layer) + ".f32"), std::ios::binary);
+        std::vector<float> in(static_cast<std::size_t>(T * W));
+        if (f.read(reinterpret_cast<char*>(in.data()), static_cast<std::streamsize>(in.size() * sizeof(float))))
+          std::copy(in.begin(), in.end(), x);
+      }
+      double sum = 0;
+      for (std::int64_t i = 0; i < T * W; ++i) sum += x[i];
+      const float* last = x + (T - 1) * W;
+      std::printf("%s %d sum %.6f first %.4f %.4f %.4f last %.4f %.4f %.4f\n", stage, layer, sum, x[0],
+                  x[1], x[2], last[W - 3], last[W - 2], last[W - 1]);
+    });
+    session.decode(toks);
+    return 0;
+  }
+
+  const Renderer render = [](const json::Value& c) {
+    doli::tok::Qwen4ChatOptions o;
+    if (const auto* e = c.find("reasoning_effort")) o.reasoning_effort = *e;
+    if (const auto* e = c.find("enable_thinking")) o.enable_thinking = *e;
+    if (const auto* t = c.find("tools")) o.tools = *t;
+    return doli::tok::render_qwen4_chat(c.at("messages"), o);
+  };
+  bool all_ok = true;
+  const auto results =
+      run_cases(args, case_files(args.oracle.empty() ? default_oracle("qwen4exp") : args.oracle),
+                tokenizer, render, make_cpu, args.reference == "cpu" ? SessionFactory(make_cpu) : nullptr,
+                all_ok);
+  if (!args.json_out.empty()) {
+    write_json(args, results, [](doli::JsonWriter& w) { w.field("model", "qwen4exp"); });
+  }
+  std::cerr << (all_ok ? "ALL PASS" : "FAILURES") << "\n";
+  return all_ok ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -261,12 +579,13 @@ int main(int argc, char** argv) {
 
   const auto file = doli::gguf::GgufFile::open(args.model);
   const auto tokenizer = doli::tok::Tokenizer::from_gguf(file);
+  if (file.require_string("general.architecture") == "qwen4exp") return run_qwen4(args, file, tokenizer);
   const auto model = doli::inkling::Model::load(file);
   doli::cpu::ThreadPool pool(args.threads);
   std::cerr << "threads: " << pool.size() << "\n";
 
   if (!args.dump_layers.empty()) {
-    const auto toks = tokenizer.encode(args.dump_layers, false);
+    const auto toks = tokenizer.encode(args.dump_layers, args.dump_special);
     doli::inkling::CpuSession::Options so;
     so.max_ctx = static_cast<std::int64_t>(toks.size()) + 1;
     so.ubatch = static_cast<int>(toks.size());
@@ -298,10 +617,7 @@ int main(int argc, char** argv) {
     return 0;
   }
 
-  std::vector<fs::path> files;
-  for (const auto& e : fs::directory_iterator(args.oracle / "generations"))
-    files.push_back(e.path());
-  std::sort(files.begin(), files.end());
+  const auto files = case_files(args.oracle.empty() ? default_oracle("inkling2_loop") : args.oracle);
 
   // Session factory for the chosen backend.
   std::function<std::unique_ptr<doli::inkling::Session>(std::int64_t)> make_session;
@@ -401,205 +717,31 @@ int main(int argc, char** argv) {
 #endif
   }
 
-  std::vector<CaseResult> results;
   bool all_ok = true;
-  for (const auto& path : files) {
-    const auto g = json::parse(read_file(path));
-    const auto& c = g.at("case");
-    CaseResult r;
-    r.id = c.at("id").as_string();
-    if (!args.cases.empty() &&
-        std::find(args.cases.begin(), args.cases.end(), r.id) == args.cases.end())
-      continue;
-
-    // 1. Prompt text and tokens.
-    const std::string& oracle_text = g.at("prompt_text").as_string();
-    if (c.at("kind").as_string() == "chat") {
-      bool long_input = false;
-      for (const auto& m : c.at("messages").as_array()) long_input |= m.at("content").is_object();
-      if (!long_input) {
-        doli::tok::ChatOptions o;
-        if (const auto* e = c.find("reasoning_effort")) o.reasoning_effort = *e;
-        if (const auto* t = c.find("tools")) o.tools = *t;
-        r.prompt_text_ok = doli::tok::render_chat(c.at("messages"), o) == oracle_text;
-      }
-    } else {
-      r.prompt_text_ok = c.at("text").as_string() == oracle_text;
-    }
-    const auto prompt = ids(g.at("prompt_tokens"));
-    r.prompt_tokens_ok = tokenizer.encode(oracle_text, true) == prompt;
-    r.n_prompt = static_cast<long>(prompt.size());
-
-    // 2-3. Logits.
-    if (r.n_prompt > args.max_prompt) {
-      r.skipped = "prompt longer than --max-prompt";
-    } else {
-      const auto& steps = g.at("steps").as_array();
-      const int n_steps = std::min<int>(args.steps, static_cast<int>(steps.size()));
-      const auto session_ptr = make_session(r.n_prompt + n_steps + 1);
-      auto& session = *session_ptr;
-
-      const auto t0 = std::chrono::steady_clock::now();
-      auto logits = session.decode(prompt);
-      const auto t1 = std::chrono::steady_clock::now();
-      r.prefill_s = std::chrono::duration<double>(t1 - t0).count();
-
-      // --reference cpu: the same teacher-forced steps on the CPU reference;
-      // its log-probs of the oracle's top-k ids replace the oracle's values.
-      std::unique_ptr<doli::inkling::CpuSession> ref_session;
-      std::vector<float> ref_logits;
-      if (args.reference == "cpu") {
-        doli::inkling::CpuSession::Options so;
-        so.max_ctx = r.n_prompt + n_steps + 1;
-        ref_session = std::make_unique<doli::inkling::CpuSession>(model, pool, so);
-        ref_logits = ref_session->decode(prompt);
-      }
-
-      for (int s = 0; s < n_steps; ++s) {
-        const auto& st = steps[static_cast<std::size_t>(s)];
-        const LogProbs lp(std::move(logits));
-        StepResult sr;
-        sr.oracle_token = static_cast<int>(st.at("id").as_int());
-        sr.our_argmax = lp.argmax;
-        json::Value ref_top_v;
-        if (ref_session) {
-          const LogProbs rp(std::move(ref_logits));
-          std::vector<std::pair<int, double>> v;
-          for (const auto& e : st.at("top").as_array()) {
-            const int id = static_cast<int>(e.at(0).as_int());
-            v.emplace_back(id, rp.at(id));
-          }
-          if (std::none_of(v.begin(), v.end(), [&](const auto& e) { return e.first == rp.argmax; }))
-            v.emplace_back(rp.argmax, rp.at(rp.argmax));
-          std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-          json::Array arr;
-          for (const auto& [id, l] : v) arr.push_back(json::Array{json::Value(id), json::Value(l)});
-          ref_top_v = json::Value(std::move(arr));
-          sr.oracle_token = rp.argmax;  // judged against the reference's pick
-        }
-        const auto& top = ref_session ? ref_top_v.as_array() : st.at("top").as_array();
-        for (std::size_t k = 0; k < top.size(); ++k) {
-          const int id = static_cast<int>(top[k].at(0).as_int());
-          const double d = lp.at(id) - top[k].at(1).as_double();
-          sr.ours_top.emplace_back(id, lp.at(id));
-          if (k == 0) sr.top1_delta = d;
-          // Ignore tokens the oracle itself puts below e^-20: their exact value
-          // carries no information and depends on accumulation order.
-          const double ref = top[k].at(1).as_double();
-          if (ref >= -2.0) sr.d_likely = std::max(sr.d_likely, std::abs(d));
-          if (ref >= -5.0) sr.d_plausible = std::max(sr.d_plausible, std::abs(d));
-          if (ref >= -20.0) sr.d_tail = std::max(sr.d_tail, std::abs(d));
-        }
-        if (sr.our_argmax != sr.oracle_token) {
-          if (r.first_mismatch < 0) r.first_mismatch = s;
-          const double margin =
-              top.size() > 1 ? top[0].at(1).as_double() - top[1].at(1).as_double() : 99.0;
-          (margin >= args.min_margin ? r.decisive_flips : r.near_tie_flips)++;
-        }
-        r.worst_likely = std::max(r.worst_likely, sr.d_likely);
-        r.worst_plausible = std::max(r.worst_plausible, sr.d_plausible);
-        r.worst_tail = std::max(r.worst_tail, sr.d_tail);
-        r.steps.push_back(sr);
-        if (s + 1 < n_steps) {
-          const auto next = static_cast<std::int32_t>(st.at("id").as_int());  // teacher forcing
-          logits = session.decode(std::span<const std::int32_t>(&next, 1));
-          if (ref_session) ref_logits = ref_session->decode(std::span<const std::int32_t>(&next, 1));
-        }
-      }
-      const auto t2 = std::chrono::steady_clock::now();
-      if (n_steps > 1)
-        r.decode_s_per_token = std::chrono::duration<double>(t2 - t1).count() / (n_steps - 1);
-    }
-
-    if (!r.steps.empty()) {
-      double sum = 0;
-      for (const auto& st : r.steps) sum += st.d_plausible;
-      r.mean_plausible = sum / static_cast<double>(r.steps.size());
-    }
-    const bool ok = r.prompt_text_ok && r.prompt_tokens_ok &&
-                    (!r.skipped.empty() || (r.decisive_flips == 0 && r.worst_likely <= args.tol &&
-                                            r.worst_plausible <= args.tol_plausible &&
-                                            r.mean_plausible <= args.tol_plausible_mean));
-    all_ok &= ok;
-    std::fprintf(stderr, "%-22s %s  prompt %5ld tok  text %s  tokens %s", r.id.c_str(),
-                 ok ? "PASS" : "FAIL", r.n_prompt, r.prompt_text_ok ? "ok" : "DIFF",
-                 r.prompt_tokens_ok ? "ok" : "DIFF");
-    if (!r.skipped.empty()) {
-      std::fprintf(stderr, "  (logits skipped: %s)\n", r.skipped.c_str());
-    } else {
-      std::fprintf(stderr,
-                   "  steps %zu  argmax %s  |dlogp| likely %.3f plausible %.3f (mean %.3f) tail %.3f  prefill "
-                   "%.1fs  decode %.2fs/tok\n",
-                   r.steps.size(),
-                   r.first_mismatch < 0 ? "all match"
-                                        : ("first flip at " + std::to_string(r.first_mismatch) +
-                                           " (" + std::to_string(r.near_tie_flips) + " near-tie, " +
-                                           std::to_string(r.decisive_flips) + " decisive)")
-                                              .c_str(),
-                   r.worst_likely, r.worst_plausible, r.mean_plausible, r.worst_tail, r.prefill_s,
-                   r.decode_s_per_token);
-    }
-    results.push_back(std::move(r));
+  const Renderer render = [](const json::Value& c) {
+    doli::tok::ChatOptions o;
+    if (const auto* e = c.find("reasoning_effort")) o.reasoning_effort = *e;
+    if (const auto* t = c.find("tools")) o.tools = *t;
+    return doli::tok::render_chat(c.at("messages"), o);
+  };
+  SessionFactory make_ref;
+  if (args.reference == "cpu") {
+    make_ref = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
+      doli::inkling::CpuSession::Options so;
+      so.max_ctx = max_ctx;
+      return std::make_unique<doli::inkling::CpuSession>(model, pool, so);
+    };
   }
-
+  const auto results = run_cases(args, files, tokenizer, render, make_session, make_ref, all_ok);
   if (!args.json_out.empty()) {
-    doli::JsonWriter w;
-    w.begin_object();
-    w.field("tool", "doli-validate");
-    w.field("build", doli::build_info().git_revision);
-    w.field("backend", args.backend);
-    w.field("reference", args.reference);
-    if (args.backend == "dual") {
+    write_json(args, results, [&](doli::JsonWriter& w) {
+      if (args.backend == "dual") {
 #ifdef DOLI_WITH_CUDA
-      w.field("mode", args.mode);
-      w.key("plan").raw(engine->plan().to_json());
+        w.field("mode", args.mode);
+        w.key("plan").raw(engine->plan().to_json());
 #endif
-    }
-    if (args.backend == "cuda") {
-      w.field("device", args.device);
-      w.field("kv", args.kv);
-    }
-    w.field("tol_likely", args.tol);
-    w.field("tol_plausible", args.tol_plausible);
-    w.field("tol_plausible_mean", args.tol_plausible_mean);
-    w.field("min_margin", args.min_margin);
-    w.key("cases").begin_array();
-    for (const auto& r : results) {
-      w.begin_object();
-      w.field("id", r.id);
-      w.field("prompt_text_ok", r.prompt_text_ok);
-      w.field("prompt_tokens_ok", r.prompt_tokens_ok);
-      w.field("n_prompt", static_cast<std::int64_t>(r.n_prompt));
-      if (!r.skipped.empty()) w.field("skipped", r.skipped);
-      w.field("first_mismatch", r.first_mismatch);
-      w.field("near_tie_flips", r.near_tie_flips);
-      w.field("decisive_flips", r.decisive_flips);
-      w.field("max_delta_likely", r.worst_likely);
-      w.field("max_delta_plausible", r.worst_plausible);
-      w.field("mean_delta_plausible", r.mean_plausible);
-      w.field("max_delta_tail", r.worst_tail);
-      w.field("prefill_s", r.prefill_s);
-      w.field("decode_s_per_token", r.decode_s_per_token);
-      w.key("steps").begin_array();
-      for (const auto& s : r.steps) {
-        w.begin_object();
-        w.field("oracle", s.oracle_token);
-        w.field("ours", s.our_argmax);
-        w.field("d_likely", s.d_likely);
-        w.field("d_plausible", s.d_plausible);
-        w.field("d_tail", s.d_tail);
-        w.field("top1_delta", s.top1_delta);
-        w.key("ours_top").begin_array();
-        for (const auto& [id, l] : s.ours_top) w.begin_array().value(id).value(l).end_array();
-        w.end_array();
-        w.end_object();
       }
-      w.end_array();
-      w.end_object();
-    }
-    w.end_array();
-    w.end_object();
-    std::ofstream(args.json_out) << w.str() << "\n";
+    });
   }
   std::cerr << (all_ok ? "ALL PASS" : "FAILURES") << "\n";
   return all_ok ? 0 : 1;

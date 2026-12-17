@@ -55,6 +55,17 @@ void dequant_q8_0(const BlockQ8_0* x, float* y, std::int64_t nb) {
   }
 }
 
+void dequant_iq4_nl(const BlockIq4Nl* x, float* y, std::int64_t nb) {
+  for (std::int64_t i = 0; i < nb; ++i) {
+    const float d = fp16_to_fp32(x[i].d);
+    for (int j = 0; j < kQK4_NL / 2; ++j) {
+      y[j] = d * kIq4NlValues[x[i].qs[j] & 0xF];
+      y[j + kQK4_NL / 2] = d * kIq4NlValues[x[i].qs[j] >> 4];
+    }
+    y += kQK4_NL;
+  }
+}
+
 void dequant_q4_k(const BlockQ4_K* x, float* y, std::int64_t nb) {
   for (std::int64_t i = 0; i < nb; ++i) {
     const std::uint8_t* q = x[i].qs;
@@ -177,6 +188,7 @@ bool can_dequantize(GgmlType type) noexcept {
     case GgmlType::BF16:
     case GgmlType::Q8_0:
     case GgmlType::Q4_K:
+    case GgmlType::IQ4_NL:
     case GgmlType::Q5_K:
     case GgmlType::Q6_K:
     case GgmlType::NVFP4:
@@ -216,6 +228,9 @@ void dequantize_row(GgmlType type, const void* src, float* dst, std::int64_t n) 
       return;
     case GgmlType::Q4_K:
       dequant_q4_k(static_cast<const BlockQ4_K*>(src), dst, nb);
+      return;
+    case GgmlType::IQ4_NL:
+      dequant_iq4_nl(static_cast<const BlockIq4Nl*>(src), dst, nb);
       return;
     case GgmlType::Q5_K:
       dequant_q5_k(static_cast<const BlockQ5_K*>(src), dst, nb);

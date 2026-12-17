@@ -59,6 +59,29 @@ TEST(Quant, Q8_0Row) {
   }
 }
 
+// IQ4_NL (the Qwen4 n-gram table): 4-bit indices into ggml's non-linear
+// table, low nibbles the first 16 values of a block, high nibbles the last 16.
+TEST(Quant, Iq4NlRow) {
+  static constexpr float kValues[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
+                                        1,    13,   25,  38,  53,  69,  89,  113};
+  std::vector<cpu::BlockIq4Nl> blocks(2);
+  const float scale[2] = {0.5f, -0.125f};
+  for (int b = 0; b < 2; ++b) {
+    auto& blk = blocks[static_cast<std::size_t>(b)];
+    blk.d = f32_to_f16_bits(scale[b]);
+    for (int i = 0; i < 16; ++i) blk.qs[i] = static_cast<std::uint8_t>(((i + b) & 0xF) | ((15 - i) << 4));
+  }
+  std::vector<float> out(64);
+  cpu::dequantize_row(GgmlType::IQ4_NL, blocks.data(), out.data(), 64);
+  for (int b = 0; b < 2; ++b) {
+    for (int i = 0; i < 16; ++i) {
+      EXPECT_EQ(out[static_cast<std::size_t>(b * 32 + i)], scale[b] * kValues[(i + b) & 0xF]) << b << " " << i;
+      EXPECT_EQ(out[static_cast<std::size_t>(b * 32 + 16 + i)], scale[b] * kValues[15 - i]) << b << " " << i;
+    }
+  }
+  EXPECT_TRUE(cpu::can_dequantize(GgmlType::IQ4_NL));
+}
+
 TEST(Quant, Nvfp4Row) {
   constexpr float kFp4x2[16] = {0, 1, 2, 3, 4, 6, 8, 12, 0, -1, -2, -3, -4, -6, -8, -12};
   cpu::BlockNvfp4 blk{};

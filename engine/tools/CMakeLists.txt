@@ -13,7 +13,8 @@ doli_add_tool(doli-inventory
   SOURCES doli_inventory.cpp
   DEPS doli::common doli::gguf)
 
-set(_doli_validate_deps doli::common doli::gguf doli::tokenizer doli::backend_cpu doli::graph_inkling2_loop)
+set(_doli_validate_deps doli::common doli::gguf doli::tokenizer doli::backend_cpu doli::graph_inkling2_loop
+    doli::graph_qwen4)
 if(DOLI_ENABLE_CUDA)
   list(APPEND _doli_validate_deps doli::backend_cuda)
 endif()

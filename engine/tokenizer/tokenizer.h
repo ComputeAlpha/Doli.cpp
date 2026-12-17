@@ -1,8 +1,10 @@
 #pragma once
 
 // Byte-level BPE tokenizer (GGUF tokenizer.ggml.model = gpt2) for Inkling 2
-// (pre = inkling2) and Qwen3 (pre = qwen2). Matches llama.cpp build 12779:
-//   - pre-tokenizer split: GPT-4o (inkling2) or Qwen2 (see pre_split),
+// (pre = inkling2), Qwen3 (pre = qwen2) and Qwen4 (pre = qwen4). Matches
+// llama.cpp build 12779 (build 13415 for qwen4):
+//   - pre-tokenizer split: GPT-4o (inkling2), Qwen2, or Qwen3.5 (qwen35 and
+//     qwen4; see pre_split),
 //   - ignore_merges: a pre-token that is itself a vocabulary entry is emitted
 //     whole, otherwise BPE merges by rank,
 //   - control tokens are recognised in text only when parse_special is set;
@@ -31,7 +33,8 @@ class TokenizerError : public std::runtime_error {
 // Pre-tokenizer regex family (GGUF tokenizer.ggml.pre).
 enum class PreSplit : std::uint8_t {
   kGpt4o,  // inkling2
-  kQwen2,  // qwen2
+  kQwen2,   // qwen2
+  kQwen35,  // qwen35, qwen4: Qwen2's split with combining marks in letter runs
 };
 
 class Tokenizer {
