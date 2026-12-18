@@ -102,6 +102,26 @@ void decode_q5_k(const std::byte* row, i64 c, Chunk& ch) {
   ch.mn[1] = dmin * static_cast<float>(m1);
 }
 
+// Q4_K: as Q5_K without the high bits.
+void decode_q4_k(const std::byte* row, i64 c, Chunk& ch) {
+  const auto* b = reinterpret_cast<const BlockQ4_K*>(row) + c / 4;
+  const int j = static_cast<int>(c % 4);
+  const __m256i ql = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b->qs + 32 * j));
+  const __m256i m4 = _mm256_set1_epi8(0x0F);
+  const __m256i lo = _mm256_and_si256(ql, m4);
+  const __m256i hi = _mm256_and_si256(_mm256_srli_epi16(ql, 4), m4);
+  ch.wu = _mm512_inserti64x4(_mm512_castsi256_si512(lo), hi, 1);
+  ch.neg = 0;
+  int sc0, m0, sc1, m1;
+  scale_min_k4(2 * j, b->scales, sc0, m0);
+  scale_min_k4(2 * j + 1, b->scales, sc1, m1);
+  const float d = h2f(b->d), dmin = h2f(b->dmin);
+  ch.ws = _mm512_insertf32x8(_mm512_set1_ps(d * static_cast<float>(sc0)),
+                             _mm256_set1_ps(d * static_cast<float>(sc1)), 1);
+  ch.mn[0] = dmin * static_cast<float>(m0);
+  ch.mn[1] = dmin * static_cast<float>(m1);
+}
+
 void decode_rows(const Weight& w, i64 r0, int nr, Chunk* out) {
   const i64 nc = w.n_in / kChunk;
   const float* ue4m3 = ue4m3_table().data();
@@ -117,6 +137,9 @@ void decode_rows(const Weight& w, i64 r0, int nr, Chunk* out) {
         break;
       case GgmlType::Q5_K:
         for (i64 c = 0; c < nc; ++c) decode_q5_k(row, c, o[c]);
+        break;
+      case GgmlType::Q4_K:
+        for (i64 c = 0; c < nc; ++c) decode_q4_k(row, c, o[c]);
         break;
       default:
         throw std::logic_error("qmm: not a quantized type");
@@ -209,6 +232,7 @@ bool qmm_quantized(const Weight& w) noexcept {
     case GgmlType::Q8_0:
     case GgmlType::NVFP4:
     case GgmlType::Q5_K:
+    case GgmlType::Q4_K:
       return w.n_in > 0 && w.n_in % kChunk == 0 && w.n_in % gguf::type_traits(w.type).block_size == 0;
     default:
       return false;
@@ -234,7 +258,7 @@ void qmm_rows(const Weight& w, const QmmInput& x, const std::int32_t* toks, i64 
   const i64 nc = w.n_in / kChunk;
   thread_local std::vector<Chunk> dec;
   if (dec.size() < static_cast<std::size_t>(kQmmRowTile * nc)) dec.resize(static_cast<std::size_t>(kQmmRowTile * nc));
-  const bool has_min = w.type == GgmlType::Q5_K;
+  const bool has_min = w.type == GgmlType::Q5_K || w.type == GgmlType::Q4_K;
   for (i64 r = r0; r < r1; r += kQmmRowTile) {
     const int nr = static_cast<int>(std::min<i64>(kQmmRowTile, r1 - r));
     decode_rows(w, r, nr, dec.data());

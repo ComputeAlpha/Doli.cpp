@@ -5,6 +5,7 @@ doli_add_module(backend_cuda
   SOURCES
     buffer.cpp
     device.cpp
+    hybrid.cu
     kernels.cu
     matmul.cu
     smoke.cu

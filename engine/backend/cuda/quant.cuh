@@ -18,6 +18,14 @@ struct BlockQ8_0 {
 };
 static_assert(sizeof(BlockQ8_0) == 34);
 
+struct BlockQ4_K {
+  std::uint16_t d;
+  std::uint16_t dmin;
+  std::uint8_t scales[12];
+  std::uint8_t qs[128];
+};
+static_assert(sizeof(BlockQ4_K) == 144);
+
 struct BlockQ5_K {
   std::uint16_t d;
   std::uint16_t dmin;
@@ -35,7 +43,7 @@ static_assert(sizeof(BlockNvfp4) == 36);
 
 // Type tags for templates (values mirror gguf::GgmlType where it matters only
 // for dispatch; kernels never see the enum).
-enum class WType { F32, F16, BF16, Q8_0, Q5_K, NVFP4 };
+enum class WType { F32, F16, BF16, Q8_0, Q4_K, Q5_K, NVFP4 };
 
 __device__ __forceinline__ float h2f(std::uint16_t h) { return __half2float(__ushort_as_half(h)); }
 __device__ __forceinline__ float bf2f(std::uint16_t b) {
@@ -130,6 +138,26 @@ __device__ __forceinline__ void dq8<WType::NVFP4>(const void* row, int k, float 
   for (int i = 0; i < 4; ++i) {
     v[i] = d * fp4x2((w0 >> (8 * i + sh)) & 0xF);
     v[4 + i] = d * fp4x2((w1 >> (8 * i + sh)) & 0xF);
+  }
+}
+
+template <>
+__device__ __forceinline__ void dq8<WType::Q4_K>(const void* row, int k, float (&v)[8]) {
+  const BlockQ4_K* b = static_cast<const BlockQ4_K*>(row) + (k >> 8);
+  const int i = k & 255;
+  const int j = i >> 5;  // sub-block of 32: low nibbles for even j, high for odd
+  const int l = i & 31;  // multiple of 8
+  float sc, mn;
+  scale_min_k4(j, b->scales, sc, mn);
+  const float d = h2f(b->d) * sc;
+  const float m = h2f(b->dmin) * mn;
+  const uint2 ql = *reinterpret_cast<const uint2*>(b->qs + (j >> 1) * 32 + l);
+  const std::uint32_t qlw[2] = {ql.x, ql.y};
+  const int sh = (j & 1) * 4;
+#pragma unroll
+  for (int w = 0; w < 2; ++w) {
+#pragma unroll
+    for (int t = 0; t < 4; ++t) v[4 * w + t] = d * static_cast<float>((qlw[w] >> (8 * t + sh)) & 0xF) - m;
   }
 }
 

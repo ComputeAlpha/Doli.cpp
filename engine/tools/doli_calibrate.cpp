@@ -15,6 +15,8 @@
 // shapes and reports the achieved read bandwidth next to a device-to-device
 // copy, which answers plan item P1-g (NVFP4 decode speed on sm_70).
 //
+// With --usage (Qwen4): the expert-usage table instead (qwen4_usage.cpp).
+//
 // Usage:
 //   doli-calibrate <model.gguf> [--device N]... [--ctx 0,8192,32768] [--tokens N]
 //                  [--ubatch N] [--kv f16|q8_0] [--out DIR] [--no-graphs]
@@ -253,7 +255,11 @@ cu::Weight one_expert(const cu::Weight& stacked, int e) {
 
 }  // namespace
 
+int run_qwen4_usage(int argc, char** argv);  // qwen4_usage.cpp
+
 int main(int argc, char** argv) {
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--usage") return run_qwen4_usage(argc, argv);
   const Args args = parse_args(argc, argv);
   std::cerr << "doli-calibrate " << doli::build_info().version << " ("
             << doli::build_info().git_revision << ")\n";

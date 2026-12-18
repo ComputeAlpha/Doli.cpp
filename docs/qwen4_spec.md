@@ -127,6 +127,8 @@ Only the 10 QSA layers keep a per-token cache. One layer stores K and V for 2 he
 
 At 1M in NVFP4 the two parts are very different in size: the K/V rows are 5,760 MiB, the indexer keys only 320 MiB. Section 6.4 uses that.
 
+**Measured in Q3:** Doli's NVFP4 rows carry an f32 scale per head row (so every UE4M3 sub-block scale stays in its normal range for small V rows): 592 bytes per token per layer; FP8 indexer keys carry an f32 scale per key: 33 bytes per token. That is 1,563 MiB at 256K. Q8 rows (FP16 scale per 32 values) are 1,088 bytes: 2,802 MiB at 256K. Raw indexer keys are kept only for the incomplete block.
+
 vLLM reports about 8 GiB of NVFP4 cache per 1M tokens, which would be 2,048 MiB at 256K. The computed figure is lower; the difference is expected to be allocation granularity. The planner uses measured sizes.
 
 Fixed-size state: GDN 60 MiB (FP32), GDN convolution history 2.8 MiB (30 layers × 3 × 8,192), n-gram convolution history 0.3 MiB (9 × 8,192) **[verified Q0]**.
@@ -186,16 +188,20 @@ Every kernel gets a unit test against the CPU reference, as in main 5.9.
 
 | Kernel | Notes |
 |---|---|
-| Q4_K and Q6_K mat-vec and tensor-core GEMM | The Inkling file holds no Q4_K tensors, and the CUDA matmul covers NVFP4, Q5_K and Q8_0 today. The exact type set comes from the Q0 inventory. Same approach as M1.5: weights split into FP16 parts that represent them exactly |
-| GDN decode step | Per head: decay and rank-1 update of the state, then the read. Bandwidth-light (2 MiB of state per layer) |
-| GDN chunked prefill | Chunkwise-parallel form of the delta rule, so a 1,024-token chunk does not run 1,024 sequential updates. Also serves speculative verification (8.4) |
-| QSA indexer | Scores every block key for each query (a small GEMM over FP8 keys), then selects the top 512 blocks per query |
-| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positions: interleaved M-RoPE on 64 of 256 dimensions (section 3) **[verified Q0]** |
-| KV rows in NVFP4 | Encode on store, decode on read. There is no reference quantiser to match **[verified Q0]**: the model is not documented as trained for an NVFP4 cache (section 3), and llama.cpp stores K/V at the precision it is given. Doli's quantiser is judged by output quality against FP16 rows (6.4) |
-| N-gram path | Gated projection and short convolution on the GPU; hashing and row gather on the CPU (6.5) |
-| Gated residual read | RMS norm of four branches and the mix, fused |
+| Q4_K and Q6_K mat-vec and tensor-core GEMM | The Inkling file holds no Q4_K tensors, and the CUDA matmul covers NVFP4, Q5_K and Q8_0 today. The exact type set comes from the Q0 inventory. Same approach as M1.5: weights split into FP16 parts that represent them exactly. **[done Q2]** Q4_K added; the chosen file has no Q6_K tensors, so none was built. For Qwen4 the prefill GEMM also splits the activations (`cuda::Weight::split_x`, below) |
+| GDN decode step | Per head: decay and rank-1 update of the state, then the read. Bandwidth-light (2 MiB of state per layer). **[done Q2]** `gdn_recurrence`: one block per value head, the state row in registers; it also runs prefill, token by token, until Q4's chunked form. **[done Q4]** One warp per (head, 32 value columns), the state staged in shared memory for coalesced reads, the next token prefetched; same arithmetic |
+| GDN chunked prefill | Chunkwise-parallel form of the delta rule, so a 1,024-token chunk does not run 1,024 sequential updates. Also serves speculative verification (8.4). **[not built, Q4]** The exact sequential recurrence takes 5% of prefill kernel time on each card (7% with the convolution); verification runs at most 8 tokens, where a chunked form gains nothing (Q4 report) |
+| QSA indexer | Scores every block key for each query (a small GEMM over FP8 keys), then selects the top 512 blocks per query. **[done Q2]** `idx_pool`, `idx_select` (radix select, ties to the earlier block) over FP16 keys, the CPU reference's precision; FP8 keys come with Q3's K/V formats. **[done Q3]** FP8 keys (E4M3 and an f32 scale, 132 bytes); scoring in its own kernel, one thread per pooled key over the whole GPU (Q2's one block per query took 9 ms per layer at 256K decode); warp-aggregated radix select; prefill chunks over FP8 keys scored on tensor cores (queries in two FP16 parts, f32 accumulation, ≤ 10⁻⁶ relative), which keeps the prefill rate nearly flat with depth. A real chunked QSA (Q4) remains to be done. **[done Q4]** Decode: one coalesced scoring pass (8 lanes per key) that also builds a 4,096-bin histogram of the scores; selection ranks only the threshold bin's keys, over many CTAs (bin, candidates per 2,048-block chunk, threshold, write), with a full radix as the fallback on overflow; same result and order as before |
+| QSA attention | Attention over the gathered rows (2,048 tokens plus the partial block), for one query (decode) and for a chunk (prefill). Positions: interleaved M-RoPE on 64 of 256 dimensions (section 3) **[verified Q0]**. **[done Q2]** `qsa_prep`, `qsa_attention` (one block per query and head, FP16 K/V); chunked QSA stays in Q4. **[done Q3]** Split over the selected rows (flash-decoding): one block per 64 rows and KV head serves its 8 query heads, then a merge kernel; F16, Q8 and NVFP4 rows; rows read through a block table from VRAM or mapped host memory. **[done Q4]** Prefill chunks on tensor cores (`qsa_split_tc`: the 8 query heads as the m side of an m8n32k16 MMA, K/V staged as exact FP16 parts, queries and probabilities split high/low, f32 sums; ≤ 8.4·10⁻⁷ against the scalar kernel). Chunked QSA in the sense of one pass over the union of a chunk's selections is not built: below 256K the attention costs the same at any depth (Q4 report) |
+| KV rows in NVFP4 | Encode on store, decode on read. There is no reference quantiser to match **[verified Q0]**: the model is not documented as trained for an NVFP4 cache (section 3), and llama.cpp stores K/V at the precision it is given. Doli's quantiser is judged by output quality against FP16 rows (6.4). **[done Q3]** With an f32 scale per head row (592 bytes per token per layer); Q8 rows (FP16 scale per 32 values, 1,088 bytes) added for the A/B; measured in 6.4 |
+| N-gram path | Gated projection and short convolution on the GPU; hashing and row gather on the CPU (6.5). **[done Q2]** `ple_gate`, `ple_conv` |
+| Gated residual read | RMS norm of four branches and the mix, fused. **[done Q2]** `hc_norm`, `hc_lowrank`, `hc_mix_out`, `hc_combine`, around two GEMMs; not yet fused into one kernel (Q4). **[Q4]** Not fused: the four kernels take 0.55 ms per decode step on the 3080 Ti and 0.47 ms on the Titan V (mostly `hc_norm`, which reads the four branches); launch gaps over the whole step are 1.1 ms (8%), a case for CUDA graphs (Q4 report, decision) |
 
 Per-architecture rule as in main 5.2: FP16 tensor-core paths on both cards; INT8 paths only on sm_86.
+
+**Prefill precision [decision 2026-12-18, Q2 report decision 1].** Inkling's tensor-core GEMM rounds activations to FP16 once (M1.5). For Qwen4 that alone puts a third of the short cases outside the main 5.9 bands against the CPU reference (worst 1.45 likely, 2.31 plausible), because near-tie top-8 routing amplifies it, as in Q1. Qwen4's weights therefore set `cuda::Weight::split_x`: the activations are split into a high and a low FP16 part (one more MMA per tile), and each K block is summed in IEEE f32, since the tensor cores' in-MMA accumulation truncates (coarser on sm_86). GEMM error drops from 2·10⁻⁴ to 5·10⁻⁷ of the output scale on both cards. Inkling's kernels are unchanged (the flag defaults off). Between Doli's backends a case outside the main 5.9 bands is accepted when it has no decisive flip and `bench/oracle/tie_trace.py` traces its first divergence to a router tie narrower than 10⁻⁴ relative (Q2 report decision 2).
+
+**Qwen4-specific paths [decision 2026-12-18].** Qwen4 gets its own kernels, planner and data paths wherever they gain performance or accuracy; reusing Inkling's is the default only when the gain would be marginal.
 
 ---
 
@@ -223,6 +229,8 @@ The Q4_K_M core (experts plus everything else) is 19.96 GiB = 20,440 MiB. The bu
 - **Re-ranking:** the server's expert-usage aggregates (main 6.2) feed an updated table. Experts move between tiers only between requests, never during a token (main 5.5, rule 2).
 - **Titan V rule:** every layer placed on the Titan V keeps all its experts in VRAM. Its link is too slow to stream experts during prefill.
 
+**[done Q3]** `qwen4::make_plan` (`graph/qwen4/placement.*`): the Titan V takes as many whole layers as fit, then each card fills its budget with its layers' experts, best decode count first across layers; the expert kernels read through per-expert pointer tables (`cuda::Weight::expert_ptr`; VRAM, mapped host memory for T2, null for T3). `doli-calibrate --usage` counts routing on Doli's own engine over 32 calibration prompts disjoint from Q0's (`bench/calibration/qwen4-usage-doli.json`, the tools' default). Scored on the Q0 capture's generated tokens, 60% resident leaves 12.7% of decode accesses cold and the 256k plan 3.0% (Q3 report).
+
 ### 6.3 Cold experts: how they run
 
 | Path | Decode (1 token) | Prefill (chunk) |
@@ -239,6 +247,13 @@ Decode cost model **[estimate]**, for the plan in 6.6 (4.7 GiB of experts in hos
 - CPU time at 30–60 GB/s effective: 2.5–5 ms per token in the worst case, plus about 24 round trips at roughly 50 µs each.
 - The same 147 MiB through T2 at about 12 GB/s would take about 12 ms, so T3 is the expected choice.
 
+**Measured in Q3:** T3 wins at decode *and* prefill and is the default for both. At 256K both cards decode at 62.9 tok/s with T3 against 51.9 with T2, and a 32K prefill runs at 1,392 against 1,063 tok/s. The CPU runs while the GPU does the resident experts (an auxiliary stream and a host callback per layer with cold experts). The CPU uses f32 activations (weights decoded to f32 rows, bit-identical to the CPU reference and, at one or two tokens per expert, the fastest); Q8 activations, even in three residual levels, move router ties (Q3 report). A row threshold for prefill stays with Q4's cold-expert prefill policy.
+
+**Measured in Q4:**
+- Decode calls (≤ 8 tokens) go through a mailbox in mapped memory, polled by a pinned host thread instead of a host callback. The wait after the resident experts fell from 2.2 ms to about 0.8 ms per token at 262K (mean 35 µs per layer, median 5.6 µs).
+- The CPU's multi-token kernel is register-tiled and aligned, and bit-identical to before.
+- The row threshold is built (`t2_min_tokens`: cold experts with that many of a chunk's tokens run on the GPU from mapped memory) and left off. It halves the CPU's prefill work but leaves prefill unchanged, because the Titan V's stage paces the pipeline. Revisit in H1 [Q4 report, decision 2 pending].
+
 ### 6.4 KV placement
 
 Both modes store K/V rows as NVFP4 and indexer keys as FP8. Reasons for the format:
@@ -246,7 +261,9 @@ Both modes store K/V rows as NVFP4 and indexer keys as FP8. Reasons for the form
 - *(corrected Q0)* The model is **not** documented as trained for an NVFP4 cache, so the format's quality cost is unknown. The A/B against FP16 rows on the evaluation set (as M1.3 did for 8-bit) is a gate, not a formality: if NVFP4 fails it, 8-bit rows are the fallback (2,800 MiB at 256K, about 1.3 GiB fewer resident experts).
 - Attention decodes only 2,048 rows per query, so the format's decode cost is negligible.
 
-**`256k` mode: everything in VRAM.** 1,520 MiB **[estimate]**. No host reads on the attention path.
+**Measured in Q3 (A/B gate):** against F16 rows on 16K tokens of documents and of code, NVFP4 rows give next-token KL 0.024 / 0.011, mean NLL +0.0039 / +0.0022 nats (+0.4% / +0.7% perplexity) and change the arg-max at 6% / 2% of positions; Q8 rows give KL 0.0085 / 0.0030 and NLL +0.0010 / +0.0002, which is the model's floor for any small perturbation (FP8 indexer keys alone give the same KL with no NLL cost). In the per-case bands against the CPU reference NVFP4 leaves 11 of 16 short cases outside, Q8 7, F16 1. Which rows the modes use is pending (Q3 report decision 1); FP8 indexer keys stay.
+
+**`256k` mode: everything in VRAM.** 1,520 MiB **[estimate]**; measured 1,563 MiB with NVFP4 rows (592 + 33 bytes per token per layer), 2,802 MiB with Q8 rows. No host reads on the attention path.
 
 **`1m` mode: rolling host-side rows [decision 2026-12-17].** The VRAM budget for the caches stays what it is at 256K, so the expert placement does not change. What changes is what that budget holds:
 
@@ -264,6 +281,13 @@ How it works:
 - **Promotion:** a host block that keeps being selected moves back to VRAM, displacing the least recently selected one. Moves happen between forward passes, never during one.
 - **Exactness:** a row read from the host is the same bytes as in VRAM, so output does not depend on where a block lives (test: reduced VRAM row budget against an all-VRAM run, bit-identical).
 - **Titan V first:** its link is about five times slower than the 3080 Ti's, so in `1m` mode its margin (about 600 MiB in 6.6) is given to K/V rows before anything else.
+
+**[done Q3]** 256-row storage blocks behind a per-layer block table; roll-out by least recent selection outside the chunk being written; promotion of host blocks selected in the last pass (at most 8 per pass, between passes); selection counts read only from three quarters of the VRAM blocks used, so below that `1m` costs what `256k` does. Bit-identical to the all-VRAM run (`HostKvIsExact`). The Titan V's margin is not yet given to rows (both cards use the same per-layer row budget). **[done Q4]**
+- **Roll-out and promotion by a decayed selection score** (score × 0.875 + this pass's count).
+  - A host block is promoted only at a score ≥ 96 that also exceeds twice its victim's, at most 2 per pass. A swap moves about 300 KB over PCIe, worth about 125 four-row host reads.
+  - Q3's rule promoted 80 blocks per token under scattered selection and was slower than no promotion at all.
+- **Staged host selections in prefill:** the distinct host row groups a chunk selects are gathered once into a 16,384-row VRAM stage, and the selections are rewritten to virtual rows past the block table's real blocks.
+- **Measured:** 64.5 tok/s at 1.04M, 3.2 ms per token slower than empty (Q3: 34.4 tok/s); prefill 1,102 / 883 tok/s at 524K / 1.04M (Q4 report).
 
 Cost per decoded token at a full 1M context **[estimate]**:
 
@@ -309,15 +333,17 @@ Split **[decision]**: layers 0–15 on the Titan V (QSA layers 3, 7, 11, 15), la
 
 Result: **74.6% of expert bytes in VRAM**, 4,727 MiB in host RAM. Without the drafter: 81%, 3,497 MiB in host RAM. The planner computes the real plan from measured sizes; this table only shows that the plan is feasible and where the pressure is.
 
+**Measured in Q3** (planner, no drafter, NVFP4 rows): the Titan V takes layers 0–16 with all their experts (442 MiB margin), the 3080 Ti layers 17–39 and the head with 4,425 of 5,888 experts; 1,463 experts (2,468 MiB, 14.3% of expert bytes) on the CPU. With Q8 rows: layers 0–15 / 16–39, 2,192 experts (3,699 MiB) on the CPU.
+
 ### 6.7 Context modes
 
 | Mode | Use | KV | Notes |
 |---|---|---|---|
 | `64k` | Validation against the oracle, short chats | FP16 (1,320 MiB) | Same budget as 256k with NVFP4 |
-| `256k` (default) **[decision 2026-12-11]** | Coding agents, long sessions | NVFP4 (1,520 MiB), all in VRAM | Target mode for the main speed and quality criteria |
-| `1m` **[decision 2026-12-17]** | Whole-repository and very long sessions | NVFP4; indexer keys and about 1,200 MiB of rows in VRAM, the rest in host RAM (6.4) | Same expert placement as `256k`. Identical to `256k` until rows start to roll out at about 218K tokens. Costs 240 MiB more for indexer keys |
+| `256k` (default) **[decision 2026-12-11]** | Coding agents, long sessions | **Q8 rows [decision 2026-12-18]** (Q3 A/B: NVFP4 costs +0.3–0.7% perplexity; Q8 stays at the noise floor for 2–3% decode and 729 more CPU experts), FP8 indexer keys, all in VRAM | Target mode for the main speed and quality criteria |
+| `1m` **[decision 2026-12-17]** | Whole-repository and very long sessions | NVFP4 rows **[decision 2026-12-18]** (half the host RAM and Titan V reads of Q8); indexer keys and about 1,200 MiB of rows in VRAM, the rest in host RAM (6.4) | Same expert placement as `256k`. Identical to `256k` until rows start to roll out at about 218K tokens. Costs 240 MiB more for indexer keys |
 
-Which mode is the default is revisited after Q4: if `1m` measures the same as `256k` below 218K tokens, it can become the default **[decision pending measurement]**.
+Which mode is the default is revisited after Q4: if `1m` measures the same as `256k` below 218K tokens, it can become the default **[decision pending measurement]**. **Measured in Q4:** `1m` is slightly faster below 218K (81.3 / 78.5 / 76.7 against 80.6 / 77.2 / 76.0 tok/s at 0 / 131K / 262K) because its NVFP4 rows leave about 530 more experts in VRAM, but it carries NVFP4's quality cost [Q4 report, decision 1 pending].
 
 `set_mode` rebuilds in place as today. The drafter is a start-up flag, as today.
 
@@ -539,7 +565,7 @@ Absolute numbers are set after the Q0 baselines, as in main 11. The estimates sh
 | Time to first token, warm | New tokens only; a diverged prompt resumes from a snapshot; a parked session resumes in under 0.5 s plus new tokens |
 | Speculative decoding | Measured net speed-up > 1.0, or reported for disabling |
 | Telemetry overhead | ≤ 1% |
-| Numerical agreement | Main 5.9 criterion against the Qwen4 oracle, in `64k` mode with FP16 KV. NVFP4 KV is judged against the FP16 run on the evaluation set |
+| Numerical agreement | Against llama.cpp: the layer-by-layer check (below). Between Doli's own backends (CUDA against the CPU reference, 14 Q2): the main 5.9 bands, in `64k` mode with FP16 KV. NVFP4 KV is judged against the FP16 run on the evaluation set |
 | 256K function | A passkey placed near 250K is retrieved |
 | 1M function | Passkeys placed near 10K, 500K and 1M of a 1M-token context are all retrieved; the first one checks that old blocks survive roll-out |
 | Host-side KV exactness | With the VRAM row budget reduced, output is bit-identical to the all-VRAM run |
@@ -559,7 +585,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **V0 VS Code endpoint for Inkling** | Independent of Qwen4 and can ship first: `/v1/chat/completions` and `/v1/models` on the existing server, using the server's current Inkling parser and tool-call grammar; keep-alive; the VS Code model entry | Agent end-to-end criterion under Inkling; prefix-reuse report; VS Code timeout and reasoning-field **[verify]** items resolved |
 | **H0 Inkling on one card and on the CPU** | Independent of Qwen4, and the first thing other people can run: CPU-executed experts (T3) for Inkling's single-card path, the fast CPU session for Inkling, start-up selection of the configuration | Section 17.6 criteria for Inkling on the Titan V alone, the 3080 Ti alone and the CPU alone |
 | **Q0 Foundation** | Fetch files; `doli-inventory`; pin a llama.cpp build that runs Qwen4 as the oracle; tuned llama.cpp baseline on both cards (decode at empty, 32K, 128K, 256K; prefill); expert-usage capture on the evaluation prompts; lift the session interfaces (5.1) | Every **[verify]** in sections 3, 8.4, 9.2 and 10 resolved; Inkling regression criterion met after the refactor |
-| **Q1 CPU reference** | Tokenizer, chat render, full `qwen4` graph on AVX-512 (GDN, QSA with indexer, n-gram path, MoE), FP16 KV | Logits match the oracle within the main 5.9 criterion on the prompt set |
+| **Q1 CPU reference** | Tokenizer, chat render, full `qwen4` graph on AVX-512 (GDN, QSA with indexer, n-gram path, MoE), FP16 KV | Tokenizer and chat render identical to the oracle; the layer-by-layer check below passes on the prompt set *(was: logits within the main 5.9 criterion, which llama.cpp misses against itself on Qwen4)* |
 | **Q2 CUDA kernels** | Section 5.2 on sm_86, then sm_70; a reduced configuration on each card alone, with experts spilled through the existing T2 path | Each kernel matches the CPU; end-to-end on each card matches the CPU reference |
 | **Q3 Dual GPU and placement** | Per-expert planner, T3 CPU path, NVFP4 KV, the `64k` and `256k` modes, the `1m` mode with rolling host-side rows, calibration, usage table | 256K and 1M functional; decode ≥ Q0 baseline at 256K; NVFP4 A/B reported; host-side KV exactness; selection statistics reported; spill verified under reduced budgets |
 | **Q4 Performance** | Chunkwise GDN prefill, chunked QSA, cold-expert prefill policy, staged host selections for `1m` prefill, promotion policy, decode fusion, thread pinning | Section 13 decode and prefill criteria measured back to back against Q3 and the oracle, in both `256k` and `1m` modes; default-mode decision |
@@ -568,6 +594,8 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **Q6 Vision, chat module, IPC, telemetry** | Qwen4 vision; engine chat module and structured events; capabilities in `hello`; frame version 2; soak | Additive contract revisions written; 1-hour soak over IPC with no leak |
 | **Q7 Server and interface** | Model profiles, per-model settings, the V0 endpoint moved onto structured events and served for Qwen4, analytics adaptation, migration | Agent end-to-end criterion under both models; web interface works under both models |
 | **Gate** | Reports, bench, open-issue list | All of section 13 |
+
+**Agreement with llama.cpp [decision 2026-12-17, Q1 report decision 1]:** Qwen4's logits are too sensitive for main 5.9's per-step bands against llama.cpp. Its CPU backend rounds matmul activations to 8 bits; 40 layers and top-8-of-256 routing amplify that until llama.cpp's own CPU and GPU runs differ by 1.56 nats (likely) and 3.37 (plausible), with decisive flips. The criterion against llama.cpp is therefore the **layer-by-layer check** (`bench/oracle/layer_check.sh`): the CPU reference rounds activations as llama.cpp's CPU backend does (`DOLI_QWEN4_GGML_ROUNDING`), each layer reads llama.cpp's residual from the layer below (`doli-validate --dump-inject`), and the median relative error of each layer's update must stay ≤ 2% (Q1: worst 1.06%). Per-case logit bands against the `-dev none` capture (`eval/oracle/llamacpp-b13415-qwen4-cpu`, the default oracle) are reported, not gated.
 
 **Order [decision 2026-12-17]:** H0 first, then the Q series (Q0–Q7, with H1 between Q4 and Q5), then V0 last. Work happens on the branch `engine-build/qwen4`. Consequences:
 

@@ -9,6 +9,8 @@
 // Writes a JSON record (--json) and appends one line per fill to
 // bench/history.csv.
 //
+// A Qwen4 model (qwen4exp) runs qwen4_bench.cpp instead.
+//
 // Usage:
 //   doli-bench <model.gguf> [--mode 32k|64k|128k] [--kv f16|q8_0] [--fill 0,32768,65000]
 //              [--tokens N] [--prefill N] [--core-budget-mib N] [--edge-budget-mib N]
@@ -146,7 +148,19 @@ Args parse(int argc, char** argv) {
 
 }  // namespace
 
+#ifdef DOLI_WITH_CUDA
+int run_qwen4_bench(int argc, char** argv);  // qwen4_bench.cpp
+#endif
+
 int main(int argc, char** argv) {
+#ifdef DOLI_WITH_CUDA
+  for (int i = 1; i < argc; ++i) {
+    if (argv[i][0] == '-') continue;
+    const auto f = doli::gguf::GgufFile::open(argv[i]);
+    if (f.get_string("general.architecture").value_or("") == "qwen4exp") return run_qwen4_bench(argc, argv);
+    break;
+  }
+#endif
   const Args args = parse(argc, argv);
   std::cerr << "doli-bench " << doli::build_info().version << " ("
             << doli::build_info().git_revision << ")\n";

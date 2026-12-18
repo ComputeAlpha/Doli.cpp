@@ -46,6 +46,12 @@ std::vector<std::byte> random_weight(GgmlType type, i64 n_out, i64 n_in, std::mt
           blk->dmin = to_fp16(scale(rng));
           break;
         }
+        case GgmlType::Q4_K: {
+          auto* blk = reinterpret_cast<cpu::BlockQ4_K*>(row) + b;
+          blk->d = to_fp16(scale(rng));
+          blk->dmin = to_fp16(scale(rng));
+          break;
+        }
         case GgmlType::NVFP4: {
           auto* blk = reinterpret_cast<cpu::BlockNvfp4*>(row) + b;
           for (auto& d : blk->d) d = static_cast<std::uint8_t>(byte(rng) & 0x7E);  // finite
@@ -117,7 +123,7 @@ void check(const Case& c, bool gather) {
 }  // namespace
 
 TEST(Qmm, MatchesExactReference) {
-  for (const auto type : {GgmlType::Q8_0, GgmlType::NVFP4, GgmlType::Q5_K}) {
+  for (const auto type : {GgmlType::Q8_0, GgmlType::NVFP4, GgmlType::Q5_K, GgmlType::Q4_K}) {
     for (const i64 n_tok : {1, 2, 3, 4, 5, 9}) {
       check({type, 37, 512, n_tok}, false);
       check({type, 37, 512, n_tok}, true);

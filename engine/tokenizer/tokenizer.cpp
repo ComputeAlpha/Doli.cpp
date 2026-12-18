@@ -255,14 +255,22 @@ class Splitter {
 //   (?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}
 //   | ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+
 // \p{L} is letters only (marks count as punctuation here).
+//
+// With marks_in_letters, the Qwen3.5 regex (pre-tokenizers qwen35 and qwen4;
+// unicode_regex_split_custom_qwen35 at llama.cpp build 13415):
+//   ...|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|...
+// combining marks join letter runs and never start a punctuation run.
 // ---------------------------------------------------------------------------
 
-std::size_t qwen2_match(const std::vector<Cpt>& c, std::size_t pos) {
+std::size_t qwen2_match(const std::vector<Cpt>& c, std::size_t pos, bool marks_in_letters) {
   const std::size_t n = c.size();
   auto cls = [&](std::size_t i) { return i < n ? c[i].cls : static_cast<std::uint8_t>(0xFF); };
   auto cp = [&](std::size_t i) { return i < n ? c[i].cp : 0xFFFFFFFFu; };
   auto lower = [](std::uint32_t v) { return v >= 'A' && v <= 'Z' ? v + 32 : v; };
-  auto is_l = [&](std::size_t i) { return cls(i) == kLetter; };
+  // A letter for the letter run: \p{L}, or [\p{L}\p{M}] with marks_in_letters.
+  auto is_l = [&](std::size_t i) {
+    return cls(i) == kLetter || (marks_in_letters && cls(i) == kMark);
+  };
   auto is_n = [&](std::size_t i) { return cls(i) == kNumber; };
   auto is_s = [&](std::size_t i) { return cls(i) == kSpace; };
   auto in_range = [&](std::size_t i) { return i < n; };
@@ -356,7 +364,8 @@ std::vector<std::string_view> pre_split(std::string_view text, PreSplit kind) {
   const Splitter sp(cpts);
   std::size_t i = 0;
   while (i < cpts.size()) {
-    const std::size_t len = kind == PreSplit::kQwen2 ? qwen2_match(cpts, i) : sp.match(i);
+    const std::size_t len = kind == PreSplit::kGpt4o ? sp.match(i)
+                                                     : qwen2_match(cpts, i, kind == PreSplit::kQwen35);
     const std::size_t j = i + len;
     const std::size_t b0 = cpts[i].offset;
     const std::size_t b1 = j < cpts.size() ? cpts[j].offset : text.size();
@@ -443,6 +452,9 @@ Tokenizer Tokenizer::from_gguf(const gguf::GgufFile& file) {
     t.pre_ = PreSplit::kGpt4o;
   } else if (pre == "qwen2") {
     t.pre_ = PreSplit::kQwen2;
+  } else if (pre == "qwen35" || pre == "qwen4") {
+    // qwen4 also sets ignore_merges in llama.cpp, which bpe() always applies.
+    t.pre_ = PreSplit::kQwen35;
   } else {
     throw TokenizerError("unsupported pre-tokenizer '" + pre + "'");
   }

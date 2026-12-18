@@ -27,6 +27,18 @@ struct Weight {
   std::size_t row_stride = 0;
   const void* data = nullptr;
   std::size_t expert_stride = 0;
+  // Tensor-core GEMM (prefill): split the activations into a high and a low
+  // FP16 part as well (one more MMA per tile) and sum each K block in IEEE
+  // f32, for f32-level results (about 5e-7 of the output scale, FP16: 2e-4).
+  // Qwen4 sets it: its routing amplifies FP16 activation rounding beyond the
+  // main 5.9 bands (docs/reports/q2-cuda-kernels.md).
+  bool split_x = false;
+  // Expert calls only: a device array of n_expert pointers, expert e's
+  // matrix (device or mapped host memory) instead of data + e *
+  // expert_stride. A null entry marks an expert this call does not run: its
+  // output rows are written as zero (Qwen4's per-expert placement, where
+  // cold experts run on the CPU, tier T3).
+  const void* const* expert_ptr = nullptr;
 };
 
 // True for the weight types the matmul kernels decode.

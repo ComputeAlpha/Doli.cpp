@@ -94,6 +94,17 @@ struct BlockQ6_K {
 };
 static_assert(sizeof(BlockQ6_K) == 210);
 
+inline constexpr int kQK4_NL = 32;
+struct BlockIq4Nl {
+  std::uint16_t d;              // fp16
+  std::uint8_t qs[kQK4_NL / 2];  // indices into kIq4NlValues: low nibbles 0..15, high 16..31
+};
+static_assert(sizeof(BlockIq4Nl) == 18);
+
+// The IQ4_NL non-linear code book (ggml kvalues_iq4nl).
+inline constexpr std::int8_t kIq4NlValues[16] = {-127, -104, -83, -65, -49, -35, -22, -10,
+                                                 1,    13,   25,  38,  53,  69,  89,  113};
+
 inline constexpr int kQK_NVFP4 = 64;
 inline constexpr int kQK_NVFP4_SUB = 16;
 struct BlockNvfp4 {

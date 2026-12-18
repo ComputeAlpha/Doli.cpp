@@ -20,6 +20,10 @@ if(DOLI_ENABLE_CUDA)
     SOURCES test_cuda_kernels.cpp
     DEPS doli::backend_cuda doli::backend_cpu
     LABELS gpu)
+  doli_add_test(test_qwen4_cuda
+    SOURCES test_qwen4_cuda.cpp
+    DEPS doli::graph_qwen4 doli::backend_cuda doli::backend_cpu
+    LABELS gpu)
   doli_add_test(test_inkling_cuda
     SOURCES test_inkling_cuda.cpp
     DEPS doli::graph_inkling2_loop
@@ -72,6 +76,16 @@ doli_add_test(test_tokenizer
 doli_add_test(test_tokenizer_model
   SOURCES test_tokenizer_model.cpp
   DEPS doli::tokenizer doli::backend_cpu
+  LABELS cpu-model)
+
+doli_add_test(test_qwen4
+  SOURCES test_qwen4.cpp
+  DEPS doli::graph_qwen4 doli::tokenizer
+  LABELS unit)
+
+doli_add_test(test_qwen4_model
+  SOURCES test_qwen4_model.cpp
+  DEPS doli::graph_qwen4 doli::tokenizer doli::backend_cpu
   LABELS cpu-model)
 
 doli_add_test(test_sampler

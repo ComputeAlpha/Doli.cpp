@@ -88,6 +88,14 @@ std::vector<std::uint8_t> random_weights(std::mt19937& rng, GgmlType t, i64 n_in
       for (i64 i = 0; i < n / 32; ++i) b[i].d = to_fp16(scale(rng) * 0.1f);
       break;
     }
+    case GgmlType::Q4_K: {
+      auto* b = reinterpret_cast<cpu::BlockQ4_K*>(out.data());
+      for (i64 i = 0; i < n / 256; ++i) {
+        b[i].d = to_fp16(scale(rng) * 0.05f);
+        b[i].dmin = to_fp16(scale(rng) * 0.05f);
+      }
+      break;
+    }
     case GgmlType::Q5_K: {
       auto* b = reinterpret_cast<cpu::BlockQ5_K*>(out.data());
       for (i64 i = 0; i < n / 256; ++i) {
@@ -110,8 +118,8 @@ std::vector<std::uint8_t> random_weights(std::mt19937& rng, GgmlType t, i64 n_in
   return out;
 }
 
-const GgmlType kTypes[] = {GgmlType::F32,  GgmlType::F16,  GgmlType::BF16,
-                           GgmlType::Q8_0, GgmlType::Q5_K, GgmlType::NVFP4};
+const GgmlType kTypes[] = {GgmlType::F32,  GgmlType::F16,  GgmlType::BF16, GgmlType::Q8_0,
+                           GgmlType::Q4_K, GgmlType::Q5_K, GgmlType::NVFP4};
 
 cpu::Weight cpu_weight(GgmlType t, i64 n_in, i64 n_out, const std::vector<std::uint8_t>& data) {
   cpu::Weight w;
@@ -202,8 +210,8 @@ TEST(CudaKernels, MatMulMatchesCpu) {
                     nullptr);
         // Quantized weights with more than 8 tokens run on the tensor cores
         // (FP16 operands, FP32 accumulate).
-        const bool tc = n_tok > 8 && (t == GgmlType::Q8_0 || t == GgmlType::Q5_K ||
-                                      t == GgmlType::NVFP4);
+        const bool tc = n_tok > 8 && (t == GgmlType::Q8_0 || t == GgmlType::Q4_K ||
+                                      t == GgmlType::Q5_K || t == GgmlType::NVFP4);
         expect_close(download<float>(dy, ref.size()), ref, tc ? 1e-3 : 1e-5,
                      d.name + " " + std::string(doli::gguf::type_traits(t).name) + " n_tok " +
                          std::to_string(n_tok) + " n_out " + std::to_string(n_out));

@@ -62,10 +62,17 @@ __global__ void __launch_bounds__(kMvWarps* kWarp)
   }
 }
 
+// Expert e's matrix: from the pointer table when there is one (null: the
+// expert is not on this path, its output rows are zero), else stacked.
+__device__ __forceinline__ const char* expert_base(const char* w, std::size_t expert_stride,
+                                                   const void* const* eptr, int e) {
+  return eptr ? static_cast<const char*>(eptr[e]) : w + static_cast<std::size_t>(e) * expert_stride;
+}
+
 template <WType WT>
 __global__ void __launch_bounds__(kMvWarps* kWarp)
     matvec_experts_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride,
-                          int n_in, int n_out, const float* x, i64 x_stride,
+                          const void* const* eptr, int n_in, int n_out, const float* x, i64 x_stride,
                           const int* sorted_expert, const int* x_rows, float* y, i64 y_stride) {
   const int lane = static_cast<int>(threadIdx.x) % kWarp;
   const int r = static_cast<int>(blockIdx.x) * kMvWarps + static_cast<int>(threadIdx.x) / kWarp;
@@ -73,8 +80,12 @@ __global__ void __launch_bounds__(kMvWarps* kWarp)
   const int i = static_cast<int>(blockIdx.y);
   const int e = sorted_expert[i];
   const float* xr = x + static_cast<i64>(x_rows ? x_rows[i] : i) * x_stride;
-  const void* row =
-      w + static_cast<std::size_t>(e) * expert_stride + static_cast<std::size_t>(r) * row_stride;
+  const char* we = expert_base(w, expert_stride, eptr, e);
+  if (!we) {
+    if (lane == 0) y[i * y_stride + r] = 0.0f;
+    return;
+  }
+  const void* row = we + static_cast<std::size_t>(r) * row_stride;
   float acc[1] = {0.0f};
   const int n_units = n_in / q::kUnit<WT>;
 #pragma unroll 2
@@ -116,7 +127,7 @@ __device__ __forceinline__ void group_rows(const void* row, int n_units, int lan
 template <WType WT>
 __global__ void __launch_bounds__(kMvWarps* kWarp)
     matvec_grouped_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride,
-                          int n_in, int n_out, const float* x, i64 x_stride, const int* x_rows,
+                          const void* const* eptr, int n_in, int n_out, const float* x, i64 x_stride, const int* x_rows,
                           const int* offsets, const int* counts, const int* tile_expert,
                           const int* tile_row, const int* n_tiles, float* y, i64 y_stride) {
   const int tile = static_cast<int>(blockIdx.y);
@@ -128,8 +139,13 @@ __global__ void __launch_bounds__(kMvWarps* kWarp)
   const int m0 = tile_row[tile];
   const int cnt = min(kMoeTileRows, counts[e] - m0);
   const int base = offsets[e] + m0;
-  const void* row =
-      w + static_cast<std::size_t>(e) * expert_stride + static_cast<std::size_t>(r) * row_stride;
+  const char* we = expert_base(w, expert_stride, eptr, e);
+  if (!we) {
+    if (lane == 0)
+      for (int g = 0; g < cnt; ++g) y[static_cast<i64>(base + g) * y_stride + r] = 0.0f;
+    return;
+  }
+  const void* row = we + static_cast<std::size_t>(r) * row_stride;
   const int nu = n_in / q::kUnit<WT>;
   for (int g = 0; g < cnt; g += kGroupTokens) {
     const int first = base + g;
@@ -174,7 +190,8 @@ constexpr int kBN = 64, kBK = 32, kPad = 4;
 // loop becomes shared-memory bound). Expert calls walk moe_sort's tile list.
 template <WType WT, bool kExperts, int BM>
 __global__ void __launch_bounds__(256)
-    gemm_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride, int n_in,
+    gemm_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride,
+                const void* const* eptr, int n_in,
                 int n_out, const float* x, i64 x_stride, int n_tok, float* y, i64 y_stride,
                 const int* x_rows, const int* offsets, const int* counts, const int* tile_expert,
                 const int* tile_row, const int* n_tiles) {
@@ -194,7 +211,15 @@ __global__ void __launch_bounds__(256)
     m0 = tile_row[tile];
     count = counts[e];
     base = offsets[e];
-    wb = w + static_cast<std::size_t>(e) * expert_stride;
+    wb = expert_base(w, expert_stride, eptr, e);
+    if (!wb) {
+      const int rows = min(BM, count - m0);
+      for (int idx = static_cast<int>(threadIdx.x); idx < rows * kBN; idx += static_cast<int>(blockDim.x)) {
+        const int m = idx / kBN, n = n0 + idx % kBN;
+        if (n < n_out) y[static_cast<i64>(base + m0 + m) * y_stride + n] = 0.0f;
+      }
+      return;
+    }
   }
 
   // Loader roles: 64 weight rows x 4 groups of 8 values; BM token rows x 4 groups.
@@ -288,17 +313,20 @@ __device__ __forceinline__ __half to_half_sat(float v) {
 }
 
 // Weights that FP16 cannot hold exactly (Q8_0: an FP16 scale times an int8,
-// up to 18 significant bits; Q5_K likewise) are split into a high and a low
+// up to 18 significant bits; Q4_K and Q5_K likewise) are split into a high and a low
 // FP16 part, which together hold them exactly, and take two MMAs. NVFP4 values
 // (a 3-bit E4M3 mantissa times a 2-bit E2M1 one) are exact in one FP16. The
 // activations are rounded to FP16 once: splitting them as well measured no
-// closer to the oracle (docs/reports/m1.5-performance.md).
+// closer to the oracle (docs/reports/m1.5-performance.md). With kSplitX
+// (Weight::split_x) they are split too and take one more MMA against the high
+// weight part; the low-by-low product is below f32 rounding and skipped.
 template <WType WT>
 inline constexpr bool kSplitW = WT != WType::NVFP4;
 
-template <WType WT, bool kExperts, int BM>
+template <WType WT, bool kExperts, int BM, bool kSplitX = false>
 __global__ void __launch_bounds__(BM * 2)
-    gemm_tc_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride, int n_in,
+    gemm_tc_kernel(const char* w, std::size_t row_stride, std::size_t expert_stride,
+                   const void* const* eptr, int n_in,
                    int n_out, const float* x, i64 x_stride, int n_tok, float* y, i64 y_stride,
                    const int* x_rows, const int* offsets, const int* counts,
                    const int* tile_expert, const int* tile_row, const int* n_tiles) {
@@ -307,13 +335,14 @@ __global__ void __launch_bounds__(BM * 2)
   constexpr int NT = BM * 2;                 // threads
   constexpr int kWG = kBN * kTcBK / 8 / NT;  // weight groups of 8 per thread
   constexpr int kXG = BM * kTcBK / 8 / NT;   // activation groups of 8 per thread
-  constexpr int kLoopBytes = (BM + (kSplit ? 2 : 1) * kBN) * kTcLd * 2;
+  constexpr int kLoopBytes = ((kSplitX ? 2 : 1) * BM + (kSplit ? 2 : 1) * kBN) * kTcLd * 2;
   constexpr int kStageLd = kBN + 4;
   constexpr int kStageBytes = BM * kStageLd * 4;
   __shared__ __align__(32) unsigned char smem[kLoopBytes > kStageBytes ? kLoopBytes : kStageBytes];
   __half* xs = reinterpret_cast<__half*>(smem);  // [BM][kTcLd]
   __half* ws = xs + BM * kTcLd;                  // [kBN][kTcLd] weights (high part)
   __half* wl = ws + kBN * kTcLd;                 // [kBN][kTcLd] low part (kSplit)
+  __half* xl = wl + (kSplit ? kBN : 0) * kTcLd;  // [BM][kTcLd] activations' low part (kSplitX)
   float* st = reinterpret_cast<float*>(smem);    // [BM][kStageLd], after the K loop
 
   const int tid = static_cast<int>(threadIdx.x);
@@ -329,7 +358,15 @@ __global__ void __launch_bounds__(BM * 2)
     m0 = tile_row[tile];
     count = counts[e];
     base = offsets[e];
-    wb = w + static_cast<std::size_t>(e) * expert_stride;
+    wb = expert_base(w, expert_stride, eptr, e);
+    if (!wb) {
+      const int rows = min(BM, count - m0);
+      for (int idx = static_cast<int>(threadIdx.x); idx < rows * kBN; idx += static_cast<int>(blockDim.x)) {
+        const int m = idx / kBN, n = n0 + idx % kBN;
+        if (n < n_out) y[static_cast<i64>(base + m0 + m) * y_stride + n] = 0.0f;
+      }
+      return;
+    }
   }
   const int rows_here = min(BM, count - m0);
 
@@ -406,6 +443,14 @@ __global__ void __launch_bounds__(BM * 2)
       for (int j = 0; j < 4; ++j)
         h[j] = __halves2half2(to_half_sat(xv[i][2 * j]), to_half_sat(xv[i][2 * j + 1]));
       *reinterpret_cast<uint4*>(xs + x_r[i] * kTcLd + x_k[i]) = *reinterpret_cast<const uint4*>(h);
+      if constexpr (kSplitX) {
+        __half2 l[4];
+#pragma unroll
+        for (int j = 0; j < 4; ++j)
+          l[j] = __halves2half2(to_half_sat(xv[i][2 * j] - __low2float(h[j])),
+                                to_half_sat(xv[i][2 * j + 1] - __high2float(h[j])));
+        *reinterpret_cast<uint4*>(xl + x_r[i] * kTcLd + x_k[i]) = *reinterpret_cast<const uint4*>(l);
+      }
     }
   };
 
@@ -420,20 +465,38 @@ __global__ void __launch_bounds__(BM * 2)
     __syncthreads();
     if (k0 + kTcBK < n_in) load(k0 + kTcBK);  // in flight during the MMAs
     if (active) {
+      // kSplitX: each K block accumulates into a fresh fragment, added to the
+      // running sum in IEEE f32. Inside an MMA the sum is truncated toward
+      // zero with the products (coarser on sm_86 than on sm_70); a large
+      // running sum there would bias every product it absorbs.
+      wmma::fragment<wmma::accumulator, 16, 16, 16, float> part[kSplitX ? kBN / 16 : 1];
+      if constexpr (kSplitX) {
+#pragma unroll
+        for (int j = 0; j < kBN / 16; ++j) wmma::fill_fragment(part[j], 0.0f);
+      }
+      wmma::fragment<wmma::accumulator, 16, 16, 16, float>* sum = kSplitX ? part : acc;
 #pragma unroll
       for (int kk = 0; kk < kTcBK; kk += 16) {
-        wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a;
+        wmma::fragment<wmma::matrix_a, 16, 16, 16, __half, wmma::row_major> a, a_lo;
         wmma::load_matrix_sync(a, xs + warp * 16 * kTcLd + kk, kTcLd);
+        if constexpr (kSplitX) wmma::load_matrix_sync(a_lo, xl + warp * 16 * kTcLd + kk, kTcLd);
 #pragma unroll
         for (int j = 0; j < kBN / 16; ++j) {
           wmma::fragment<wmma::matrix_b, 16, 16, 16, __half, wmma::col_major> b;
           if constexpr (kSplit) {
             wmma::load_matrix_sync(b, wl + j * 16 * kTcLd + kk, kTcLd);
-            wmma::mma_sync(acc[j], a, b, acc[j]);
+            wmma::mma_sync(sum[j], a, b, sum[j]);
           }
           wmma::load_matrix_sync(b, ws + j * 16 * kTcLd + kk, kTcLd);
-          wmma::mma_sync(acc[j], a, b, acc[j]);
+          if constexpr (kSplitX) wmma::mma_sync(sum[j], a_lo, b, sum[j]);
+          wmma::mma_sync(sum[j], a, b, sum[j]);
         }
+      }
+      if constexpr (kSplitX) {
+#pragma unroll
+        for (int j = 0; j < kBN / 16; ++j)
+#pragma unroll
+          for (int e = 0; e < acc[j].num_elements; ++e) acc[j].x[e] += part[j].x[e];
       }
     }
     __syncthreads();
@@ -522,7 +585,8 @@ __global__ void __launch_bounds__(256)
 
 // Quantized weights go to the tensor cores; exact-float weights do not.
 template <WType WT>
-constexpr bool kTensorCore = WT == WType::Q8_0 || WT == WType::Q5_K || WT == WType::NVFP4;
+constexpr bool kTensorCore =
+    WT == WType::Q8_0 || WT == WType::Q4_K || WT == WType::Q5_K || WT == WType::NVFP4;
 
 bool use_tc(int n_in) { return n_in % kTcBK == 0; }
 
@@ -542,6 +606,8 @@ void with_wtype(GgmlType t, F&& f) {
       return f.template operator()<WType::BF16>();
     case GgmlType::Q8_0:
       return f.template operator()<WType::Q8_0>();
+    case GgmlType::Q4_K:
+      return f.template operator()<WType::Q4_K>();
     case GgmlType::Q5_K:
       return f.template operator()<WType::Q5_K>();
     case GgmlType::NVFP4:
@@ -600,6 +666,7 @@ bool supports(GgmlType type) noexcept {
     case GgmlType::F16:
     case GgmlType::BF16:
     case GgmlType::Q8_0:
+    case GgmlType::Q4_K:
     case GgmlType::Q5_K:
     case GgmlType::NVFP4:
       return true;
@@ -630,8 +697,9 @@ void mat_mul(const Weight& w, const float* x, i64 n_tok, i64 x_stride, float* y,
         if (use_tc(static_cast<int>(w.n_in))) {
           const dim3 grid(static_cast<unsigned>((w.n_out + kBN - 1) / kBN),
                           static_cast<unsigned>((n_tok + kTcBM - 1) / kTcBM));
-          gemm_tc_kernel<WT, false, kTcBM><<<grid, kTcBM * 2, 0, s>>>(
-              static_cast<const char*>(w.data), w.row_stride, 0, static_cast<int>(w.n_in),
+          auto* kern = w.split_x ? gemm_tc_kernel<WT, false, kTcBM, true> : gemm_tc_kernel<WT, false, kTcBM>;
+          kern<<<grid, kTcBM * 2, 0, s>>>(
+              static_cast<const char*>(w.data), w.row_stride, 0, nullptr, static_cast<int>(w.n_in),
               static_cast<int>(w.n_out), x, x_stride, static_cast<int>(n_tok), y, y_stride, nullptr,
               nullptr, nullptr, nullptr, nullptr, nullptr);
           return;
@@ -640,7 +708,7 @@ void mat_mul(const Weight& w, const float* x, i64 n_tok, i64 x_stride, float* y,
       const dim3 grid(static_cast<unsigned>((w.n_out + kBN - 1) / kBN),
                       static_cast<unsigned>((n_tok + kDenseBM - 1) / kDenseBM));
       gemm_kernel<WT, false, kDenseBM><<<grid, 256, 0, s>>>(
-          static_cast<const char*>(w.data), w.row_stride, 0, static_cast<int>(w.n_in),
+          static_cast<const char*>(w.data), w.row_stride, 0, nullptr, static_cast<int>(w.n_in),
           static_cast<int>(w.n_out), x, x_stride, static_cast<int>(n_tok), y, y_stride, nullptr,
           nullptr, nullptr, nullptr, nullptr, nullptr);
     }
@@ -657,7 +725,7 @@ void mat_mul_experts(const Weight& w, const float* x, i64 x_stride, const MoeRow
       const dim3 grid(static_cast<unsigned>((w.n_out + kMvWarps - 1) / kMvWarps),
                       static_cast<unsigned>(rows.n_rows));
       matvec_experts_kernel<WT><<<grid, kMvWarps * kWarp, 0, s>>>(
-          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, static_cast<int>(w.n_in),
+          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, w.expert_ptr, static_cast<int>(w.n_in),
           static_cast<int>(w.n_out), x, x_stride, rows.sorted_expert, rows.x_rows, y, y_stride);
     } else if (rows.n_rows <= kGroupedMaxRows) {
       // Every tile holds at least one row, so n_tiles <= n_rows.
@@ -665,7 +733,7 @@ void mat_mul_experts(const Weight& w, const float* x, i64 x_stride, const MoeRow
       const dim3 grid(static_cast<unsigned>((w.n_out + kMvWarps - 1) / kMvWarps),
                       static_cast<unsigned>(max_tiles));
       matvec_grouped_kernel<WT><<<grid, kMvWarps * kWarp, 0, s>>>(
-          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, static_cast<int>(w.n_in),
+          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, w.expert_ptr, static_cast<int>(w.n_in),
           static_cast<int>(w.n_out), x, x_stride, rows.x_rows, rows.offsets, rows.counts,
           rows.tile_expert, rows.tile_row, rows.n_tiles, y, y_stride);
     } else {
@@ -674,8 +742,9 @@ void mat_mul_experts(const Weight& w, const float* x, i64 x_stride, const MoeRow
         if (use_tc(static_cast<int>(w.n_in))) {
           const dim3 grid(static_cast<unsigned>((w.n_out + kBN - 1) / kBN),
                           static_cast<unsigned>(moe_max_tiles(rows.n_rows, rows.n_expert)));
-          gemm_tc_kernel<WT, true, kTcBM><<<grid, kTcBM * 2, 0, s>>>(
-              static_cast<const char*>(w.data), w.row_stride, w.expert_stride,
+          auto* kern = w.split_x ? gemm_tc_kernel<WT, true, kTcBM, true> : gemm_tc_kernel<WT, true, kTcBM>;
+          kern<<<grid, kTcBM * 2, 0, s>>>(
+              static_cast<const char*>(w.data), w.row_stride, w.expert_stride, w.expert_ptr,
               static_cast<int>(w.n_in), static_cast<int>(w.n_out), x, x_stride, 0, y, y_stride,
               rows.x_rows, rows.offsets, rows.counts, rows.tile_expert, rows.tile_row,
               rows.n_tiles);
@@ -685,7 +754,7 @@ void mat_mul_experts(const Weight& w, const float* x, i64 x_stride, const MoeRow
       const dim3 grid(static_cast<unsigned>((w.n_out + kBN - 1) / kBN),
                       static_cast<unsigned>(moe_max_tiles(rows.n_rows, rows.n_expert)));
       gemm_kernel<WT, true, kExpertBM><<<grid, 256, 0, s>>>(
-          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, static_cast<int>(w.n_in),
+          static_cast<const char*>(w.data), w.row_stride, w.expert_stride, w.expert_ptr, static_cast<int>(w.n_in),
           static_cast<int>(w.n_out), x, x_stride, 0, y, y_stride, rows.x_rows, rows.offsets,
           rows.counts, rows.tile_expert, rows.tile_row, rows.n_tiles);
     }

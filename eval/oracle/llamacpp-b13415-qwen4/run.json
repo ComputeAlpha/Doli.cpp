@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-12-17T21:38:50+0530",
+  "server": "http://127.0.0.1:8098",
+  "build_info": "b13415-77a37b367",
+  "model_path": "/home/sunil/models/qwen4/Qwen4-35B-A3B-Q4_K_M.gguf",
+  "n_ctx": 65536,
+  "top_k_logprobs": 10,
+  "seed": 1234,
+  "sampling": "greedy (top_k=1, temperature 0), pre-sampling logprobs"
+}
