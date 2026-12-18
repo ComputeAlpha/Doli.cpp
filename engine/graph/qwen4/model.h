@@ -139,6 +139,27 @@ struct LayerWeights {
   }
 };
 
+// The multi-token prediction block (spec qwen4 8.4), from the sidecar GGUF
+// (`mtp-*.gguf`, block n_layer): one QSA layer with a 256-expert MoE, fed by
+// eh_proj([rms(embedding(x_p)); rms(h_{p-1})]) per hyper-connection stream,
+// where h is the trunk's residual after its last layer (all streams, before
+// the final mixer). Its own mixer (hc_head_*) replaces the final one; the LM
+// head and token embeddings are the main model's
+// (mtp_use_dedicated_embeddings = false). llama.cpp: qwen4exp graph_mtp.
+struct MtpWeights {
+  LayerWeights layer;          // a QSA layer
+  cpu::Weight eh_proj;         // 2 n_embd -> n_embd, applied per stream
+  const float* enorm = nullptr;         // [n_embd]
+  const float* hnorm = nullptr;         // [hc][n_embd]
+  const float* hc_head_norm = nullptr;  // [hc][n_embd]
+  cpu::Weight hc_head_down;             // hc_width -> hc_rank
+  cpu::Weight hc_head_up;               // hc_rank -> hc_width
+
+  // Binds the block from the sidecar; its hyperparameters must match the
+  // trunk's. `file` must outlive the result.
+  static MtpWeights load(const gguf::GgufFile& file, const HParams& trunk);
+};
+
 struct Model {
   HParams hp;
   cpu::Weight tok_embd;  // n_embd x n_vocab

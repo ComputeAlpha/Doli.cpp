@@ -42,6 +42,9 @@ constexpr i64 kIdxHistQueries = 8;
 // 1.04M about half the distinct host rows fit; a stage four times larger
 // (39 MiB, 16-24 fewer resident experts) measured within noise (Q4).
 constexpr i64 kStageRows = 16384;
+// MTP rows per pass (prefill chunks are caught up in pieces).
+constexpr i64 kMtpRows = 256;
+constexpr i64 kVerifyMax = CudaSession::kVerifyMax;
 
 // ---------------------------------------------------------------------------
 // Weights
@@ -136,14 +139,95 @@ struct Bound {
   std::vector<CudaLayer> layers;
   const float* out_hc_norm = nullptr;
   cuda::Weight out_hc_down, out_hc_up, output;
+  bool has_mtp = false;
+  CudaLayer mtp;
+  cuda::Weight mtp_eh_proj, mtp_hc_head_down, mtp_hc_head_up;
+  const float* mtp_enorm = nullptr;
+  const float* mtp_hnorm = nullptr;
+  const float* mtp_hc_head_norm = nullptr;
 };
+
+void bind_layer(const HParams& hp, const LayerWeights& L, int il, const std::vector<std::uint8_t>& res,
+                ColdPath cold, Uploader& u, CudaLayer& C) {
+  const i64 E = hp.n_embd, HW = hp.hc_width();
+  const int NE = hp.n_expert;
+  C.recurrent = L.recurrent;
+  C.hc_attn_norm = u.f32(L.hc_attn_norm, HW);
+  C.hc_ffn_norm = u.f32(L.hc_ffn_norm, HW);
+  C.hc_attn_down_inject = u.weight(L.hc_attn_down_inject);
+  C.hc_attn_up = u.weight(L.hc_attn_up);
+  C.hc_ffn_down_inject = u.weight(L.hc_ffn_down_inject);
+  C.hc_ffn_up = u.weight(L.hc_ffn_up);
+  if (L.recurrent) {
+    C.qkv_gate = u.weight(L.qkv_gate);
+    C.ssm_beta_alpha = u.weight(L.ssm_beta_alpha);
+    C.ssm_out = u.weight(L.ssm_out);
+    C.ssm_conv1d = u.f32(L.ssm_conv1d, i64{hp.ssm_channels()} * hp.ssm_conv);
+    C.ssm_dt_bias = u.f32(L.ssm_dt_bias, hp.ssm_v_heads);
+    C.ssm_a = u.f32(L.ssm_a, hp.ssm_v_heads);
+    C.ssm_norm = u.f32(L.ssm_norm, hp.ssm_dim);
+  } else {
+    C.wq = u.weight(L.wq);
+    C.wk = u.weight(L.wk);
+    C.wv = u.weight(L.wv);
+    C.wo = u.weight(L.wo);
+    C.idx_q = u.weight(L.idx_q);
+    C.idx_k = u.weight(L.idx_k);
+    C.q_norm = u.f32(L.q_norm, hp.head_dim);
+    C.k_norm = u.f32(L.k_norm, hp.head_dim);
+    C.idx_q_norm = u.f32(L.idx_q_norm, hp.idx_dim);
+    C.idx_k_norm = u.f32(L.idx_k_norm, hp.idx_dim);
+  }
+  if (il == hp.ple_layer) {
+    C.ple_key = u.weight(L.ple_key);
+    C.ple_value = u.weight(L.ple_value);
+    C.ple_norm_key = u.f32(L.ple_norm_key, HW);
+    C.ple_norm_query = u.f32(L.ple_norm_query, HW);
+    C.ple_norm_conv = u.f32(L.ple_norm_conv, HW);
+    C.ple_conv1d = u.f32(L.ple_conv1d, HW * hp.ple_conv_kernel);
+  }
+  C.gate_inp = u.weight(L.gate_inp);
+  C.gate_exps = u.experts(L.gate_exps, NE, res, cold, C.host.gate_p);
+  C.up_exps = u.experts(L.up_exps, NE, res, cold, C.host.up_p);
+  C.down_exps = u.experts(L.down_exps, NE, res, cold, C.host.down_p);
+  if (cold == ColdPath::kT3) {
+    // Mapped addresses of the cold experts, for prefill's T2 share.
+    std::vector<const void*> ct(sz(3 * NE), nullptr);
+    for (int e = 0; e < NE; ++e) {
+      ct[sz(e)] = C.host.gate_p[sz(e)];
+      ct[sz(NE + e)] = C.host.up_p[sz(e)];
+      ct[sz(2 * NE + e)] = C.host.down_p[sz(e)];
+    }
+    C.cold_ptr = static_cast<const void* const*>(u.place(ct.data(), ct.size() * sizeof(void*), false));
+  }
+  C.host.gate = L.gate_exps;
+  C.host.up = L.up_exps;
+  C.host.down = L.down_exps;
+  C.cold_experts = NE - static_cast<int>(std::count(res.begin(), res.end(), std::uint8_t{1}));
+  C.gate_inp_shexp = u.row(L.gate_inp_shexp, E);
+  C.gate_shexp = u.weight(L.gate_shexp);
+  C.up_shexp = u.weight(L.up_shexp);
+  C.down_shexp = u.weight(L.down_shexp);
+}
+
+void bind_mtp(const HParams& hp, const MtpWeights& w, Uploader& u, Bound& out) {
+  const i64 E = hp.n_embd, HW = hp.hc_width();
+  const std::vector<std::uint8_t> all(sz(hp.n_expert), 1);
+  out.has_mtp = true;
+  bind_layer(hp, w.layer, hp.n_layer, all, ColdPath::kT3, u, out.mtp);
+  out.mtp_eh_proj = u.weight(w.eh_proj);
+  out.mtp_hc_head_down = u.weight(w.hc_head_down);
+  out.mtp_hc_head_up = u.weight(w.hc_head_up);
+  out.mtp_enorm = u.f32(w.enorm, E);
+  out.mtp_hnorm = u.f32(w.hnorm, HW);
+  out.mtp_hc_head_norm = u.f32(w.hc_head_norm, HW);
+}
 
 void bind_weights(const Model& m, int l0, int l1, bool head,
                   const std::vector<std::vector<std::uint8_t>>& resident, ColdPath cold, Uploader& u,
                   Bound& out) {
   const auto& hp = m.hp;
-  const i64 E = hp.n_embd, HW = hp.hc_width();
-  const int NE = hp.n_expert;
+  const i64 HW = hp.hc_width();
   if (head) {
     out.out_hc_norm = u.f32(m.out_hc_norm, HW);
     out.out_hc_down = u.weight(m.out_hc_down);
@@ -151,68 +235,10 @@ void bind_weights(const Model& m, int l0, int l1, bool head,
     out.output = u.weight(m.output);
   }
   out.layers.assign(m.layers.size(), {});
-  const std::vector<std::uint8_t> all(sz(NE), 1);
+  const std::vector<std::uint8_t> all(sz(hp.n_expert), 1);
   for (int il = l0; il < l1; ++il) {
-    const LayerWeights& L = m.layers[sz(il)];
-    CudaLayer& C = out.layers[sz(il)];
-    C.recurrent = L.recurrent;
-    C.hc_attn_norm = u.f32(L.hc_attn_norm, HW);
-    C.hc_ffn_norm = u.f32(L.hc_ffn_norm, HW);
-    C.hc_attn_down_inject = u.weight(L.hc_attn_down_inject);
-    C.hc_attn_up = u.weight(L.hc_attn_up);
-    C.hc_ffn_down_inject = u.weight(L.hc_ffn_down_inject);
-    C.hc_ffn_up = u.weight(L.hc_ffn_up);
-    if (L.recurrent) {
-      C.qkv_gate = u.weight(L.qkv_gate);
-      C.ssm_beta_alpha = u.weight(L.ssm_beta_alpha);
-      C.ssm_out = u.weight(L.ssm_out);
-      C.ssm_conv1d = u.f32(L.ssm_conv1d, i64{hp.ssm_channels()} * hp.ssm_conv);
-      C.ssm_dt_bias = u.f32(L.ssm_dt_bias, hp.ssm_v_heads);
-      C.ssm_a = u.f32(L.ssm_a, hp.ssm_v_heads);
-      C.ssm_norm = u.f32(L.ssm_norm, hp.ssm_dim);
-    } else {
-      C.wq = u.weight(L.wq);
-      C.wk = u.weight(L.wk);
-      C.wv = u.weight(L.wv);
-      C.wo = u.weight(L.wo);
-      C.idx_q = u.weight(L.idx_q);
-      C.idx_k = u.weight(L.idx_k);
-      C.q_norm = u.f32(L.q_norm, hp.head_dim);
-      C.k_norm = u.f32(L.k_norm, hp.head_dim);
-      C.idx_q_norm = u.f32(L.idx_q_norm, hp.idx_dim);
-      C.idx_k_norm = u.f32(L.idx_k_norm, hp.idx_dim);
-    }
-    if (il == hp.ple_layer) {
-      C.ple_key = u.weight(L.ple_key);
-      C.ple_value = u.weight(L.ple_value);
-      C.ple_norm_key = u.f32(L.ple_norm_key, HW);
-      C.ple_norm_query = u.f32(L.ple_norm_query, HW);
-      C.ple_norm_conv = u.f32(L.ple_norm_conv, HW);
-      C.ple_conv1d = u.f32(L.ple_conv1d, HW * hp.ple_conv_kernel);
-    }
-    C.gate_inp = u.weight(L.gate_inp);
     const auto& res = resident.empty() ? all : resident[sz(il)];
-    C.gate_exps = u.experts(L.gate_exps, NE, res, cold, C.host.gate_p);
-    C.up_exps = u.experts(L.up_exps, NE, res, cold, C.host.up_p);
-    C.down_exps = u.experts(L.down_exps, NE, res, cold, C.host.down_p);
-    if (cold == ColdPath::kT3) {
-      // Mapped addresses of the cold experts, for prefill's T2 share.
-      std::vector<const void*> ct(sz(3 * NE), nullptr);
-      for (int e = 0; e < NE; ++e) {
-        ct[sz(e)] = C.host.gate_p[sz(e)];
-        ct[sz(NE + e)] = C.host.up_p[sz(e)];
-        ct[sz(2 * NE + e)] = C.host.down_p[sz(e)];
-      }
-      C.cold_ptr = static_cast<const void* const*>(u.place(ct.data(), ct.size() * sizeof(void*), false));
-    }
-    C.host.gate = L.gate_exps;
-    C.host.up = L.up_exps;
-    C.host.down = L.down_exps;
-    C.cold_experts = NE - static_cast<int>(std::count(res.begin(), res.end(), std::uint8_t{1}));
-    C.gate_inp_shexp = u.row(L.gate_inp_shexp, E);
-    C.gate_shexp = u.weight(L.gate_shexp);
-    C.up_shexp = u.weight(L.up_shexp);
-    C.down_shexp = u.weight(L.down_shexp);
+    bind_layer(hp, m.layers[sz(il)], il, res, cold, u, out.layers[sz(il)]);
   }
 }
 
@@ -253,6 +279,13 @@ std::size_t CudaModel::fixed_bytes(const Model& m, int l0, int l1, bool head) {
   return u.dev_size;
 }
 
+std::size_t CudaModel::mtp_bytes(const Model& m, const MtpWeights& mtp) {
+  Uploader u;
+  Bound b;
+  bind_mtp(m.hp, mtp, u, b);
+  return u.dev_size;
+}
+
 CudaModel::CudaModel(const Model& h, Options o)
     : host(h), device(o.device), l0(o.l0), l1(o.l1 < 0 ? h.hp.n_layer : o.l1), head(o.head),
       cold(o.cold), split_activations(o.split_activations) {
@@ -261,7 +294,9 @@ CudaModel::CudaModel(const Model& h, Options o)
   Uploader u;
   u.split_x = split_activations;
   Bound b;
+  if (o.mtp && !head) throw std::invalid_argument("CudaModel: the MTP block goes with the head");
   bind_weights(host, l0, l1, head, o.resident, cold, u, b);
+  if (o.mtp) bind_mtp(host.hp, *o.mtp, u, b);
   device_bytes = u.dev_size;
   host_bytes = u.host_size;
   dev_ = cuda::DeviceBuffer(device, std::max<std::size_t>(device_bytes, 256));
@@ -270,7 +305,16 @@ CudaModel::CudaModel(const Model& h, Options o)
   u.host = Arena(pinned_.data(), pinned_.size());
   u.commit = true;
   bind_weights(host, l0, l1, head, o.resident, cold, u, b);
+  if (o.mtp) bind_mtp(host.hp, *o.mtp, u, b);
   layers = std::move(b.layers);
+  has_mtp = b.has_mtp;
+  mtp = b.mtp;
+  mtp_eh_proj = b.mtp_eh_proj;
+  mtp_hc_head_down = b.mtp_hc_head_down;
+  mtp_hc_head_up = b.mtp_hc_head_up;
+  mtp_enorm = b.mtp_enorm;
+  mtp_hnorm = b.mtp_hnorm;
+  mtp_hc_head_norm = b.mtp_hc_head_norm;
   for (const auto& L : layers) cold_experts += L.cold_experts;
   out_hc_norm = b.out_hc_norm;
   out_hc_down = b.out_hc_down;
@@ -362,12 +406,24 @@ struct CudaSession::Impl {
     cuda::KvRows rows;
     void* pool = nullptr;    // [max_blocks][key bytes]
     float* carry = nullptr;  // [P][I] raw indexer keys of the incomplete block
+    // verify(): the chunk's inputs commit() replays for the kept tokens.
+    float* vx = nullptr;     // GDN: convolution inputs [kVerifyMax][channels]
+    float* vba = nullptr;    // GDN: [kVerifyMax][2 v_heads]
+    float* vraw = nullptr;   // QSA: raw indexer keys from the block start [P - 1 + kVerifyMax][I]
   };
 
   struct Stage {
     const CudaModel* model = nullptr;
     int device = 0, l0 = 0, l1 = 0;
+    int l_end = 0;  // l1, plus the MTP layer (index n_layer) on its stage
     bool head = false;
+    bool mtp_on = false;
+    // MTP: input h rows, its residual, eh_proj input, the trunk's last
+    // residual h_{n_past-1}, verify()'s trunk residuals, the indexer's
+    // partial block while drafting.
+    float *mtp_h = nullptr, *mtp_res = nullptr, *mtp_x = nullptr, *h_last = nullptr, *ver_h = nullptr,
+          *mtp_carry_save = nullptr;
+    cuda::Event head_done;  // the head's results copied (the MTP may still run)
     bool has_ple = false;
     cuda::Stream stream, aux;
     cuda::Event done;  // end of the last chunk on this stage
@@ -424,8 +480,24 @@ struct CudaSession::Impl {
   cpu::ThreadPool* pool = nullptr;
   Stats stats;
   bool count_blocks = false;
+  // A verify() chunk waiting for commit().
+  bool verify_pending = false;
+  i64 v_p0 = 0, v_T = 0;
+  // MTP: token embeddings for a head stage that is not the first (one
+  // per hand-off slot), and one row for drafting.
+  std::vector<cuda::PinnedBuffer> mtp_in;
+  cuda::PinnedBuffer draft_emb;
+  // Snapshot validity: floors[e] is the position the session went back to
+  // when epoch e ended (rows from there on were rewritten after).
+  std::uint64_t epoch = 0;
+  std::vector<i64> floors;
 
   Stage& last() { return stages.back(); }
+  // Rows from position p on are about to be replaced.
+  void rewind_to(i64 p) {
+    floors.push_back(p);
+    ++epoch;
+  }
 };
 
 namespace {
@@ -548,18 +620,24 @@ std::size_t layout(const HParams& hp, const CudaSession::Options& opt, int l0, i
   const i64 H = hp.n_head, AD = hp.head_dim, KV = hp.n_embd_kv(), I = hp.idx_dim, IH = hp.idx_head;
   const i64 P = hp.kpool, NE = hp.n_expert, KU = hp.n_expert_used, FF = hp.n_ff_exp, FS = hp.n_ff_shexp;
   bool any_gdn = false, any_qsa = false;
-  S.layers.assign(sz(hp.n_layer), {});
+  const bool mtp = head && opt.mtp;
+  S.layers.assign(sz(hp.n_layer + 1), {});
+  S.l_end = l1 + (mtp ? 1 : 0);
+  S.mtp_on = mtp;
   std::size_t kv_at = 0;
-  for (int il = l0; il < l1; ++il) {
+  for (int il = l0; il < l1 + (mtp ? 1 : 0); ++il) {
     auto& L = S.layers[sz(il)];
-    if (hp.is_recurrent[sz(il)]) {
+    if (il < hp.n_layer && hp.is_recurrent[sz(il)]) {
       any_gdn = true;
       L.conv = f(i64{hp.ssm_conv - 1} * C);
       L.state = f(HV * D * D);
+      L.vx = f(kVerifyMax * C);
+      L.vba = f(kVerifyMax * 2 * HV);
     } else {
       any_qsa = true;
       L.pool = take(sz(g.max_blocks) * g.key_bytes);
       L.carry = f(P * I);
+      L.vraw = f((P - 1 + kVerifyMax) * I);
       L.kv.n_blocks = g.n_kv_blocks;
       L.kv.vram_slots = g.vram_slots;
       L.kv.host_slots = g.host_slots;
@@ -649,8 +727,16 @@ std::size_t layout(const HParams& hp, const CudaSession::Options& opt, int l0, i
   if (head) {
     S.head_x = f(kHeadRows * E);
     S.head_logits = f(kHeadRows * hp.n_vocab);
-    S.top_ids = in(cuda::kMaxTopK);
-    S.top_lp = f(cuda::kMaxTopK);
+    S.top_ids = in(kVerifyMax * cuda::kMaxTopK);
+    S.top_lp = f(kVerifyMax * cuda::kMaxTopK);
+  }
+  if (mtp) {
+    S.mtp_h = f(kMtpRows * HW);
+    S.mtp_res = f(kMtpRows * HW);
+    S.mtp_x = f(kMtpRows * HW * 2);
+    S.h_last = f(HW);
+    S.ver_h = f(kVerifyMax * HW);
+    S.mtp_carry_save = f(P * I);
   }
   return at;
 }
@@ -669,6 +755,7 @@ std::size_t CudaSession::host_kv_reserve(const HParams& hp, const Options& optio
   std::size_t n = 0;
   for (int il = l0; il < l1; ++il)
     if (!hp.is_recurrent[sz(il)]) n += sz(g.host_slots) * g.block_bytes;
+  if (l1 == hp.n_layer && options.mtp) n += sz(g.host_slots) * g.block_bytes;  // the MTP layer
   return n;
 }
 
@@ -694,6 +781,8 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
     expect = m->l1;
   }
   if (expect != hp.n_layer) throw std::invalid_argument("qwen4 CudaSession: stages must cover every layer");
+  if (opt_.mtp && !stages_.back()->has_mtp)
+    throw std::invalid_argument("qwen4 CudaSession: the MTP block is not loaded");
   Impl& im = *impl_;
   im.pool = opt_.t3_pool;
   im.n_top = g.n_top;
@@ -713,6 +802,7 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
     S.stream = cuda::Stream(m.device);
     S.aux = cuda::Stream(m.device);
     S.done = cuda::Event(m.device);
+    S.head_done = cuda::Event(m.device);
     std::size_t kv_bytes = 0;
     const std::size_t bytes = layout(hp, opt_, S.l0, S.l1, S.head, &S, nullptr, &kv_bytes);
     S.mem = cuda::DeviceBuffer(m.device, bytes);
@@ -721,7 +811,7 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
     const std::size_t host_kv = host_kv_reserve(hp, opt_, S.l0, S.l1);
     if (host_kv) S.kv_host = cuda::PinnedBuffer(host_kv);
     std::size_t host_at = 0;
-    for (int il = S.l0; il < S.l1; ++il) {
+    for (int il = S.l0; il < S.l_end; ++il) {
       auto& L = S.layers[sz(il)];
       if (!L.kv.d_table) continue;
       L.kv.vram = static_cast<std::byte*>(S.kv_mem.data()) + reinterpret_cast<std::uintptr_t>(L.kv.vram);
@@ -790,6 +880,11 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
   im.in_ple = im.in_emb + opt_.ubatch * hp.n_embd;
   for (std::size_t i = 0; i + 1 < stages_.size(); ++i)
     for (int k = 0; k < 2; ++k) im.hand.emplace_back(sz(opt_.ubatch) * sz(hp.hc_width()) * sizeof(float));
+  if (opt_.mtp) {
+    if (stages_.size() > 1)
+      for (int k = 0; k < 2; ++k) im.mtp_in.emplace_back(sz(opt_.ubatch) * sz(hp.n_embd) * sizeof(float));
+    im.draft_emb = cuda::PinnedBuffer(sz(hp.n_embd) * sizeof(float));
+  }
   reset();
 }
 
@@ -831,7 +926,7 @@ void CudaSession::reset() {
     cudaStream_t s = S.stream.get();
     DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
     DOLI_CUDA_CHECK(cudaStreamSynchronize(S.aux.get()));
-    for (int il = S.l0; il < S.l1; ++il) {
+    for (int il = S.l0; il < S.l_end; ++il) {
       auto& L = S.layers[sz(il)];
       if (L.conv) {
         DOLI_CUDA_CHECK(cudaMemsetAsync(L.conv, 0, sz(i64{hp.ssm_conv - 1} * hp.ssm_channels()) * 4, s));
@@ -850,10 +945,14 @@ void CudaSession::reset() {
       DOLI_CUDA_CHECK(cudaMemsetAsync(S.idx_hist, 0, S.idx_hist_bytes, s));
     if (S.routing)
       DOLI_CUDA_CHECK(cudaMemsetAsync(S.routing, 0, sz(2 * i64{hp.n_layer} * hp.n_expert) * 4, s));
+    // The MTP pairs position 0 with a zero residual (llama.cpp's pending row).
+    if (S.h_last) DOLI_CUDA_CHECK(cudaMemsetAsync(S.h_last, 0, sz(hp.hc_width()) * 4, s));
     DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
     S.started = false;
   }
   n_past_ = 0;
+  im.verify_pending = false;
+  im.rewind_to(0);
   im.toks.clear();
   im.step_no = 0;
   im.stats = {};
@@ -902,7 +1001,7 @@ void CudaSession::take_routing(std::vector<std::int64_t>& decode, std::vector<st
 
 std::int64_t CudaSession::vram_blocks() const noexcept {
   for (const auto& S : impl_->stages)
-    for (int il = S.l0; il < S.l1; ++il)
+    for (int il = S.l0; il < S.l_end; ++il)
       if (S.layers[sz(il)].kv.d_table) return S.layers[sz(il)].kv.vram_slots;
   return 0;
 }
@@ -910,13 +1009,14 @@ std::int64_t CudaSession::vram_blocks() const noexcept {
 std::int64_t CudaSession::host_blocks_in_use() const noexcept {
   i64 n = 0;
   for (const auto& S : impl_->stages)
-    for (int il = S.l0; il < S.l1; ++il)
+    for (int il = S.l0; il < S.l_end; ++il)
       if (S.layers[sz(il)].kv.d_table) n += S.layers[sz(il)].kv.host_in_use();
   return n;
 }
 
 std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, bool all_logits) {
   if (tokens.empty()) return {};
+  if (impl_->verify_pending) throw std::logic_error("qwen4 CudaSession: commit() the verified block first");
   if (n_past_ + static_cast<i64>(tokens.size()) > max_ctx_)
     throw std::length_error("qwen4 CudaSession: context full");
   std::vector<float> out;
@@ -936,21 +1036,74 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
 
 graph::TopK CudaSession::step(std::int32_t token, int k) {
   if (k <= 0 || k > graph::kMaxTopK) throw std::invalid_argument("qwen4 step: bad k");
+  if (impl_->verify_pending) throw std::logic_error("qwen4 CudaSession: commit() the verified block first");
   if (n_past_ + 1 > max_ctx_) throw std::length_error("qwen4 CudaSession: context full");
-  graph::TopK top;
+  std::vector<graph::TopK> top;
   const std::int32_t t[1] = {token};
   forward(std::span<const std::int32_t>(t, 1), 0, Rows::kTopK, k, &top);
   check_lanes(*impl_);
-  return top;
+  return std::move(top.front());
 }
 
-std::vector<graph::TopK> CudaSession::verify(std::span<const std::int32_t>, int) {
-  throw std::logic_error("qwen4 CudaSession: verify comes with the MTP drafter (Q5)");
+std::vector<graph::TopK> CudaSession::verify(std::span<const std::int32_t> tokens, int k) {
+  if (k <= 0 || k > graph::kMaxTopK) throw std::invalid_argument("qwen4 verify: bad k");
+  const i64 T = static_cast<i64>(tokens.size());
+  if (T < 1 || T > kVerifyMax) throw std::invalid_argument("qwen4 verify: 1 to kVerifyMax tokens");
+  if (impl_->verify_pending) throw std::logic_error("qwen4 CudaSession: commit() the verified block first");
+  if (n_past_ + T > max_ctx_) throw std::length_error("qwen4 CudaSession: context full");
+  std::vector<graph::TopK> rows;
+  forward(tokens, 0, Rows::kVerify, k, &rows);
+  check_lanes(*impl_);
+  return rows;
 }
 
-void CudaSession::commit(int) {
-  throw std::logic_error("qwen4 CudaSession: commit comes with the MTP drafter (Q5)");
+namespace {
+void mtp_catch_up(CudaSession::Impl& im, CudaSession::Impl::Stage& S, const CudaSession::Options& opt,
+                  const HParams& hp, std::int64_t p0, std::int64_t T, const float* emb, const float* R);
+}  // namespace
+
+// Applies the kept tokens of the verified block: each GDN layer's
+// convolution and delta rule run again on the saved inputs of those tokens
+// (the same kernels on the same rows, so the state is what running them
+// would have left), the indexer's partial block and the n-gram history are
+// cut back, and the MTP catches up on the kept positions. Cache rows past
+// the kept tokens are left; later tokens overwrite them.
+void CudaSession::commit(int n_keep) {
+  Impl& im = *impl_;
+  if (!im.verify_pending) throw std::logic_error("qwen4 CudaSession: commit() without verify()");
+  if (n_keep < 1 || n_keep > im.v_T) throw std::invalid_argument("qwen4 commit: n_keep out of range");
+  const auto& hp = stages_.front()->host.hp;
+  const i64 p0 = im.v_p0, K = n_keep, P = hp.kpool, I = hp.idx_dim;
+  const i64 C = hp.ssm_channels(), HW = hp.hc_width();
+  const int HK = hp.ssm_k_heads, HV = hp.ssm_v_heads, D = hp.ssm_dim;
+  for (auto& S : im.stages) {
+    const CudaModel& M = *S.model;
+    cuda::DeviceGuard guard(S.device);
+    cudaStream_t s = S.stream.get();
+    for (int il = S.l0; il < S.l1; ++il) {
+      const CudaLayer& L = M.layers[sz(il)];
+      auto& SL = S.layers[sz(il)];
+      if (L.recurrent) {
+        cuda::gdn_conv(SL.vx, C, K, C, L.ssm_conv1d, hp.ssm_conv, SL.conv, S.convo, s);
+        cuda::l2_norm_heads(S.convo, C, K, 2 * HK, D, hp.rms_eps, s);
+        cuda::gdn_recurrence(S.convo, C, SL.vba, K, HK, HV, D, L.ssm_dt_bias, L.ssm_a, SL.state, S.o, s);
+      } else {
+        const i64 n_carry = p0 % P, n_left = (p0 + K) % P;
+        if (n_left)
+          DOLI_CUDA_CHECK(cudaMemcpyAsync(SL.carry, SL.vraw + (n_carry + K - n_left) * I, sz(n_left * I) * 4,
+                                          cudaMemcpyDeviceToDevice, s));
+      }
+    }
+    if (S.has_ple)
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.ple_hist, S.padded + K * HW, sz(i64{hp.ple_hist()} * HW) * 4,
+                                      cudaMemcpyDeviceToDevice, s));
+    if (S.mtp_on) mtp_catch_up(im, S, opt_, hp, p0, K, S.emb, S.ver_h);
+  }
+  im.verify_pending = false;
+  n_past_ = p0 + K;
+  im.toks.resize(sz(n_past_));
 }
+
 
 // ---------------------------------------------------------------------------
 // K/V block management (between forward passes)
@@ -1133,7 +1286,7 @@ void CudaSession::set_position_for_timing(std::int64_t pos) {
   for (auto& S : im.stages) {
     cuda::DeviceGuard guard(S.device);
     cudaStream_t s = S.stream.get();
-    for (int il = S.l0; il < S.l1; ++il) {
+    for (int il = S.l0; il < S.l_end; ++il) {
       auto& L = S.layers[sz(il)];
       if (!L.kv.d_table) continue;
       // A block at a time, so `1m` mode rolls the oldest out.
@@ -1156,15 +1309,352 @@ void CudaSession::set_position_for_timing(std::int64_t pos) {
 // Forward pass of one chunk
 // ---------------------------------------------------------------------------
 
+namespace {
+
+using StageT = CudaSession::Impl::Stage;
+using TraceFn = std::function<void(const char*, int, float*, i64, i64)>;
+
+// One layer visit of T tokens at positions p0.. on a stage's stream.
+struct Pass {
+  const HParams& hp;
+  CudaSession::Impl& im;
+  StageT& S;
+  const CudaSession::Options& opt;
+  cudaStream_t s;
+  i64 T = 0, p0 = 0;
+  // verify(): the recurrent state, convolution history and the indexer's
+  // partial block are read but not advanced; the inputs commit() replays
+  // are saved.
+  bool verify = false;
+  // count_routing: 0 decode (step), 1 prefill, -1 not counted.
+  int routing_slot = -1;
+  const TraceFn* trace = nullptr;
+
+  void tr(const char* stage, int layer, float* d, i64 rows, i64 width) const {
+    if (trace) (*trace)(stage, layer, d, rows, width);
+  }
+};
+
+// Hyper-connection mixer: cur = mix(res) of `rows` tokens; inject may be null.
+void hc_mix(const Pass& c, const float* res, const float* norm, const cuda::Weight& down, const cuda::Weight& up,
+            float* cur, float* inject, i64 rows) {
+  auto& S = c.S;
+  const i64 E = c.hp.n_embd, HC = c.hp.hc, HW = c.hp.hc_width(), R = c.hp.hc_rank;
+  const i64 NL = down.n_out;
+  cuda::hc_norm(res, norm, rows, static_cast<int>(HC), E, c.hp.rms_eps, S.xn, c.s);
+  cuda::mat_mul(down, S.xn, rows, HW, S.lo, NL, c.s);
+  cuda::hc_lowrank(S.lo, rows, NL, static_cast<int>(R), static_cast<int>(HC), inject, c.s);
+  cuda::mat_mul(up, S.lo, rows, NL, S.gate, HW, c.s);
+  cuda::hc_mix_out(S.xn, S.gate, rows, static_cast<int>(HC), E, cur, c.s);
+}
+
+// Token mixer and MoE of one layer on the residual `res` ([T][hc_width]).
+// The MTP block's layer runs through here too (il = n_layer).
+void run_layer(const Pass& c, int il, const CudaLayer& L, CudaSession::Impl::Layer& SL, float* res) {
+  const HParams& hp = c.hp;
+  auto& S = c.S;
+  auto& im = c.im;
+  cudaStream_t s = c.s;
+  const i64 T = c.T, p0 = c.p0;
+  const i64 E = hp.n_embd, HC = hp.hc, P = hp.kpool;
+  const float eps = hp.rms_eps;
+  const cuda::RopeParams rope{hp.n_rot, std::pow(hp.rope_base, -2.0f / static_cast<float>(hp.n_rot))};
+
+  // -------------------------------------------------------- token mixer
+  hc_mix(c, res, L.hc_attn_norm, L.hc_attn_down_inject, L.hc_attn_up, S.cur, S.inject, T);
+  c.tr("hc_mixed_attn", il, S.cur, T, E);
+
+  if (L.recurrent) {
+    const i64 C = hp.ssm_channels(), V = hp.ssm_v(), D = hp.ssm_dim;
+    const int HK = hp.ssm_k_heads, HV = hp.ssm_v_heads;
+    cuda::mat_mul(L.qkv_gate, S.cur, T, E, S.qkvz, C + V, s);
+    cuda::mat_mul(L.ssm_beta_alpha, S.cur, T, E, S.ba, 2 * HV, s);
+    if (c.verify) {
+      DOLI_CUDA_CHECK(cudaMemcpy2DAsync(SL.vx, sz(C) * 4, S.qkvz, sz(C + V) * 4, sz(C) * 4, sz(T),
+                                        cudaMemcpyDeviceToDevice, s));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(SL.vba, S.ba, sz(T * 2 * HV) * 4, cudaMemcpyDeviceToDevice, s));
+    }
+    cuda::gdn_conv(S.qkvz, C + V, T, C, L.ssm_conv1d, hp.ssm_conv, SL.conv, S.convo, s, !c.verify);
+    c.tr("conv_output_silu", il, S.convo, T, C);
+    cuda::l2_norm_heads(S.convo, C, T, 2 * HK, static_cast<int>(D), eps, s);
+    cuda::gdn_recurrence(S.convo, C, S.ba, T, HK, HV, static_cast<int>(D), L.ssm_dt_bias, L.ssm_a, SL.state,
+                         S.o, s, !c.verify);
+    c.tr("attn_output", il, S.o, T, V);
+    cuda::gdn_gate_norm(S.o, S.qkvz + C, C + V, T, HV, static_cast<int>(D), L.ssm_norm, eps, s);
+    c.tr("final_output", il, S.o, T, V);
+    cuda::mat_mul(L.ssm_out, S.o, T, V, S.out, E, s);
+    c.tr("linear_attn_out", il, S.out, T, E);
+  } else {
+    const int H = hp.n_head, HKV = hp.n_head_kv, D = hp.head_dim, I = hp.idx_dim, IH = hp.idx_head;
+    const i64 KV = hp.n_embd_kv();
+    // Raw indexer keys from the start of the incomplete block: the
+    // carried rows, then this chunk's.
+    const i64 n_carry = p0 % P;
+    float* ik = S.raw + n_carry * I;
+    if (n_carry)
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.raw, SL.carry, sz(n_carry * I) * 4, cudaMemcpyDeviceToDevice, s));
+    cuda::mat_mul(L.wq, S.cur, T, E, S.qf, i64{H} * 2 * D, s);
+    cuda::mat_mul(L.wk, S.cur, T, E, S.kr, KV, s);
+    cuda::mat_mul(L.wv, S.cur, T, E, S.vr, KV, s);
+    cuda::mat_mul(L.idx_q, S.cur, T, E, S.iq, i64{IH} * I, s);
+    cuda::mat_mul(L.idx_k, S.cur, T, E, ik, I, s);
+
+    cuda::QsaPrep pr;
+    pr.qf = S.qf;
+    pr.q = S.q;
+    pr.k = S.kr;
+    pr.iq = S.iq;
+    pr.q_norm = L.q_norm;
+    pr.k_norm = L.k_norm;
+    pr.iq_norm = L.idx_q_norm;
+    pr.T = T;
+    pr.p0 = p0;
+    pr.H = H, pr.Hkv = HKV, pr.D = D, pr.IH = IH, pr.I = I;
+    pr.eps = eps;
+    pr.rope = rope;
+    cuda::qsa_prep(pr, s);
+    cuda::kv_store(S.kr, S.vr, KV, T, p0, SL.rows, s);
+    cuda::idx_pool(S.raw, p0 - n_carry, p0 / P, (p0 + T) / P, static_cast<int>(P), I, L.idx_k_norm, eps, rope,
+                   c.opt.mode.idx, SL.pool, s);
+    if (c.verify) {
+      DOLI_CUDA_CHECK(
+          cudaMemcpyAsync(SL.vraw, S.raw, sz((n_carry + T) * I) * 4, cudaMemcpyDeviceToDevice, s));
+    } else {
+      const i64 n_left = (p0 + T) % P;
+      if (n_left)
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(SL.carry, S.raw + (T + n_carry - n_left) * I, sz(n_left * I) * 4,
+                                        cudaMemcpyDeviceToDevice, s));
+    }
+
+    cuda::IdxSelect is;
+    is.iq = S.iq;
+    is.pool = SL.pool;
+    is.fmt = c.opt.mode.idx;
+    is.T = T;
+    is.p0 = p0;
+    is.IH = IH, is.I = I, is.P = static_cast<int>(P), is.n_top = static_cast<int>(im.n_top);
+    is.sel = S.sel_rows;
+    is.n_sel = S.n_sel;
+    is.max_sel = im.max_sel;
+    is.scores = S.scores;
+    is.score_cap = S.score_cap;
+    if (im.count_blocks) {
+      is.counts = SL.kv.d_counts;
+      is.count_shift = kKvBlockShift;
+    }
+    if (c.opt.selection_stats) is.dist = S.dist;
+    is.hist = S.idx_hist;
+    is.hist_queries = kIdxHistQueries;
+    is.hist_max_blocks = im.max_blocks;
+    cuda::idx_select(is, s);
+    if (S.kv_stage.buf && T > kT3LaneMaxT && SL.kv.host_in_use() > 0) {
+      cuda::KvStage st = S.kv_stage;
+      st.host_lo = reinterpret_cast<const unsigned char*>(SL.kv.host);
+      st.host_hi = st.host_lo + sz(SL.kv.host_slots) * SL.kv.block_bytes;
+      cuda::kv_stage(st, SL.rows, S.sel_rows, S.n_sel, T, im.max_sel, static_cast<int>(P), s);
+    }
+
+    cuda::QsaAttn at;
+    at.q = S.q;
+    at.qf = S.qf;
+    at.kv = SL.rows;
+    at.sel = S.sel_rows;
+    at.n_sel = S.n_sel;
+    at.T = T;
+    at.max_sel = im.max_sel;
+    at.H = H;
+    at.out = S.attn;
+    at.part = S.part;
+    at.part_cap = S.part_cap;
+    cuda::qsa_attention(at, s);
+    cuda::mat_mul(L.wo, S.attn, T, i64{H} * D, S.out, E, s);
+  }
+  cuda::hc_combine(res, S.out, S.inject, T, static_cast<int>(HC), E, s);
+
+  // ---------------------------------------------------------------- MoE
+  hc_mix(c, res, L.hc_ffn_norm, L.hc_ffn_down_inject, L.hc_ffn_up, S.cur, S.inject, T);
+  c.tr("hc_mixed_ffn", il, S.cur, T, E);
+  {
+    const int NE = hp.n_expert, KU = hp.n_expert_used;
+    const i64 FF = hp.n_ff_exp, FS = hp.n_ff_shexp;
+    cuda::mat_mul(L.gate_inp, S.cur, T, E, S.logits_r, NE, s);
+    c.tr("ffn_moe_logits", il, S.logits_r, T, NE);
+    cuda::router_softmax_topk(S.logits_r, T, NE, KU, S.sel, S.wsel, s);
+    if (S.routing && c.routing_slot >= 0)
+      cuda::count_ids(S.sel, T * KU, S.routing + c.routing_slot * hp.n_layer * NE + i64{il} * NE, s);
+    // Cold experts on the CPU (T3), forked to the aux stream so the GPU
+    // runs the resident ones meanwhile.
+    const bool t3 = S.t3_on && L.cold_experts > 0;
+    const bool lane = t3 && S.lane && T <= kT3LaneMaxT;
+    // Prefill: the cold experts with many of the chunk's tokens on the
+    // GPU from mapped memory, the rest on the CPU.
+    const bool t2_share = t3 && !lane && c.opt.t2_min_tokens > 0 && L.cold_ptr;
+    unsigned lane_seq = 0;
+    if (lane) {
+      lane_seq = ++S.lane->seq;
+      cuda::t3_post(S.lane->mb, S.cur, S.sel, S.wsel, T, E, KU, il, lane_seq, s);
+    } else if (t3) {
+      cudaStream_t a = S.aux.get();
+      auto& call = *S.calls[sz(il)];
+      call.T = T;
+      call.skip_min_tokens = t2_share ? c.opt.t2_min_tokens : 0;
+      S.ev_route[sz(il)].record(s);
+      DOLI_CUDA_CHECK(cudaStreamWaitEvent(a, S.ev_route[sz(il)].get(), 0));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_cur, S.cur, sz(T * E) * 4, cudaMemcpyDeviceToHost, a));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_sel, S.sel, sz(T * KU) * 4, cudaMemcpyDeviceToHost, a));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_wsel, S.wsel, sz(T * KU) * 4, cudaMemcpyDeviceToHost, a));
+      DOLI_CUDA_CHECK(cudaLaunchHostFunc(a, run_t3, &call));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.t3, S.h_out, sz(T * E) * 4, cudaMemcpyHostToDevice, a));
+      S.ev_t3[sz(il)].record(a);
+    }
+    cuda::moe_sort(S.sel, T, KU, NE, S.sort, s);
+    cuda::MoeRows rows = cuda::moe_rows(S.sort, T, KU, NE);
+    cuda::Weight w_gate = L.gate_exps, w_up = L.up_exps, w_down = L.down_exps;
+    if (t2_share) {
+      cuda::expert_tables_t2(L.gate_exps.expert_ptr, L.up_exps.expert_ptr, L.down_exps.expert_ptr, L.cold_ptr,
+                             S.sort.counts, NE, c.opt.t2_min_tokens, S.t2_tab, s);
+      w_gate.expert_ptr = S.t2_tab;
+      w_up.expert_ptr = S.t2_tab + NE;
+      w_down.expert_ptr = S.t2_tab + 2 * NE;
+    }
+    cuda::mat_mul_experts(w_gate, S.cur, E, rows, S.eg, FF, s);
+    cuda::mat_mul_experts(w_up, S.cur, E, rows, S.eu, FF, s);
+    cuda::silu_mul(S.eg, S.eu, T * KU * FF, s);
+    rows.x_rows = nullptr;
+    cuda::mat_mul_experts(w_down, S.eg, FF, rows, S.ey, E, s);
+    cuda::moe_combine(S.ey, S.sort.pos_of_pair, S.sel, S.wsel, nullptr, T, KU, E, S.out, s);
+    // Shared expert with its own sigmoid gate.
+    cuda::mat_mul(L.gate_shexp, S.cur, T, E, S.gs, FS, s);
+    cuda::mat_mul(L.up_shexp, S.cur, T, E, S.us, FS, s);
+    cuda::silu_mul(S.gs, S.us, T * FS, s);
+    cuda::mat_mul(L.down_shexp, S.gs, T, FS, S.ds, E, s);
+    cuda::mat_mul(L.gate_inp_shexp, S.cur, T, E, S.sg, 1, s);
+    cuda::add_sigmoid_gated(S.out, S.ds, S.sg, 1, T, E, s);
+    if (lane) {
+      cuda::t3_wait_add(S.lane->mb, S.out, T * E, lane_seq, s);
+    } else if (t3) {
+      DOLI_CUDA_CHECK(cudaStreamWaitEvent(s, S.ev_t3[sz(il)].get(), 0));
+      cuda::add(S.out, S.t3, S.out, T * E, s);
+    }
+  }
+  c.tr("ffn_out", il, S.out, T, E);
+  cuda::hc_combine(res, S.out, S.inject, T, static_cast<int>(HC), E, s);
+  c.tr("l_out", il, res, T, c.hp.hc_width());
+}
+
+// Gives the MTP layer's K/V blocks for [p0, p0 + n) a slot.
+void mtp_blocks(CudaSession::Impl& im, StageT& S, const HParams& hp, i64 p0, i64 n) {
+  auto& kv = S.layers[sz(hp.n_layer)].kv;
+  im.stats.rolled_out += static_cast<unsigned long long>(ensure_blocks(kv, p0, p0 + n, S.stream.get()));
+  if (kv.dirty) {
+    DOLI_CUDA_CHECK(cudaMemcpyAsync(kv.d_table, kv.table.data(), kv.table.size() * sizeof(void*),
+                                    cudaMemcpyHostToDevice, S.stream.get()));
+    kv.dirty = false;
+  }
+}
+
+// One MTP pass over n rows at positions p0..: S.mtp_h holds h_{p-1} per row,
+// `emb` the token embeddings. The block's residual ends in S.mtp_res; with
+// `draft`, the last row's most likely next token is in S.top_ids[0].
+void mtp_pass(CudaSession::Impl& im, StageT& S, const CudaSession::Options& opt, const HParams& hp, i64 p0,
+              i64 n, const float* emb, bool draft) {
+  const CudaModel& M = *S.model;
+  cudaStream_t s = S.stream.get();
+  const i64 E = hp.n_embd, HC = hp.hc, HW = hp.hc_width();
+  // eh_proj input per (row, stream): [rms(e) * enorm; rms(h_s) * hnorm_s].
+  for (i64 st = 0; st < HC; ++st) {
+    cuda::rms_norm(emb, E, M.mtp_enorm, S.mtp_x + st * 2 * E, HC * 2 * E, n, E, hp.rms_eps, s);
+    cuda::rms_norm(S.mtp_h + st * E, HW, M.mtp_hnorm + st * E, S.mtp_x + st * 2 * E + E, HC * 2 * E, n, E,
+                   hp.rms_eps, s);
+  }
+  cuda::mat_mul(M.mtp_eh_proj, S.mtp_x, n * HC, 2 * E, S.mtp_res, E, s);
+  Pass c{hp, im, S, opt, s};
+  c.T = n;
+  c.p0 = p0;
+  run_layer(c, hp.n_layer, M.mtp, S.layers[sz(hp.n_layer)], S.mtp_res);
+  if (!draft) return;
+  hc_mix(c, S.mtp_res + (n - 1) * HW, M.mtp_hc_head_norm, M.mtp_hc_head_down, M.mtp_hc_head_up, S.head_x,
+         nullptr, 1);
+  cuda::mat_mul(M.output, S.head_x, 1, E, S.head_logits, hp.n_vocab, s);
+  cuda::top_k_logprobs(S.head_logits, hp.n_vocab, 1, S.top_ids, S.top_lp, s);
+}
+
+}  // namespace
+
+namespace {
+
+// The MTP pairs each committed token x_p with the trunk's residual after
+// x_{p-1} (h_last for the first). R holds the trunk's residuals of the T
+// committed rows ([T][hc_width]), `emb` their embeddings; afterwards h_last
+// is R's last row.
+void mtp_catch_up(CudaSession::Impl& im, CudaSession::Impl::Stage& S, const CudaSession::Options& opt,
+                  const HParams& hp, std::int64_t p0, std::int64_t T, const float* emb, const float* R) {
+  cudaStream_t s = S.stream.get();
+  const i64 HW = hp.hc_width(), E = hp.n_embd;
+  mtp_blocks(im, S, hp, p0, T);
+  for (i64 a = 0; a < T; a += kMtpRows) {
+    const i64 n = std::min(kMtpRows, T - a);
+    if (a == 0) {
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.mtp_h, S.h_last, sz(HW) * 4, cudaMemcpyDeviceToDevice, s));
+      if (n > 1)
+        DOLI_CUDA_CHECK(
+            cudaMemcpyAsync(S.mtp_h + HW, R, sz((n - 1) * HW) * 4, cudaMemcpyDeviceToDevice, s));
+    } else {
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(S.mtp_h, R + (a - 1) * HW, sz(n * HW) * 4, cudaMemcpyDeviceToDevice, s));
+    }
+    mtp_pass(im, S, opt, hp, p0 + a, n, emb + a * E, false);
+  }
+  DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_last, R + (T - 1) * HW, sz(HW) * 4, cudaMemcpyDeviceToDevice, s));
+}
+
+}  // namespace
+
+std::vector<std::int32_t> CudaSession::mtp_draft(std::int32_t anchor, int n) {
+  Impl& im = *impl_;
+  if (!opt_.mtp) throw std::logic_error("qwen4 CudaSession: built without the MTP block");
+  if (im.verify_pending) throw std::logic_error("qwen4 CudaSession: commit() the verified block first");
+  const Model& m = stages_.front()->host;
+  const HParams& hp = m.hp;
+  if (n <= 0) return {};
+  if (n_past_ + n > max_ctx_) throw std::length_error("qwen4 CudaSession: context full");
+  if (anchor < 0 || anchor >= hp.n_vocab) throw std::out_of_range("token id out of range");
+  auto& S = im.last();
+  cuda::DeviceGuard guard(S.device);
+  cudaStream_t s = S.stream.get();
+  const i64 E = hp.n_embd, HW = hp.hc_width(), PI = i64{hp.kpool} * hp.idx_dim;
+  auto& L = S.layers[sz(hp.n_layer)];
+  // The drafts' positions are rewritten when tokens are committed there;
+  // the partial indexer block is put back now.
+  DOLI_CUDA_CHECK(cudaMemcpyAsync(S.mtp_carry_save, L.carry, sz(PI) * 4, cudaMemcpyDeviceToDevice, s));
+  mtp_blocks(im, S, hp, n_past_, n);
+  auto* e = im.draft_emb.as<float>();
+  std::vector<std::int32_t> out;
+  std::int32_t x = anchor;
+  for (int i = 0; i < n; ++i) {
+    // The previous step's copy has read the row (the stream was synchronised).
+    cpu::dequantize_row(m.tok_embd.type, m.tok_embd.row(x), e, E);
+    DOLI_CUDA_CHECK(cudaMemcpyAsync(S.emb, e, sz(E) * 4, cudaMemcpyHostToDevice, s));
+    DOLI_CUDA_CHECK(cudaMemcpyAsync(S.mtp_h, i == 0 ? S.h_last : S.mtp_res, sz(HW) * 4,
+                                    cudaMemcpyDeviceToDevice, s));
+    mtp_pass(im, S, opt_, hp, n_past_ + i, 1, S.emb, true);
+    DOLI_CUDA_CHECK(cudaMemcpyAsync(&x, S.top_ids, 4, cudaMemcpyDeviceToHost, s));
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+    out.push_back(x);
+  }
+  DOLI_CUDA_CHECK(cudaMemcpyAsync(L.carry, S.mtp_carry_save, sz(PI) * 4, cudaMemcpyDeviceToDevice, s));
+  S.done.record(s);
+  return out;
+}
+
 std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, std::int64_t first, Rows want,
-                                        int top_k, graph::TopK* top) {
+                                        int top_k, std::vector<graph::TopK>* top) {
   const Model& m = stages_.front()->host;
   const HParams& hp = m.hp;
   Impl& im = *impl_;
   const i64 T = static_cast<i64>(tokens.size()), p0 = n_past_;
-  const i64 E = hp.n_embd, HC = hp.hc, HW = hp.hc_width(), R = hp.hc_rank, P = hp.kpool;
+  const i64 E = hp.n_embd, HC = hp.hc, HW = hp.hc_width(), P = hp.kpool;
   const float eps = hp.rms_eps;
-  const cuda::RopeParams rope{hp.n_rot, std::pow(hp.rope_base, -2.0f / static_cast<float>(hp.n_rot))};
+  const bool verify = want == Rows::kVerify;
   check_lanes(im);
   const int hand_slot = static_cast<int>(im.chunk_index & 1);
   ++im.chunk_index;
@@ -1190,6 +1680,11 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       hash_tok[sz(t)] = tok;
     }
   }
+  // A head stage after the first reads the embeddings for the MTP from a
+  // slot of its own, double-buffered as the hand-offs are: the chunk that
+  // used this slot last was waited for while the previous chunk was queued.
+  if (opt_.mtp && im.stages.size() > 1)
+    std::memcpy(im.mtp_in[sz(hand_slot)].data(), im.in_emb, sz(T * E) * sizeof(float));
   const std::size_t hist_before = im.toks.size();
   im.toks.insert(im.toks.end(), hash_tok.begin(), hash_tok.end());
   {
@@ -1200,6 +1695,11 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       for (i64 h = 0; h < NH; ++h)
         cpu::dequantize_row(m.ple_table.type, m.ple_table.row(rows[sz(h)]), im.in_ple + t * PW + h * PD, PD);
     }
+  }
+  if (verify) {
+    im.verify_pending = true;
+    im.v_p0 = p0;
+    im.v_T = T;
   }
 
   std::vector<float> logits;
@@ -1215,8 +1715,7 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
 
     // Debug hook: the stage's rows on the host; "l_out" may be replaced.
     std::vector<float> tbuf;
-    auto trace = [&](const char* stage, int layer, float* d, i64 rows, i64 width) {
-      if (!trace_) return;
+    const TraceFn trace = [&](const char* stage, int layer, float* d, i64 rows, i64 width) {
       tbuf.resize(sz(rows * width));
       DOLI_CUDA_CHECK(cudaMemcpyAsync(tbuf.data(), d, tbuf.size() * 4, cudaMemcpyDeviceToHost, s));
       DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
@@ -1264,26 +1763,23 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       const auto& h = im.hand[(si - 1) * 2 + sz(hand_slot)];
       DOLI_CUDA_CHECK(cudaStreamWaitEvent(s, im.stages[si - 1].done.get(), 0));
       DOLI_CUDA_CHECK(cudaMemcpyAsync(S.res, h.data(), sz(T * HW) * 4, cudaMemcpyHostToDevice, s));
+      if (S.mtp_on)
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(S.emb, im.mtp_in[sz(hand_slot)].data(), sz(T * E) * 4,
+                                        cudaMemcpyHostToDevice, s));
     }
     if (S.has_ple)
       DOLI_CUDA_CHECK(
           cudaMemcpyAsync(S.ple_emb, im.in_ple, sz(T * hp.ple_width()) * 4, cudaMemcpyHostToDevice, s));
 
-    // Hyper-connection mixer: cur = mix(res) of `rows` tokens; inject may be null.
-    auto hc_mix = [&](const float* res, const float* norm, const cuda::Weight& down, const cuda::Weight& up,
-                      float* cur, float* inject, i64 rows) {
-      const i64 NL = down.n_out;
-      cuda::hc_norm(res, norm, rows, static_cast<int>(HC), E, eps, S.xn, s);
-      cuda::mat_mul(down, S.xn, rows, HW, S.lo, NL, s);
-      cuda::hc_lowrank(S.lo, rows, NL, static_cast<int>(R), static_cast<int>(HC), inject, s);
-      cuda::mat_mul(up, S.lo, rows, NL, S.gate, HW, s);
-      cuda::hc_mix_out(S.xn, S.gate, rows, static_cast<int>(HC), E, cur, s);
-    };
+    Pass c{hp, im, S, opt_, s};
+    c.T = T;
+    c.p0 = p0;
+    c.verify = verify;
+    c.routing_slot = verify ? -1 : (want == Rows::kTopK ? 0 : 1);
+    c.trace = trace_ ? &trace : nullptr;
 
     for (int il = S.l0; il < S.l1; ++il) {
       const CudaLayer& L = M.layers[sz(il)];
-      auto& SL = S.layers[sz(il)];
-
       // ---------------------------------------------------------------- PLE
       if (il == hp.ple_layer) {
         const i64 PW = hp.ple_width(), HIST = hp.ple_hist();
@@ -1293,180 +1789,12 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
         cuda::ple_gate(S.key, S.res, S.value, L.ple_norm_key, L.ple_norm_query, L.ple_norm_conv, T,
                        static_cast<int>(HC), E, eps, S.gated, S.padded + HIST * HW, s);
         cuda::ple_conv(S.padded, L.ple_conv1d, hp.ple_conv_kernel, hp.ple_ngram, T, HW, S.gated, S.res, s);
-        DOLI_CUDA_CHECK(cudaMemcpyAsync(S.ple_hist, S.padded + T * HW, sz(HIST * HW) * 4,
-                                        cudaMemcpyDeviceToDevice, s));
-      }
-
-      // -------------------------------------------------------- token mixer
-      hc_mix(S.res, L.hc_attn_norm, L.hc_attn_down_inject, L.hc_attn_up, S.cur, S.inject, T);
-      trace("hc_mixed_attn", il, S.cur, T, E);
-
-      if (L.recurrent) {
-        const i64 C = hp.ssm_channels(), V = hp.ssm_v(), D = hp.ssm_dim;
-        const int HK = hp.ssm_k_heads, HV = hp.ssm_v_heads;
-        cuda::mat_mul(L.qkv_gate, S.cur, T, E, S.qkvz, C + V, s);
-        cuda::mat_mul(L.ssm_beta_alpha, S.cur, T, E, S.ba, 2 * HV, s);
-        cuda::gdn_conv(S.qkvz, C + V, T, C, L.ssm_conv1d, hp.ssm_conv, SL.conv, S.convo, s);
-        trace("conv_output_silu", il, S.convo, T, C);
-        cuda::l2_norm_heads(S.convo, C, T, 2 * HK, static_cast<int>(D), eps, s);
-        cuda::gdn_recurrence(S.convo, C, S.ba, T, HK, HV, static_cast<int>(D), L.ssm_dt_bias, L.ssm_a,
-                             SL.state, S.o, s);
-        trace("attn_output", il, S.o, T, V);
-        cuda::gdn_gate_norm(S.o, S.qkvz + C, C + V, T, HV, static_cast<int>(D), L.ssm_norm, eps, s);
-        trace("final_output", il, S.o, T, V);
-        cuda::mat_mul(L.ssm_out, S.o, T, V, S.out, E, s);
-        trace("linear_attn_out", il, S.out, T, E);
-      } else {
-        const int H = hp.n_head, HKV = hp.n_head_kv, D = hp.head_dim, I = hp.idx_dim, IH = hp.idx_head;
-        const i64 KV = hp.n_embd_kv();
-        // Raw indexer keys from the start of the incomplete block: the
-        // carried rows, then this chunk's.
-        const i64 n_carry = p0 % P;
-        float* ik = S.raw + n_carry * I;
-        if (n_carry)
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.raw, SL.carry, sz(n_carry * I) * 4, cudaMemcpyDeviceToDevice, s));
-        cuda::mat_mul(L.wq, S.cur, T, E, S.qf, i64{H} * 2 * D, s);
-        cuda::mat_mul(L.wk, S.cur, T, E, S.kr, KV, s);
-        cuda::mat_mul(L.wv, S.cur, T, E, S.vr, KV, s);
-        cuda::mat_mul(L.idx_q, S.cur, T, E, S.iq, i64{IH} * I, s);
-        cuda::mat_mul(L.idx_k, S.cur, T, E, ik, I, s);
-
-        cuda::QsaPrep pr;
-        pr.qf = S.qf;
-        pr.q = S.q;
-        pr.k = S.kr;
-        pr.iq = S.iq;
-        pr.q_norm = L.q_norm;
-        pr.k_norm = L.k_norm;
-        pr.iq_norm = L.idx_q_norm;
-        pr.T = T;
-        pr.p0 = p0;
-        pr.H = H, pr.Hkv = HKV, pr.D = D, pr.IH = IH, pr.I = I;
-        pr.eps = eps;
-        pr.rope = rope;
-        cuda::qsa_prep(pr, s);
-        cuda::kv_store(S.kr, S.vr, KV, T, p0, SL.rows, s);
-        cuda::idx_pool(S.raw, p0 - n_carry, p0 / P, (p0 + T) / P, static_cast<int>(P), I, L.idx_k_norm, eps,
-                       rope, opt_.mode.idx, SL.pool, s);
-        const i64 n_left = (p0 + T) % P;
-        if (n_left)
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(SL.carry, S.raw + (T + n_carry - n_left) * I, sz(n_left * I) * 4,
+        // verify(): commit() takes the kept tokens' history from `padded`.
+        if (!verify)
+          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.ple_hist, S.padded + T * HW, sz(HIST * HW) * 4,
                                           cudaMemcpyDeviceToDevice, s));
-
-        cuda::IdxSelect is;
-        is.iq = S.iq;
-        is.pool = SL.pool;
-        is.fmt = opt_.mode.idx;
-        is.T = T;
-        is.p0 = p0;
-        is.IH = IH, is.I = I, is.P = static_cast<int>(P), is.n_top = static_cast<int>(im.n_top);
-        is.sel = S.sel_rows;
-        is.n_sel = S.n_sel;
-        is.max_sel = im.max_sel;
-        is.scores = S.scores;
-        is.score_cap = S.score_cap;
-        if (im.count_blocks) {
-          is.counts = SL.kv.d_counts;
-          is.count_shift = kKvBlockShift;
-        }
-        if (opt_.selection_stats) is.dist = S.dist;
-        is.hist = S.idx_hist;
-        is.hist_queries = kIdxHistQueries;
-        is.hist_max_blocks = im.max_blocks;
-        cuda::idx_select(is, s);
-        if (S.kv_stage.buf && T > kT3LaneMaxT && SL.kv.host_in_use() > 0) {
-          cuda::KvStage st = S.kv_stage;
-          st.host_lo = reinterpret_cast<const unsigned char*>(SL.kv.host);
-          st.host_hi = st.host_lo + sz(SL.kv.host_slots) * SL.kv.block_bytes;
-          cuda::kv_stage(st, SL.rows, S.sel_rows, S.n_sel, T, im.max_sel, static_cast<int>(P), s);
-        }
-
-        cuda::QsaAttn at;
-        at.q = S.q;
-        at.qf = S.qf;
-        at.kv = SL.rows;
-        at.sel = S.sel_rows;
-        at.n_sel = S.n_sel;
-        at.T = T;
-        at.max_sel = im.max_sel;
-        at.H = H;
-        at.out = S.attn;
-        at.part = S.part;
-        at.part_cap = S.part_cap;
-        cuda::qsa_attention(at, s);
-        cuda::mat_mul(L.wo, S.attn, T, i64{H} * D, S.out, E, s);
       }
-      cuda::hc_combine(S.res, S.out, S.inject, T, static_cast<int>(HC), E, s);
-
-      // ---------------------------------------------------------------- MoE
-      hc_mix(S.res, L.hc_ffn_norm, L.hc_ffn_down_inject, L.hc_ffn_up, S.cur, S.inject, T);
-      trace("hc_mixed_ffn", il, S.cur, T, E);
-      {
-        const int NE = hp.n_expert, KU = hp.n_expert_used;
-        const i64 FF = hp.n_ff_exp, FS = hp.n_ff_shexp;
-        cuda::mat_mul(L.gate_inp, S.cur, T, E, S.logits_r, NE, s);
-        trace("ffn_moe_logits", il, S.logits_r, T, NE);
-        cuda::router_softmax_topk(S.logits_r, T, NE, KU, S.sel, S.wsel, s);
-        if (S.routing)
-          cuda::count_ids(S.sel, T * KU, S.routing + (want == Rows::kTopK ? 0 : hp.n_layer * NE) + i64{il} * NE, s);
-        // Cold experts on the CPU (T3), forked to the aux stream so the GPU
-        // runs the resident ones meanwhile.
-        const bool t3 = S.t3_on && L.cold_experts > 0;
-        const bool lane = t3 && S.lane && T <= kT3LaneMaxT;
-        // Prefill: the cold experts with many of the chunk's tokens on the
-        // GPU from mapped memory, the rest on the CPU.
-        const bool t2_share = t3 && !lane && opt_.t2_min_tokens > 0 && L.cold_ptr;
-        unsigned lane_seq = 0;
-        if (lane) {
-          lane_seq = ++S.lane->seq;
-          cuda::t3_post(S.lane->mb, S.cur, S.sel, S.wsel, T, E, KU, il, lane_seq, s);
-        } else if (t3) {
-          cudaStream_t a = S.aux.get();
-          auto& call = *S.calls[sz(il)];
-          call.T = T;
-          call.skip_min_tokens = t2_share ? opt_.t2_min_tokens : 0;
-          S.ev_route[sz(il)].record(s);
-          DOLI_CUDA_CHECK(cudaStreamWaitEvent(a, S.ev_route[sz(il)].get(), 0));
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_cur, S.cur, sz(T * E) * 4, cudaMemcpyDeviceToHost, a));
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_sel, S.sel, sz(T * KU) * 4, cudaMemcpyDeviceToHost, a));
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.h_wsel, S.wsel, sz(T * KU) * 4, cudaMemcpyDeviceToHost, a));
-          DOLI_CUDA_CHECK(cudaLaunchHostFunc(a, run_t3, &call));
-          DOLI_CUDA_CHECK(cudaMemcpyAsync(S.t3, S.h_out, sz(T * E) * 4, cudaMemcpyHostToDevice, a));
-          S.ev_t3[sz(il)].record(a);
-        }
-        cuda::moe_sort(S.sel, T, KU, NE, S.sort, s);
-        cuda::MoeRows rows = cuda::moe_rows(S.sort, T, KU, NE);
-        cuda::Weight w_gate = L.gate_exps, w_up = L.up_exps, w_down = L.down_exps;
-        if (t2_share) {
-          cuda::expert_tables_t2(L.gate_exps.expert_ptr, L.up_exps.expert_ptr, L.down_exps.expert_ptr, L.cold_ptr,
-                                 S.sort.counts, NE, opt_.t2_min_tokens, S.t2_tab, s);
-          w_gate.expert_ptr = S.t2_tab;
-          w_up.expert_ptr = S.t2_tab + NE;
-          w_down.expert_ptr = S.t2_tab + 2 * NE;
-        }
-        cuda::mat_mul_experts(w_gate, S.cur, E, rows, S.eg, FF, s);
-        cuda::mat_mul_experts(w_up, S.cur, E, rows, S.eu, FF, s);
-        cuda::silu_mul(S.eg, S.eu, T * KU * FF, s);
-        rows.x_rows = nullptr;
-        cuda::mat_mul_experts(w_down, S.eg, FF, rows, S.ey, E, s);
-        cuda::moe_combine(S.ey, S.sort.pos_of_pair, S.sel, S.wsel, nullptr, T, KU, E, S.out, s);
-        // Shared expert with its own sigmoid gate.
-        cuda::mat_mul(L.gate_shexp, S.cur, T, E, S.gs, FS, s);
-        cuda::mat_mul(L.up_shexp, S.cur, T, E, S.us, FS, s);
-        cuda::silu_mul(S.gs, S.us, T * FS, s);
-        cuda::mat_mul(L.down_shexp, S.gs, T, FS, S.ds, E, s);
-        cuda::mat_mul(L.gate_inp_shexp, S.cur, T, E, S.sg, 1, s);
-        cuda::add_sigmoid_gated(S.out, S.ds, S.sg, 1, T, E, s);
-        if (lane) {
-          cuda::t3_wait_add(S.lane->mb, S.out, T * E, lane_seq, s);
-        } else if (t3) {
-          DOLI_CUDA_CHECK(cudaStreamWaitEvent(s, S.ev_t3[sz(il)].get(), 0));
-          cuda::add(S.out, S.t3, S.out, T * E, s);
-        }
-      }
-      trace("ffn_out", il, S.out, T, E);
-      cuda::hc_combine(S.res, S.out, S.inject, T, static_cast<int>(HC), E, s);
-      trace("l_out", il, S.res, T, HW);
+      run_layer(c, il, L, S.layers[sz(il)], S.res);
     }
 
     if (!S.head) {
@@ -1477,37 +1805,188 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       continue;
     }
 
-    // Final mixer, then the LM head.
-    if (want == Rows::kTopK) {
-      hc_mix(S.res + (T - 1) * HW, M.out_hc_norm, M.out_hc_down, M.out_hc_up, S.head_x, nullptr, 1);
-      cuda::mat_mul(M.output, S.head_x, 1, E, S.head_logits, hp.n_vocab, s);
-      cuda::top_k_logprobs(S.head_logits, hp.n_vocab, top_k, S.top_ids, S.top_lp, s);
-      top->ids.resize(sz(top_k));
-      top->logprobs.resize(sz(top_k));
-      DOLI_CUDA_CHECK(cudaMemcpyAsync(top->ids.data(), S.top_ids, sz(top_k) * 4, cudaMemcpyDeviceToHost, s));
-      DOLI_CUDA_CHECK(
-          cudaMemcpyAsync(top->logprobs.data(), S.top_lp, sz(top_k) * 4, cudaMemcpyDeviceToHost, s));
+    // Final mixer, then the LM head. The MTP catches up after the head's
+    // results are copied, so the caller waits only for those.
+    if (want == Rows::kTopK || verify) {
+      const i64 rows = verify ? T : 1;
+      hc_mix(c, S.res + (T - rows) * HW, M.out_hc_norm, M.out_hc_down, M.out_hc_up, S.head_x, nullptr, rows);
+      cuda::mat_mul(M.output, S.head_x, rows, E, S.head_logits, hp.n_vocab, s);
+      cuda::top_k_logprobs_rows(S.head_logits, rows, hp.n_vocab, hp.n_vocab, top_k, S.top_ids, S.top_lp,
+                                cuda::kMaxTopK, s);
+      std::vector<int> ids(sz(rows * cuda::kMaxTopK));
+      std::vector<float> lps(ids.size());
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(ids.data(), S.top_ids, ids.size() * 4, cudaMemcpyDeviceToHost, s));
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(lps.data(), S.top_lp, lps.size() * 4, cudaMemcpyDeviceToHost, s));
+      if (verify && S.mtp_on)
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(S.ver_h, S.res, sz(T * HW) * 4, cudaMemcpyDeviceToDevice, s));
+      S.head_done.record(s);
+      if (!verify && S.mtp_on) mtp_catch_up(im, S, opt_, hp, p0, T, S.emb, S.res);
       S.done.record(s);
-      DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+      DOLI_CUDA_CHECK(cudaEventSynchronize(S.head_done.get()));
+      top->assign(sz(rows), {});
+      for (i64 r = 0; r < rows; ++r) {
+        auto& t = (*top)[sz(r)];
+        t.ids.assign(ids.begin() + r * cuda::kMaxTopK, ids.begin() + r * cuda::kMaxTopK + top_k);
+        t.logprobs.assign(lps.begin() + r * cuda::kMaxTopK, lps.begin() + r * cuda::kMaxTopK + top_k);
+      }
     } else if (want != Rows::kNone) {
       const i64 first_row = want == Rows::kAll ? 0 : T - 1;
       logits.resize(sz((T - first_row) * hp.n_vocab));
       for (i64 r0 = first_row; r0 < T; r0 += kHeadRows) {
         const i64 rows = std::min(kHeadRows, T - r0);
-        hc_mix(S.res + r0 * HW, M.out_hc_norm, M.out_hc_down, M.out_hc_up, S.head_x, nullptr, rows);
-        trace("result_norm", -1, S.head_x, rows, E);
+        hc_mix(c, S.res + r0 * HW, M.out_hc_norm, M.out_hc_down, M.out_hc_up, S.head_x, nullptr, rows);
+        c.tr("result_norm", -1, S.head_x, rows, E);
         cuda::mat_mul(M.output, S.head_x, rows, E, S.head_logits, hp.n_vocab, s);
         DOLI_CUDA_CHECK(cudaMemcpyAsync(logits.data() + (r0 - first_row) * hp.n_vocab, S.head_logits,
                                         sz(rows * hp.n_vocab) * 4, cudaMemcpyDeviceToHost, s));
       }
+      S.head_done.record(s);
+      if (S.mtp_on) mtp_catch_up(im, S, opt_, hp, p0, T, S.emb, S.res);
       S.done.record(s);
-      DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+      DOLI_CUDA_CHECK(cudaEventSynchronize(S.head_done.get()));
     } else {
+      if (S.mtp_on) mtp_catch_up(im, S, opt_, hp, p0, T, S.emb, S.res);
       S.done.record(s);
     }
   }
   n_past_ += T;
   return logits;
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots and parking
+// ---------------------------------------------------------------------------
+
+class CudaSession::SessionSnapshot final : public graph::DecodeSession::Snapshot {
+ public:
+  std::int64_t position() const noexcept override { return pos; }
+  std::size_t bytes() const noexcept override { return total; }
+
+  const CudaSession* owner = nullptr;
+  i64 pos = 0;
+  std::uint64_t epoch = 0;
+  bool caches = false;
+  std::vector<std::int32_t> toks;
+  std::vector<std::vector<std::byte>> blobs;  // per stage, regions in order
+  std::size_t total = 0;
+};
+
+namespace {
+
+// The device (or mapped host) regions a snapshot holds for one stage, in a
+// fixed order: recurrent state and convolution history, the indexer's
+// partial block, the n-gram history, the MTP's h_last; with `caches`, each
+// QSA layer's pooled keys and K/V row blocks for positions < pos (the
+// blocks must have slots).
+template <class F>
+void for_regions(const HParams& hp, std::size_t key_bytes, StageT& S, bool caches, i64 pos, F&& f) {
+  const i64 C = hp.ssm_channels(), HW = hp.hc_width(), P = hp.kpool, I = hp.idx_dim;
+  for (int il = S.l0; il < S.l_end; ++il) {
+    auto& L = S.layers[sz(il)];
+    if (L.conv) {
+      f(static_cast<void*>(L.conv), sz(i64{hp.ssm_conv - 1} * C) * 4);
+      f(static_cast<void*>(L.state), sz(i64{hp.ssm_v_heads} * hp.ssm_dim * hp.ssm_dim) * 4);
+    } else if (L.carry) {
+      f(static_cast<void*>(L.carry), sz(P * I) * 4);
+      if (!caches) continue;
+      if (pos / P > 0) f(L.pool, sz(pos / P) * key_bytes);
+      const i64 nb = (pos + kKvBlockRows - 1) >> kKvBlockShift;
+      for (i64 b = 0; b < nb; ++b) f(L.kv.table[sz(b)], L.kv.block_bytes);
+    }
+  }
+  if (S.ple_hist) f(static_cast<void*>(S.ple_hist), sz(i64{hp.ple_hist()} * HW) * 4);
+  if (S.h_last) f(static_cast<void*>(S.h_last), sz(HW) * 4);
+}
+
+}  // namespace
+
+std::unique_ptr<CudaSession::SessionSnapshot> CudaSession::save(bool caches) {
+  Impl& im = *impl_;
+  if (im.verify_pending) throw std::logic_error("qwen4 CudaSession: no snapshot between verify() and commit()");
+  check_lanes(im);
+  const auto& hp = stages_.front()->host.hp;
+  const std::size_t key_bytes = geometry(hp, opt_).key_bytes;
+  auto snap = std::make_unique<SessionSnapshot>();
+  snap->owner = this;
+  snap->pos = n_past_;
+  snap->epoch = im.epoch;
+  snap->caches = caches;
+  snap->toks = im.toks;
+  for (auto& S : im.stages) {
+    cuda::DeviceGuard guard(S.device);
+    cudaStream_t s = S.stream.get();
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+    std::size_t n = 0;
+    for_regions(hp, key_bytes, S, caches, n_past_, [&](void*, std::size_t b) { n += b; });
+    std::vector<std::byte> blob(n);
+    std::size_t at = 0;
+    for_regions(hp, key_bytes, S, caches, n_past_, [&](void* p, std::size_t b) {
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(blob.data() + at, p, b, cudaMemcpyDefault, s));
+      at += b;
+    });
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+    snap->total += n;
+    snap->blobs.push_back(std::move(blob));
+  }
+  snap->total += snap->toks.size() * sizeof(std::int32_t);
+  return snap;
+}
+
+std::unique_ptr<graph::DecodeSession::Snapshot> CudaSession::snapshot() { return save(false); }
+std::unique_ptr<graph::DecodeSession::Snapshot> CudaSession::park() { return save(true); }
+
+bool CudaSession::can_restore(const Snapshot& base) const {
+  const auto* snap = dynamic_cast<const SessionSnapshot*>(&base);
+  if (!snap || snap->owner != this) return false;
+  if (snap->caches) return true;
+  const Impl& im = *impl_;
+  for (std::uint64_t e = snap->epoch; e < im.epoch; ++e)
+    if (snap->pos > im.floors[sz(static_cast<i64>(e))]) return false;
+  return snap->pos <= n_past_ || im.verify_pending;
+}
+
+void CudaSession::restore(const Snapshot& base) {
+  if (!can_restore(base))
+    throw std::logic_error("qwen4 CudaSession: the snapshot is not this session's or its positions were rewritten");
+  const auto& snap = static_cast<const SessionSnapshot&>(base);
+  Impl& im = *impl_;
+  check_lanes(im);
+  const auto& hp = stages_.front()->host.hp;
+  const std::size_t key_bytes = geometry(hp, opt_).key_bytes;
+  for (std::size_t si = 0; si < im.stages.size(); ++si) {
+    auto& S = im.stages[si];
+    cuda::DeviceGuard guard(S.device);
+    cudaStream_t s = S.stream.get();
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(S.aux.get()));
+    if (snap.caches) {
+      // Fresh block tables, filled a block at a time (in `1m` mode the
+      // oldest roll out to host slots as they would have).
+      for (int il = S.l0; il < S.l_end; ++il) {
+        auto& kv = S.layers[sz(il)].kv;
+        if (!kv.d_table) continue;
+        kv.reset();
+        DOLI_CUDA_CHECK(cudaMemsetAsync(kv.d_counts, 0, sz(kv.n_blocks) * 4, s));
+        for (i64 p = 0; p < snap.pos; p += kKvBlockRows)
+          im.stats.rolled_out +=
+              static_cast<unsigned long long>(ensure_blocks(kv, p, std::min(snap.pos, p + kKvBlockRows), s));
+        DOLI_CUDA_CHECK(cudaMemcpyAsync(kv.d_table, kv.table.data(), kv.table.size() * sizeof(void*),
+                                        cudaMemcpyHostToDevice, s));
+        kv.dirty = false;
+      }
+    }
+    const auto& blob = snap.blobs[si];
+    std::size_t at = 0;
+    for_regions(hp, key_bytes, S, snap.caches, snap.pos, [&](void* p, std::size_t b) {
+      DOLI_CUDA_CHECK(cudaMemcpyAsync(p, blob.data() + at, b, cudaMemcpyDefault, s));
+      at += b;
+    });
+    DOLI_CUDA_CHECK(cudaStreamSynchronize(s));
+  }
+  im.verify_pending = false;
+  im.rewind_to(snap.caches ? 0 : snap.pos);
+  im.toks = snap.toks;
+  n_past_ = snap.pos;
 }
 
 }  // namespace doli::qwen4

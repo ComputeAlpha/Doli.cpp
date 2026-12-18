@@ -55,6 +55,22 @@ struct GenerateOptions {
   std::function<void(std::vector<std::int32_t>& ids, std::vector<float>& logprobs)> constrain;
   // Told about every picked token (after constrain), in order.
   std::function<void(std::int32_t)> accept;
+  // Prompt positions worth a rewind point (the end of the system prompt and
+  // tool list), for sessions that take snapshots.
+  std::vector<std::int64_t> snapshot_at;
+};
+
+// Rewind points and parked sessions (spec qwen4 8.2, 8.3), used with
+// sessions that can save their state (DecodeSession::snapshot, park); with
+// others the generator keeps only append-style prefix reuse.
+struct SessionCacheOptions {
+  int ring = 16;                       // snapshots kept for the resident sequence
+  std::int64_t snapshot_every = 8192;  // prompt positions between snapshots in long prefills
+  std::size_t park_budget = std::size_t{8} << 30;
+  int park_max = 4;
+  // The resident sequence is parked when a request keeps less than half of
+  // it and it holds at least this many tokens.
+  std::int64_t park_min_tokens = 512;
 };
 
 struct RunRecord {
@@ -73,6 +89,12 @@ struct RunRecord {
   std::string stop_reason;  // "stop", "length", "cancelled", "context"
   double prefill_ms = 0, generate_ms = 0;
   std::int64_t reused = 0;  // prompt tokens taken from the session (not prefilled)
+  // Where they came from: "" (none), "resident" (appended), "snapshot" (a
+  // rewind point), "parked" (a parked sequence).
+  std::string reuse_from;
+  // Positions where the prefill was cut to take a snapshot; replay cuts at
+  // the same places so chunk shapes match.
+  std::vector<std::int64_t> prefill_splits;
   // Images in the prompt: position, rows and key. A record with images
   // cannot be replayed from the record alone.
   struct Image {
@@ -90,7 +112,7 @@ class Generator {
   // drafter may be null (plain steps). recorder may be null (no telemetry
   // export); with one, the session should have Options::telemetry.
   Generator(graph::DecodeSession& session, mtp::Drafter* drafter, mtp::SpecOptions spec = {},
-            telemetry::Recorder* recorder = nullptr);
+            telemetry::Recorder* recorder = nullptr, SessionCacheOptions cache = {});
 
   // Generates after `prompt`. on_token sees each emitted token; returning
   // false stops the run (cancellation; prefer GenerateOptions::cancelled,
@@ -109,11 +131,25 @@ class Generator {
   // Tokens the session holds, as far as the generator knows (empty after a
   // reset or when unknown).
   const std::vector<std::int32_t>& resident() const noexcept { return resident_; }
-  // Forgets the session's contents (call after the session was rebuilt).
+  // Forgets the session's contents, rewind points and parked sequences
+  // (call after the session was rebuilt).
   void forget() noexcept {
-    resident_.clear();
-    resident_images_.clear();
+    drop_resident();
+    parked_.clear();
   }
+
+  struct CacheStats {
+    int snapshots = 0, parked = 0;
+    std::size_t snapshot_bytes = 0, parked_bytes = 0;
+  };
+  CacheStats cache_stats() const;
+
+  // The draft-and-verify loop's measurements (spec qwen4 8.4).
+  const mtp::SpecStats& spec_stats() const noexcept { return spec_.stats(); }
+  // Whether the drafter pays for its memory: false once enough rounds were
+  // measured and plain steps stay the fastest (the engine then reports
+  // that the drafter should be off at the next start).
+  bool drafter_pays() const { return spec_.stats().rounds < 256 || spec_.best_length() > 0; }
 
  private:
   static std::pair<std::vector<std::int32_t>, std::vector<float>> top_candidates(
@@ -122,11 +158,38 @@ class Generator {
                            const std::vector<std::int32_t>& history, int candidates) const;
   void export_frames(const mtp::Speculator::Round& r, std::int64_t round_index);
 
+  // A rewind point of the resident sequence, with the top candidates of the
+  // next position when the prefill ended there.
+  struct Point {
+    std::unique_ptr<graph::DecodeSession::Snapshot> snap;
+    std::vector<std::int32_t> ids;
+    std::vector<float> logprobs;
+    std::uint64_t used = 0;
+  };
+  struct Parked {
+    std::vector<std::int32_t> tokens;
+    std::vector<RunRecord::Image> images;
+    std::unique_ptr<graph::DecodeSession::Snapshot> snap;
+    std::uint64_t used = 0;
+  };
+  void drop_resident() noexcept {
+    resident_.clear();
+    resident_images_.clear();
+    ring_.clear();
+  }
+  void take_point(std::vector<float>* logits);
+  void park_resident();
+
   graph::DecodeSession& s_;
   mtp::Speculator spec_;
   telemetry::Recorder* rec_;
+  SessionCacheOptions cache_;
   std::vector<std::int32_t> resident_;
   std::vector<RunRecord::Image> resident_images_;  // images inside resident_
+  std::vector<Point> ring_;
+  std::vector<Parked> parked_;
+  std::uint64_t clock_ = 0;
+  bool snapshots_ = true;  // false once the session returned no snapshot
 };
 
 }  // namespace doli::runtime

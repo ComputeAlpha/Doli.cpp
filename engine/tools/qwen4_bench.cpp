@@ -19,6 +19,12 @@
 //            and top-1 agreement; apart below and above 2,048 positions (the
 //            indexer selects only beyond).
 //
+//   spec     --mtp FILE --spec N[,N...]: greedy generation on three chat
+//            prompts (code, a summary of the docs, prose) with draft length
+//            N (0: plain steps, -1: adaptive), --spec-tokens tokens each:
+//            tokens/s, acceptance and tokens per round; every run must emit
+//            the plain run's tokens.
+//
 //   doli-bench <qwen4.gguf> [--mode 64k|256k|1m] [--ctx N] [--fill 0,32768,...]
 //              [--tokens N] [--prefill N] [--passkey N[,F,...]] [--device N]...
 //              [--cold t3|t2] [--budget-mib N]... [--vram-rows N] [--kv f16|q8|nvfp4] [--idx f16|fp8] [--usage FILE]
@@ -51,7 +57,9 @@
 #include "graph/qwen4/engine.h"
 #include "graph/qwen4/fast_cpu_session.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/mtp_drafter.h"
 #include "graph/qwen4/runtime.h"
+#include "mtp/speculative.h"
 #include "tokenizer/qwen4_chat.h"
 #include "tokenizer/tokenizer.h"
 
@@ -179,6 +187,9 @@ int run_qwen4_bench(int argc, char** argv) {
   std::string devices = "auto";
   bool mode_set = false, history = false, decode_text = false;
   int threads = 0, ubatch_arg = 0;
+  std::string mtp_path;
+  std::vector<std::int64_t> spec;
+  int spec_tokens = 256;
   for (int i = 1; i < argc; ++i) {
     const std::string s = argv[i];
     auto next = [&]() -> std::string {
@@ -255,6 +266,12 @@ int run_qwen4_bench(int argc, char** argv) {
       together = true;
     } else if (s == "--ab-tokens") {
       ab_tokens = std::stoll(next());
+    } else if (s == "--mtp") {
+      mtp_path = next();
+    } else if (s == "--spec") {
+      spec = int_list(next());
+    } else if (s == "--spec-tokens") {
+      spec_tokens = std::stoi(next());
     } else if (!s.empty() && s[0] == '-') {
       std::cerr << "unknown option " << s << "\n";
       return 2;
@@ -262,7 +279,12 @@ int run_qwen4_bench(int argc, char** argv) {
       model_path = s;
     }
   }
-  if (fills.empty() && prefill == 0 && passkey == 0 && ab.empty() && prefill_at.empty()) fills = {0};
+  if (fills.empty() && prefill == 0 && passkey == 0 && ab.empty() && prefill_at.empty() && spec.empty())
+    fills = {0};
+  if (std::any_of(spec.begin(), spec.end(), [](std::int64_t n) { return n != 0; }) && mtp_path.empty()) {
+    std::cerr << "--spec with drafts needs --mtp FILE\n";
+    return 2;
+  }
   if (!ab.empty()) {
     // The reference session in F16, room for a second session beside it.
     eo.kv = "f16";
@@ -282,6 +304,13 @@ int run_qwen4_bench(int argc, char** argv) {
 
   const auto file = doli::gguf::GgufFile::open(model_path);
   const auto model = q4::Model::load(file);
+  std::unique_ptr<doli::gguf::GgufFile> mtp_file;
+  std::unique_ptr<q4::MtpWeights> mtp;
+  if (!mtp_path.empty()) {
+    mtp_file = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(mtp_path));
+    mtp = std::make_unique<q4::MtpWeights>(q4::MtpWeights::load(*mtp_file, model.hp));
+    eo.mtp = mtp.get();
+  }
   const auto tok = doli::tok::Tokenizer::from_gguf(file);
   const auto t_load = Clock::now();
   // --device N (repeatable) names the cards in pipeline order.
@@ -461,6 +490,98 @@ int run_qwen4_bench(int argc, char** argv) {
     dec_out.push_back(std::move(d));
   }
   rec.set("decode", std::move(dec_out));
+  int missing = 0;
+
+  // --- Speculative decoding with the MTP block ----------------------------------
+  if (!spec.empty()) {
+    if (!engine) {
+      std::cerr << "--spec needs a GPU configuration\n";
+      return 2;
+    }
+    auto& cs = engine->session();
+    const auto eos = tok.find("<|im_end|>").value_or(tok.eos());
+    std::string docs = docs_text();
+    {
+      const auto ids = tok.encode(docs, false);
+      docs = tok.decode(std::vector<std::int32_t>(ids.begin(), ids.begin() + std::min<std::size_t>(ids.size(), 1500)));
+    }
+    const std::vector<std::pair<std::string, std::string>> prompts{
+        {"code", "Write a C++17 function that splits one line of CSV into fields, handling quoted fields with "
+                 "embedded commas and doubled quotes. Add short comments and a small usage example."},
+        {"summary", "Summarise the following text in about 200 words.\n\n" + docs},
+        {"prose", "Explain how a hash table resolves collisions. Compare chaining with open addressing and say "
+                  "when each is the better choice."}};
+    json::Array spec_out;
+    const auto greedy = [](const graph_topk& t) { return t.ids[0]; };
+    const auto final = [&](std::int32_t t) { return t == eos; };
+    for (const auto& [pname, text] : prompts) {
+      json::Value msg{json::Object{}};
+      msg.set("role", "user");
+      msg.set("content", text);
+      json::Value messages{json::Array{}};
+      messages.push_back(msg);
+      doli::tok::Qwen4ChatOptions co;
+      co.reasoning_effort = "off";
+      co.enable_thinking = false;
+      const auto ids = doli::tok::encode_qwen4_chat(tok, messages, co);
+      std::vector<std::int32_t> plain_out;
+      double plain_tps = 0;
+      for (const auto n : spec) {
+        cs.reset();
+        std::unique_ptr<q4::MtpDrafter> drafter;
+        if (n != 0) drafter = std::make_unique<q4::MtpDrafter>(cs);
+        doli::mtp::SpecOptions so;
+        so.fixed = n >= 0 ? static_cast<int>(n) : -1;
+        doli::mtp::Speculator sp(cs, drafter.get(), so);
+        auto logits = cs.decode(ids);
+        std::vector<std::int32_t> out{
+            static_cast<std::int32_t>(std::max_element(logits.begin(), logits.end()) - logits.begin())};
+        const auto t0 = Clock::now();
+        while (static_cast<int>(out.size()) < spec_tokens && out.back() != eos) {
+          const auto o = sp.next(out.back(), greedy, final);
+          out.insert(out.end(), o.begin(), o.end());
+        }
+        const double secs = since(t0);
+        if (static_cast<int>(out.size()) > spec_tokens) out.resize(static_cast<std::size_t>(spec_tokens));
+        // The first token came from the prompt's logits.
+        const double tps = double(out.size() - 1) / secs;
+        const auto& st = sp.stats();
+        bool same = true;
+        if (n == 0 || plain_out.empty()) {
+          if (n == 0) {
+            plain_out = out;
+            plain_tps = tps;
+          }
+        } else {
+          same = out == plain_out;
+        }
+        std::printf("spec %s, draft %s: %zu tokens, %.1f tok/s%s, acceptance %.3f, %.2f tokens per round, best "
+                    "length %d%s\n",
+                    pname.c_str(), n < 0 ? "adaptive" : std::to_string(n).c_str(), out.size(), tps,
+                    plain_tps > 0 && n != 0 ? (" (" + std::to_string(tps / plain_tps).substr(0, 4) + "x)").c_str() : "",
+                    st.acceptance(), st.rounds ? double(st.emitted) / double(st.rounds) : 1.0, sp.best_length(),
+                    same ? "" : ", OUTPUT DIFFERS FROM PLAIN");
+        if (!same) ++missing;
+        if (n != 0) {
+          std::printf("    draft %.2f ms, verify %.2f ms per round; round cost by length:", st.draft_ms, st.verify_ms);
+          for (int k = 0; k <= doli::mtp::kMaxDraft; ++k)
+            if (st.cost_ms[static_cast<std::size_t>(k)] > 0) std::printf(" %d: %.2f ms", k, st.cost_ms[static_cast<std::size_t>(k)]);
+          std::printf("\n");
+        }
+        std::fflush(stdout);
+        json::Value r{json::Object{}};
+        r.set("prompt", pname);
+        r.set("draft", n);
+        r.set("tokens", static_cast<std::int64_t>(out.size()));
+        r.set("tok_s", tps);
+        r.set("acceptance", st.acceptance());
+        r.set("tokens_per_round", st.rounds ? double(st.emitted) / double(st.rounds) : 1.0);
+        r.set("same_as_plain", same);
+        spec_out.push_back(std::move(r));
+      }
+    }
+    rec.set("spec", std::move(spec_out));
+  }
 
   // --- Prefill rate at depth: one ubatch chunk after a timing fill ---------------
   if (!prefill_at.empty()) {
@@ -514,7 +635,6 @@ int run_qwen4_bench(int argc, char** argv) {
   }
 
   // --- Passkeys ----------------------------------------------------------------
-  int missing = 0;
   if (passkey > 0) {
     const std::string text = filler();
     const auto chunk = tok.encode(text, false);

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <numeric>
 #include <stdexcept>
+#include <tuple>
 
 #include "common/json.h"
 
@@ -63,6 +64,12 @@ std::string RunRecord::to_json() const {
   r.set("prefill_ms", prefill_ms);
   r.set("generate_ms", generate_ms);
   r.set("reused", reused);
+  if (!reuse_from.empty()) r.set("reuse_from", reuse_from);
+  if (!prefill_splits.empty()) {
+    json::Array a;
+    for (const auto p : prefill_splits) a.push_back(p);
+    r.set("prefill_splits", a);
+  }
   if (!images.empty()) {
     json::Array ims;
     for (const auto& im : images) {
@@ -107,6 +114,9 @@ RunRecord RunRecord::from_json(std::string_view text) {
   o.prefill_ms = r.at("prefill_ms").as_double();
   o.generate_ms = r.at("generate_ms").as_double();
   if (const auto* v = r.find("reused")) o.reused = v->as_int();
+  if (const auto* v = r.find("reuse_from")) o.reuse_from = v->as_string();
+  if (const auto* v = r.find("prefill_splits"))
+    for (const auto& p : v->as_array()) o.prefill_splits.push_back(p.as_int());
   if (const auto* v = r.find("images")) {
     for (const auto& im : v->as_array()) {
       o.images.push_back({im.at("pos").as_int(), im.at("rows").as_int(), im.at("key").as_string()});
@@ -116,14 +126,76 @@ RunRecord RunRecord::from_json(std::string_view text) {
 }
 
 Generator::Generator(graph::DecodeSession& session, mtp::Drafter* drafter,
-                     mtp::SpecOptions spec, telemetry::Recorder* recorder)
+                     mtp::SpecOptions spec, telemetry::Recorder* recorder, SessionCacheOptions cache)
     : s_(session),
       spec_(session, drafter,
             [&] {
               spec.top_k = std::max(spec.top_k, 1);
               return spec;
             }()),
-      rec_(recorder) {}
+      rec_(recorder),
+      cache_(cache) {}
+
+Generator::CacheStats Generator::cache_stats() const {
+  CacheStats c;
+  for (const auto& p : ring_) {
+    ++c.snapshots;
+    c.snapshot_bytes += p.snap->bytes();
+  }
+  for (const auto& p : parked_) {
+    ++c.parked;
+    c.parked_bytes += p.snap->bytes();
+  }
+  return c;
+}
+
+// A rewind point at the session's position; `logits` (the last position's,
+// when the prefill ended here) keeps its top candidates for a request that
+// ends at the same place.
+void Generator::take_point(std::vector<float>* logits) {
+  if (!snapshots_ || cache_.ring <= 0) return;
+  auto snap = s_.snapshot();
+  if (!snap) {
+    snapshots_ = false;
+    return;
+  }
+  Point pt;
+  pt.snap = std::move(snap);
+  pt.used = ++clock_;
+  if (logits && !logits->empty()) std::tie(pt.ids, pt.logprobs) = top_candidates(*logits, graph::kMaxTopK);
+  // One point per position (the newer replaces it), then the least recently
+  // used beyond the ring's size.
+  const auto pos = pt.snap->position();
+  ring_.erase(std::remove_if(ring_.begin(), ring_.end(), [&](const Point& q) { return q.snap->position() == pos; }),
+              ring_.end());
+  ring_.push_back(std::move(pt));
+  while (static_cast<int>(ring_.size()) > cache_.ring) {
+    auto lru = std::min_element(ring_.begin(), ring_.end(), [](const Point& a, const Point& b) { return a.used < b.used; });
+    ring_.erase(lru);
+  }
+}
+
+// Copies the resident sequence (caches included) to host memory, within the
+// parking budget; the least recently used parked sequences make room.
+void Generator::park_resident() {
+  if (resident_.empty() || static_cast<std::int64_t>(resident_.size()) < cache_.park_min_tokens ||
+      cache_.park_max <= 0 || static_cast<std::int64_t>(resident_.size()) != s_.n_past())
+    return;
+  auto snap = s_.park();
+  if (!snap || snap->bytes() > cache_.park_budget) return;
+  auto total = [&] {
+    std::size_t n = 0;
+    for (const auto& p : parked_) n += p.snap->bytes();
+    return n;
+  };
+  while (!parked_.empty() &&
+         (static_cast<int>(parked_.size()) >= cache_.park_max || total() + snap->bytes() > cache_.park_budget)) {
+    auto lru = std::min_element(parked_.begin(), parked_.end(),
+                                [](const Parked& a, const Parked& b) { return a.used < b.used; });
+    parked_.erase(lru);
+  }
+  parked_.push_back({resident_, resident_images_, std::move(snap), ++clock_});
+}
 
 // The first token comes from the prompt's last logits, restricted to the
 // same number of candidates the later positions offer.
@@ -220,44 +292,134 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
     end_img = im.pos + im.rows;
     rec.images.push_back({im.pos, im.rows, im.key});
   }
-  std::size_t lcp = 0;
-  if (o.reuse_prefix && !resident_.empty() &&
-      static_cast<std::int64_t>(resident_.size()) == s_.n_past()) {
-    while (lcp < resident_.size() && lcp < prompt.size() && resident_[lcp] == prompt[lcp]) ++lcp;
-    // Placeholder ids match for any image: the common prefix ends at the
-    // first resident image that is not the same image at the same place.
-    for (const auto& ri : resident_images_) {
+  // Common prefix of a held sequence and the prompt. Placeholder ids match
+  // for any image: it ends at the first held image that is not the same
+  // image at the same place.
+  auto common = [&](const std::vector<std::int32_t>& held, const std::vector<RunRecord::Image>& held_images) {
+    std::size_t lcp = 0;
+    while (lcp < held.size() && lcp < prompt.size() && held[lcp] == prompt[lcp]) ++lcp;
+    for (const auto& ri : held_images) {
       if (ri.pos >= static_cast<std::int64_t>(lcp)) break;
       const bool same = std::any_of(o.images.begin(), o.images.end(), [&](const InputImage& im) {
         return im.pos == ri.pos && im.rows == ri.rows && !im.key.empty() && im.key == ri.key;
       });
-      if (!same) {
-        lcp = static_cast<std::size_t>(ri.pos);
-        break;
-      }
+      if (!same) return static_cast<std::size_t>(ri.pos);
     }
-  }
-  const bool reuse = lcp > 0 && lcp == resident_.size() && lcp < prompt.size();
-  // Rows of the images that are prefilled, relative to the first prefilled token.
-  auto rows_from = [&](std::int64_t first) {
-    std::vector<graph::Session::InputRows> rows;
-    for (const auto& im : o.images) {
-      if (im.pos + im.rows <= first) continue;
-      if (im.pos < first) throw std::logic_error("prefix reuse split an image");
-      rows.push_back({im.pos - first, im.rows, im.embd});
-    }
-    return rows;
+    return lcp;
   };
+  // A position inside one of the prompt's images cannot start a prefill.
+  auto inside_image = [&](std::int64_t p) {
+    return std::any_of(o.images.begin(), o.images.end(),
+                       [&](const InputImage& im) { return p > im.pos && p < im.pos + im.rows; });
+  };
+  const auto n_prompt = static_cast<std::int64_t>(prompt.size());
+  // resident_ holds the tokens of positions [0, resident_.size()); after a
+  // run that ended inside a round the session may hold a few more, which
+  // rules out appending but not a rewind point.
+  if (static_cast<std::int64_t>(resident_.size()) > s_.n_past()) drop_resident();
+  const bool exact_resident = static_cast<std::int64_t>(resident_.size()) == s_.n_past();
+
+  // The longest usable prefix: the resident sequence (appending, or from a
+  // rewind point at or before the divergence), or a parked sequence that
+  // the prompt extends. A point at the prompt's end needs its candidates.
+  enum class From { kNone, kResident, kPoint, kParked } from = From::kNone;
+  std::int64_t start = 0;
+  Point* point = nullptr;
+  std::size_t parked_i = 0;
+  if (o.reuse_prefix) {
+    const std::size_t lcp = resident_.empty() ? 0 : common(resident_, resident_images_);
+    if (exact_resident && lcp > 0 && lcp == resident_.size() && static_cast<std::int64_t>(lcp) < n_prompt) {
+      from = From::kResident;
+      start = static_cast<std::int64_t>(lcp);
+    }
+    for (auto& pt : ring_) {
+      const auto q = pt.snap->position();
+      if (q <= start || q > static_cast<std::int64_t>(lcp) || inside_image(q) || !s_.can_restore(*pt.snap)) continue;
+      if (q == n_prompt && pt.ids.empty()) continue;
+      from = From::kPoint;
+      start = q;
+      point = &pt;
+    }
+    for (std::size_t k = 0; k < parked_.size(); ++k) {
+      const auto& pk = parked_[k];
+      const auto q = static_cast<std::int64_t>(pk.tokens.size());
+      if (q <= start || q >= n_prompt || common(pk.tokens, pk.images) != pk.tokens.size() || inside_image(q)) continue;
+      from = From::kParked;
+      start = q;
+      parked_i = k;
+    }
+    // A switch away from most of the resident sequence parks it first
+    // (a sub-agent sharing only the system prompt keeps the main loop).
+    if (from != From::kResident && lcp * 2 < resident_.size()) park_resident();
+  }
+
   const auto t0 = Clock::now();
   std::vector<float> logits;
-  if (reuse) {
-    const auto rows = rows_from(static_cast<std::int64_t>(lcp));
-    logits = s_.decode_with_rows(std::span<const std::int32_t>(prompt).subspan(lcp), rows);
-    rec.reused = static_cast<std::int64_t>(lcp);
-  } else {
-    spec_.reset();
-    const auto rows = rows_from(0);
-    logits = s_.decode_with_rows(prompt, rows);
+  bool have_first = false;
+  std::vector<std::int32_t> first_ids;
+  std::vector<float> first_l;
+  switch (from) {
+    case From::kResident:
+      rec.reuse_from = "resident";
+      break;
+    case From::kPoint:
+      s_.restore(*point->snap);
+      point->used = ++clock_;
+      if (start == n_prompt) {
+        have_first = true;
+        first_ids = point->ids;
+        first_l = point->logprobs;
+      }
+      // Later points belong to the abandoned continuation.
+      ring_.erase(std::remove_if(ring_.begin(), ring_.end(),
+                                 [&](const Point& q) { return q.snap->position() > start; }),
+                  ring_.end());
+      rec.reuse_from = "snapshot";
+      break;
+    case From::kParked: {
+      auto pk = std::move(parked_[parked_i]);
+      parked_.erase(parked_.begin() + static_cast<std::ptrdiff_t>(parked_i));
+      ring_.clear();
+      s_.restore(*pk.snap);
+      rec.reuse_from = "parked";
+      break;
+    }
+    case From::kNone:
+      ring_.clear();
+      spec_.reset();
+      break;
+  }
+  rec.reused = start;
+  // Prefill from `start`, cut at rewind points (every snapshot_every
+  // positions and the caller's, never inside an image), each taken as the
+  // prefill passes; the last at the prompt's end keeps its candidates.
+  if (!have_first) {
+    std::vector<std::int64_t> cuts;
+    if (snapshots_ && cache_.ring > 0) {
+      if (cache_.snapshot_every > 0)
+        for (std::int64_t q = (start / cache_.snapshot_every + 1) * cache_.snapshot_every; q < n_prompt;
+             q += cache_.snapshot_every)
+          cuts.push_back(q);
+      for (const auto q : o.snapshot_at)
+        if (q > start && q < n_prompt) cuts.push_back(q);
+      std::sort(cuts.begin(), cuts.end());
+      cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+      cuts.erase(std::remove_if(cuts.begin(), cuts.end(), inside_image), cuts.end());
+    }
+    cuts.push_back(n_prompt);
+    std::int64_t a = start;
+    for (const auto b : cuts) {
+      std::vector<graph::Session::InputRows> rows;
+      for (const auto& im : o.images)
+        if (im.pos >= a && im.pos + im.rows <= b) rows.push_back({im.pos - a, im.rows, im.embd});
+      logits = s_.decode_with_rows(std::span<const std::int32_t>(prompt).subspan(static_cast<std::size_t>(a),
+                                                                                 static_cast<std::size_t>(b - a)),
+                                   rows);
+      if (b < n_prompt) rec.prefill_splits.push_back(b);
+      resident_.assign(prompt.begin(), prompt.begin() + b);
+      take_point(&logits);
+      a = b;
+    }
   }
   resident_ = prompt;
   resident_images_ = rec.images;
@@ -266,8 +428,15 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
   const auto t1 = Clock::now();
   std::int32_t last;
   {
-    auto [ids, l] = top_candidates(logits, o.candidates);
-    last = choose(std::move(ids), std::move(l));
+    if (have_first) {
+      const auto n = std::min<std::size_t>(first_ids.size(), static_cast<std::size_t>(o.candidates));
+      first_ids.resize(n);
+      first_l.resize(n);
+      last = choose(std::move(first_ids), std::move(first_l));
+    } else {
+      auto [ids, l] = top_candidates(logits, o.candidates);
+      last = choose(std::move(ids), std::move(l));
+    }
   }
   rec.output.push_back(last);
   rec.stop_reason = "length";
@@ -326,10 +495,13 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
   rec.generate_ms = ms_since(t1);
   if (exact) {
     resident_.insert(resident_.end(), rec.output.begin(), rec.output.end() - 1);
-    if (static_cast<std::int64_t>(resident_.size()) != s_.n_past()) forget();
-  } else {
-    forget();
+    if (static_cast<std::int64_t>(resident_.size()) != s_.n_past()) {
+      drop_resident();
+    } else if (resident_.size() > prompt.size()) {
+      take_point(nullptr);  // the end of the turn
+    }
   }
+  // Otherwise resident_ stays the prompt: its rewind points remain usable.
   if (rec_) rec_->flush();
   return rec;
 }
@@ -351,7 +523,17 @@ std::vector<std::int32_t> Generator::replay(const RunRecord& rec,
     return tok;
   };
   spec_.reset();
-  const auto logits = s_.decode(rec.prompt);
+  std::vector<float> logits;
+  {
+    std::int64_t a = 0;
+    auto cuts = rec.prefill_splits;
+    cuts.push_back(static_cast<std::int64_t>(rec.prompt.size()));
+    for (const auto b : cuts) {
+      logits = s_.decode(std::span<const std::int32_t>(rec.prompt).subspan(static_cast<std::size_t>(a),
+                                                                           static_cast<std::size_t>(b - a)));
+      a = b;
+    }
+  }
   std::vector<std::int32_t> out;
   std::int32_t last = first_token(logits, smp, history, rec.candidates);
   history.push_back(last);

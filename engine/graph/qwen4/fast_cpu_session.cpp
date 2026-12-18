@@ -68,6 +68,30 @@ struct FastCpuSession::Impl {
   Buf scores_attn;  // decode: attention weights [kSmallT][n_head][max_sel]
   Buf logits_r, wsel, gs, us, ds;
   std::vector<int> sel_e;
+
+  // Snapshot validity, as the CUDA session's: floors[e] is the position the
+  // session went back to when epoch e ended.
+  std::uint64_t epoch = 0;
+  std::vector<i64> floors;
+  void rewind_to(i64 p) {
+    floors.push_back(p);
+    ++epoch;
+  }
+};
+
+class FastCpuSession::SessionSnapshot final : public graph::DecodeSession::Snapshot {
+ public:
+  std::int64_t position() const noexcept override { return pos; }
+  std::size_t bytes() const noexcept override { return total; }
+
+  const FastCpuSession* owner = nullptr;
+  i64 pos = 0;
+  std::uint64_t epoch = 0;
+  bool caches = false;
+  std::vector<std::int32_t> toks;
+  std::vector<float> f32;                   // states, histories, in layer order
+  std::vector<std::uint16_t> f16;           // with caches: rows below pos
+  std::size_t total = 0;
 };
 
 FastCpuSession::FastCpuSession(const Model& model, cpu::ThreadPool& pool, Options options)
@@ -150,6 +174,7 @@ void FastCpuSession::reset() {
   }
   std::fill(impl_->ple_hist.begin(), impl_->ple_hist.end(), 0.0f);
   impl_->toks.clear();
+  impl_->rewind_to(0);
 }
 
 std::size_t FastCpuSession::cache_bytes(const HParams& hp, std::int64_t max_ctx) {
@@ -241,12 +266,99 @@ graph::TopK FastCpuSession::step(std::int32_t token, int k) {
   return out;
 }
 
+namespace {
+
+// The regions a snapshot holds, in a fixed order: f32 (recurrent state and
+// convolution history per GDN layer, then the n-gram history) and, with
+// caches, f16 (each QSA layer's K, V and raw indexer rows below pos, and
+// its pooled keys of the blocks complete there).
+template <class Im, class F32, class F16>
+void for_regions(const HParams& hp, Im& im, bool caches, i64 pos, F32&& f32, F16&& f16) {
+  for (auto& L : im.layers) {
+    if (!L.conv.empty()) {
+      f32(L.conv.data(), L.conv.size());
+      f32(L.state.data(), L.state.size());
+    } else if (caches) {
+      f16(L.k.data(), sz(pos * hp.n_embd_kv()));
+      f16(L.v.data(), sz(pos * hp.n_embd_kv()));
+      f16(L.idx_raw.data(), sz(pos * hp.idx_dim));
+      f16(L.idx_pool.data(), sz(pos / hp.kpool * hp.idx_dim));
+    }
+  }
+  f32(im.ple_hist.data(), im.ple_hist.size());
+}
+
+}  // namespace
+
+std::unique_ptr<FastCpuSession::SessionSnapshot> FastCpuSession::save(bool caches) {
+  Impl& im = *impl_;
+  auto snap = std::make_unique<SessionSnapshot>();
+  snap->owner = this;
+  snap->pos = n_past_;
+  snap->epoch = im.epoch;
+  snap->caches = caches;
+  snap->toks = im.toks;
+  std::size_t n32 = 0, n16 = 0;
+  for_regions(model_.hp, im, caches, n_past_, [&](float*, std::size_t n) { n32 += n; },
+              [&](std::uint16_t*, std::size_t n) { n16 += n; });
+  snap->f32.resize(n32);
+  snap->f16.resize(n16);
+  n32 = n16 = 0;
+  for_regions(
+      model_.hp, im, caches, n_past_,
+      [&](float* p, std::size_t n) {
+        std::memcpy(snap->f32.data() + n32, p, n * sizeof(float));
+        n32 += n;
+      },
+      [&](std::uint16_t* p, std::size_t n) {
+        std::memcpy(snap->f16.data() + n16, p, n * sizeof(std::uint16_t));
+        n16 += n;
+      });
+  snap->total = n32 * sizeof(float) + n16 * sizeof(std::uint16_t) + snap->toks.size() * sizeof(std::int32_t);
+  return snap;
+}
+
+std::unique_ptr<graph::DecodeSession::Snapshot> FastCpuSession::snapshot() { return save(false); }
+std::unique_ptr<graph::DecodeSession::Snapshot> FastCpuSession::park() { return save(true); }
+
+bool FastCpuSession::can_restore(const Snapshot& base) const {
+  const auto* snap = dynamic_cast<const SessionSnapshot*>(&base);
+  if (!snap || snap->owner != this) return false;
+  if (snap->caches) return true;
+  const Impl& im = *impl_;
+  for (std::uint64_t e = snap->epoch; e < im.epoch; ++e)
+    if (snap->pos > im.floors[sz(static_cast<i64>(e))]) return false;
+  return snap->pos <= n_past_;
+}
+
+void FastCpuSession::restore(const Snapshot& base) {
+  if (!can_restore(base))
+    throw std::logic_error("qwen4 FastCpuSession: the snapshot is not this session's or its positions were rewritten");
+  const auto& snap = static_cast<const SessionSnapshot&>(base);
+  Impl& im = *impl_;
+  std::size_t n32 = 0, n16 = 0;
+  for_regions(
+      model_.hp, im, snap.caches, snap.pos,
+      [&](float* p, std::size_t n) {
+        std::memcpy(p, snap.f32.data() + n32, n * sizeof(float));
+        n32 += n;
+      },
+      [&](std::uint16_t* p, std::size_t n) {
+        std::memcpy(p, snap.f16.data() + n16, n * sizeof(std::uint16_t));
+        n16 += n;
+      });
+  im.toks = snap.toks;
+  n_past_ = snap.pos;
+  frames_.clear();
+  im.rewind_to(snap.caches ? 0 : snap.pos);
+}
+
 std::vector<graph::TopK> FastCpuSession::verify(std::span<const std::int32_t>, int) {
-  throw std::logic_error("qwen4 FastCpuSession: verify comes with the MTP drafter (Q5)");
+  throw std::logic_error("qwen4 FastCpuSession: no verify (no CPU drafter)");
 }
 
 void FastCpuSession::commit(int) {
-  throw std::logic_error("qwen4 FastCpuSession: commit comes with the MTP drafter (Q5)");
+  throw std::logic_error("qwen4 FastCpuSession: no commit (no CPU drafter)");
 }
 
 std::vector<float> FastCpuSession::decode(std::span<const std::int32_t> tokens, bool all_logits) {

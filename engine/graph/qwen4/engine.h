@@ -57,6 +57,10 @@ class Engine {
     CpuExperts::Precision t3_precision = CpuExperts::Precision::kF32;
     bool selection_stats = false;
     bool count_routing = false;
+    // The MTP block (spec 8.4), on the head card with all its experts; its
+    // weights and cache come out of the expert budget. Must outlive the
+    // engine. Null: no drafter.
+    const MtpWeights* mtp = nullptr;
   };
 
   Engine(const Model& model, Options options);

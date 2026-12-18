@@ -50,8 +50,10 @@ void hc_broadcast(const float* emb, i64 T, int hc, i64 n, float* res, cudaStream
 // out[t][c] = silu(sum_k w[c][k] * win[t + k][c]), win = the K-1 values in
 // `state` ([K-1][C], oldest first) followed by x[0..T) (x rows x_stride
 // apart, channels 0..C). The state is updated to the last K-1 inputs.
+// write_state false: the history is read but not advanced (speculative
+// verify; the kept tokens are applied later).
 void gdn_conv(const float* x, i64 x_stride, i64 T, i64 C, const float* w, int K, float* state,
-              float* out, cudaStream_t s);
+              float* out, cudaStream_t s, bool write_state = true);
 
 // L2 normalisation of n_heads heads of D values in each of T rows
 // (stride apart): x * 1/sqrt(n) / sqrt(mean(x^2) + eps/n), as ggml computes it.
@@ -64,8 +66,10 @@ void l2_norm_heads(float* x, i64 stride, i64 T, int n_heads, int D, float eps, c
 // S *= exp(g); delta = (v - S^T k) * sigmoid(beta); S += k delta^T;
 // o = S^T q / sqrt(D). state: [hv][D][D] stored transposed
 // (state[h][j][i] = S[i][j]). o: [T][hv * D].
+// write_state false: the state is read but left as it was (verify).
 void gdn_recurrence(const float* conv, i64 C, const float* ba, i64 T, int hk, int hv, int D,
-                    const float* dt_bias, const float* a, float* state, float* o, cudaStream_t s);
+                    const float* dt_bias, const float* a, float* state, float* o, cudaStream_t s,
+                    bool write_state = true);
 
 // o[t][h] = rms_norm(o[t][h]) * norm * sigmoid(z[t][h]) per head of D values.
 // z rows z_stride apart.

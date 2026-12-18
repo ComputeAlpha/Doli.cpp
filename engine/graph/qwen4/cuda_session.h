@@ -108,6 +108,9 @@ class CudaModel {
     // Prefill GEMMs take the activations at about f32 precision
     // (cuda::Weight::split_x). Off: rounded to FP16, as for Inkling.
     bool split_activations = true;
+    // The MTP block (head stage only; all its experts in VRAM). Must
+    // outlive this object.
+    const MtpWeights* mtp = nullptr;
   };
   // Copies the weights. `host` (and its GGUF file) must outlive this object.
   CudaModel(const Model& host, Options options);
@@ -117,6 +120,8 @@ class CudaModel {
   static std::size_t expert_bytes(const Model& m);
   // Device bytes of layers [l0, l1) (and the head) apart from routed experts.
   static std::size_t fixed_bytes(const Model& m, int l0, int l1, bool head);
+  // Device bytes of the MTP block.
+  static std::size_t mtp_bytes(const Model& m, const MtpWeights& mtp);
 
   const Model& host;
   int device = 0;
@@ -126,6 +131,14 @@ class CudaModel {
   std::vector<CudaLayer> layers;  // all n_layer; only [l0, l1) bound
   const float* out_hc_norm = nullptr;
   cuda::Weight out_hc_down, out_hc_up, output;
+  // MTP block (spec 8.4): its layer (index n_layer), the input projection
+  // and norms, and its own final mixer.
+  bool has_mtp = false;
+  CudaLayer mtp;
+  cuda::Weight mtp_eh_proj, mtp_hc_head_down, mtp_hc_head_up;
+  const float* mtp_enorm = nullptr;
+  const float* mtp_hnorm = nullptr;
+  const float* mtp_hc_head_norm = nullptr;
   bool split_activations = true;
   int cold_experts = 0;
   std::size_t device_bytes = 0;
@@ -160,7 +173,12 @@ class CudaSession final : public graph::DecodeSession {
     // from mapped host memory (T2), while the CPU (T3) takes the rest, so
     // the two finish a layer closer together. 0: all cold experts on the CPU.
     int t2_min_tokens = 0;
+    // Run the MTP block (the head stage's model must have it): its cache
+    // follows every committed token, and mtp_draft() proposes tokens.
+    bool mtp = false;
   };
+  // Longest verify() block (a draft of mtp::kMaxDraft plus the anchor).
+  static constexpr int kVerifyMax = 8;
   // Same stages as CpuSession::Trace (data copied to the host and, for
   // "l_out", back after the hook).
   using Trace = CpuSession::Trace;
@@ -182,6 +200,23 @@ class CudaSession final : public graph::DecodeSession {
   graph::TopK step(std::int32_t token, int k) override;
   std::vector<graph::TopK> verify(std::span<const std::int32_t> tokens, int k) override;
   void commit(int n_keep) override;
+  // Rewind points and parking (spec 8.2, 8.3). snapshot(): the recurrent
+  // state, the n-gram history, the indexer's partial block and the MTP's
+  // state (about 60 MiB, host memory); restoring it needs the caches to
+  // still hold the positions before it (the session checks: a rewind below
+  // a snapshot's position, then new tokens, invalidates it). park(): the
+  // same plus every cache row, restorable whatever ran since.
+  std::unique_ptr<Snapshot> snapshot() override;
+  std::unique_ptr<Snapshot> park() override;
+  void restore(const Snapshot& s) override;
+  bool can_restore(const Snapshot& s) const override;
+
+  // MTP drafting (Options::mtp): n tokens proposed greedily after `anchor`,
+  // the token at position n_past() (not yet run). Leaves the session's
+  // state as it was.
+  std::vector<std::int32_t> mtp_draft(std::int32_t anchor, int n);
+  bool has_mtp() const noexcept { return opt_.mtp; }
+
   void set_feature_sink(FeatureSink) override {}
   const float* features() const noexcept override { return nullptr; }
   int head_device() const noexcept override;
@@ -232,9 +267,11 @@ class CudaSession final : public graph::DecodeSession {
   struct Impl;
 
  private:
-  enum class Rows { kNone, kLast, kAll, kTopK };
+  enum class Rows { kNone, kLast, kAll, kTopK, kVerify };
   std::vector<float> forward(std::span<const std::int32_t> tokens, std::int64_t first, Rows rows,
-                             int top_k = 0, graph::TopK* top = nullptr);
+                             int top_k = 0, std::vector<graph::TopK>* top = nullptr);
+  class SessionSnapshot;
+  std::unique_ptr<SessionSnapshot> save(bool caches);
 
   std::vector<const CudaModel*> stages_;
   Options opt_;

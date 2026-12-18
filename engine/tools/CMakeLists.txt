@@ -50,7 +50,7 @@ doli_add_tool(doli-bench
   DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop doli::telemetry)
 if(DOLI_ENABLE_CUDA)
   target_sources(doli-bench PRIVATE qwen4_bench.cpp)
-  target_link_libraries(doli-bench PRIVATE doli::graph_qwen4)
+  target_link_libraries(doli-bench PRIVATE doli::graph_qwen4 doli::mtp)
 endif()
 target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 

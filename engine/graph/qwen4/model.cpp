@@ -28,6 +28,53 @@ std::vector<std::int64_t> int_array(const gguf::GgufFile& f, const char* k) {
   return *v;
 }
 
+// One layer's weights apart from the n-gram path.
+void bind_layer(const Binder& b, const HParams& hp, int il, bool recurrent, LayerWeights& L) {
+  const std::int64_t E = hp.n_embd, HW = hp.hc_width(), R = hp.hc_rank;
+  const std::int64_t D = hp.head_dim, H = hp.n_head, KV = hp.n_embd_kv();
+  const std::int64_t I = hp.idx_dim, C = hp.ssm_channels(), V = hp.ssm_v();
+  L.recurrent = recurrent;
+  L.hc_attn_norm = b.f32(blk(il, "hc_attn_norm.weight"), {HW});
+  L.hc_attn_down_inject = b.matrix(blk(il, "hc_attn_down_inject.weight"), HW, R + hp.hc);
+  L.hc_attn_up = b.matrix(blk(il, "hc_attn_up.weight"), R, HW);
+  L.hc_ffn_norm = b.f32(blk(il, "hc_ffn_norm.weight"), {HW});
+  L.hc_ffn_down_inject = b.matrix(blk(il, "hc_ffn_down_inject.weight"), HW, R + hp.hc);
+  L.hc_ffn_up = b.matrix(blk(il, "hc_ffn_up.weight"), R, HW);
+
+  if (L.recurrent) {
+    L.qkv_gate = b.matrix(blk(il, "attn_qkv_gate.weight"), E, C + V);
+    L.ssm_conv1d = b.f32(blk(il, "ssm_conv1d.weight"), {hp.ssm_conv, C});
+    L.ssm_dt_bias = b.f32(blk(il, "ssm_dt.bias"), {hp.ssm_v_heads});
+    L.ssm_a = b.f32(blk(il, "ssm_a"), {hp.ssm_v_heads});
+    L.ssm_beta_alpha = b.matrix(blk(il, "ssm_beta_alpha.weight"), E, 2 * hp.ssm_v_heads);
+    L.ssm_norm = b.f32(blk(il, "ssm_norm.weight"), {hp.ssm_dim});
+    L.ssm_out = b.matrix(blk(il, "ssm_out.weight"), V, E);
+    for (int h = 0; h < hp.ssm_v_heads; ++h) {
+      if (!(L.ssm_a[h] < 0.0f)) throw ModelError(blk(il, "ssm_a") + " must be negative (-exp(A_log))");
+    }
+  } else {
+    L.wq = b.matrix(blk(il, "attn_q.weight"), E, H * 2 * D);
+    L.wk = b.matrix(blk(il, "attn_k.weight"), E, KV);
+    L.wv = b.matrix(blk(il, "attn_v.weight"), E, KV);
+    L.wo = b.matrix(blk(il, "attn_output.weight"), H * D, E);
+    L.q_norm = b.f32(blk(il, "attn_q_norm.weight"), {D});
+    L.k_norm = b.f32(blk(il, "attn_k_norm.weight"), {D});
+    L.idx_q = b.matrix(blk(il, "indexer.q_proj.weight"), E, hp.idx_head * I);
+    L.idx_k = b.matrix(blk(il, "indexer.k_proj.weight"), E, I);
+    L.idx_q_norm = b.f32(blk(il, "indexer.q_norm.weight"), {I});
+    L.idx_k_norm = b.f32(blk(il, "indexer.k_norm.weight"), {I});
+  }
+
+  L.gate_inp = b.matrix(blk(il, "ffn_gate_inp.weight"), E, hp.n_expert);
+  L.gate_exps = b.matrix(blk(il, "ffn_gate_exps.weight"), E, hp.n_ff_exp, hp.n_expert);
+  L.up_exps = b.matrix(blk(il, "ffn_up_exps.weight"), E, hp.n_ff_exp, hp.n_expert);
+  L.down_exps = b.matrix(blk(il, "ffn_down_exps.weight"), hp.n_ff_exp, E, hp.n_expert);
+  L.gate_inp_shexp = b.f32(blk(il, "ffn_gate_inp_shexp.weight"), {E});
+  L.gate_shexp = b.matrix(blk(il, "ffn_gate_shexp.weight"), E, hp.n_ff_shexp);
+  L.up_shexp = b.matrix(blk(il, "ffn_up_shexp.weight"), E, hp.n_ff_shexp);
+  L.down_shexp = b.matrix(blk(il, "ffn_down_shexp.weight"), hp.n_ff_shexp, E);
+}
+
 }  // namespace
 
 const float* Model::own(const cpu::Weight& w) {
@@ -154,43 +201,10 @@ Model Model::load(const gguf::GgufFile& f) {
     m.ple_table = b.matrix("per_layer_token_embd.weight", hp.ple_head_dim, t->ne[1]);
   }
 
-  const std::int64_t D = hp.head_dim, H = hp.n_head, KV = hp.n_embd_kv();
-  const std::int64_t I = hp.idx_dim, C = hp.ssm_channels(), V = hp.ssm_v();
   m.layers.resize(static_cast<std::size_t>(hp.n_layer));
   for (int il = 0; il < hp.n_layer; ++il) {
     LayerWeights& L = m.layers[static_cast<std::size_t>(il)];
-    L.recurrent = hp.is_recurrent[static_cast<std::size_t>(il)];
-    L.hc_attn_norm = b.f32(blk(il, "hc_attn_norm.weight"), {HW});
-    L.hc_attn_down_inject = b.matrix(blk(il, "hc_attn_down_inject.weight"), HW, R + hp.hc);
-    L.hc_attn_up = b.matrix(blk(il, "hc_attn_up.weight"), R, HW);
-    L.hc_ffn_norm = b.f32(blk(il, "hc_ffn_norm.weight"), {HW});
-    L.hc_ffn_down_inject = b.matrix(blk(il, "hc_ffn_down_inject.weight"), HW, R + hp.hc);
-    L.hc_ffn_up = b.matrix(blk(il, "hc_ffn_up.weight"), R, HW);
-
-    if (L.recurrent) {
-      L.qkv_gate = b.matrix(blk(il, "attn_qkv_gate.weight"), E, C + V);
-      L.ssm_conv1d = b.f32(blk(il, "ssm_conv1d.weight"), {hp.ssm_conv, C});
-      L.ssm_dt_bias = b.f32(blk(il, "ssm_dt.bias"), {hp.ssm_v_heads});
-      L.ssm_a = b.f32(blk(il, "ssm_a"), {hp.ssm_v_heads});
-      L.ssm_beta_alpha = b.matrix(blk(il, "ssm_beta_alpha.weight"), E, 2 * hp.ssm_v_heads);
-      L.ssm_norm = b.f32(blk(il, "ssm_norm.weight"), {hp.ssm_dim});
-      L.ssm_out = b.matrix(blk(il, "ssm_out.weight"), V, E);
-      for (int h = 0; h < hp.ssm_v_heads; ++h) {
-        if (!(L.ssm_a[h] < 0.0f)) throw ModelError(blk(il, "ssm_a") + " must be negative (-exp(A_log))");
-      }
-    } else {
-      L.wq = b.matrix(blk(il, "attn_q.weight"), E, H * 2 * D);
-      L.wk = b.matrix(blk(il, "attn_k.weight"), E, KV);
-      L.wv = b.matrix(blk(il, "attn_v.weight"), E, KV);
-      L.wo = b.matrix(blk(il, "attn_output.weight"), H * D, E);
-      L.q_norm = b.f32(blk(il, "attn_q_norm.weight"), {D});
-      L.k_norm = b.f32(blk(il, "attn_k_norm.weight"), {D});
-      L.idx_q = b.matrix(blk(il, "indexer.q_proj.weight"), E, hp.idx_head * I);
-      L.idx_k = b.matrix(blk(il, "indexer.k_proj.weight"), E, I);
-      L.idx_q_norm = b.f32(blk(il, "indexer.q_norm.weight"), {I});
-      L.idx_k_norm = b.f32(blk(il, "indexer.k_norm.weight"), {I});
-    }
-
+    bind_layer(b, hp, il, hp.is_recurrent[static_cast<std::size_t>(il)], L);
     if (il == hp.ple_layer) {
       L.ple_key = b.matrix(blk(il, "ple_key.weight"), hp.ple_width(), HW);
       L.ple_value = b.matrix(blk(il, "ple_value.weight"), hp.ple_width(), E);
@@ -199,17 +213,48 @@ Model Model::load(const gguf::GgufFile& f) {
       L.ple_norm_conv = b.f32(blk(il, "ple_norm_conv.weight"), {HW});
       L.ple_conv1d = m.own(b.matrix(blk(il, "ple_conv1d.weight"), hp.ple_conv_kernel, HW));
     }
-
-    L.gate_inp = b.matrix(blk(il, "ffn_gate_inp.weight"), E, hp.n_expert);
-    L.gate_exps = b.matrix(blk(il, "ffn_gate_exps.weight"), E, hp.n_ff_exp, hp.n_expert);
-    L.up_exps = b.matrix(blk(il, "ffn_up_exps.weight"), E, hp.n_ff_exp, hp.n_expert);
-    L.down_exps = b.matrix(blk(il, "ffn_down_exps.weight"), hp.n_ff_exp, E, hp.n_expert);
-    L.gate_inp_shexp = b.f32(blk(il, "ffn_gate_inp_shexp.weight"), {E});
-    L.gate_shexp = b.matrix(blk(il, "ffn_gate_shexp.weight"), E, hp.n_ff_shexp);
-    L.up_shexp = b.matrix(blk(il, "ffn_up_shexp.weight"), E, hp.n_ff_shexp);
-    L.down_shexp = b.matrix(blk(il, "ffn_down_shexp.weight"), hp.n_ff_shexp, E);
   }
   return m;
+}
+
+MtpWeights MtpWeights::load(const gguf::GgufFile& f, const HParams& hp) {
+  if (f.require_string("general.architecture") != kArch) throw ModelError("MTP sidecar: not a qwen4exp file");
+  const int blocks = get_int(f, "block_count");
+  if (f.get_int(key("nextn_predict_layers")).value_or(0) != 1 || blocks != hp.n_layer + 1)
+    throw ModelError("MTP sidecar: expected one MTP block after the trunk's layers");
+  auto same = [&](const char* k, int v) {
+    if (get_int(f, k) != v) throw ModelError(std::string("MTP sidecar: ") + k + " differs from the model's");
+  };
+  same("embedding_length", hp.n_embd);
+  same("hyper_connection.count", hp.hc);
+  same("hyper_connection.low_rank", hp.hc_rank);
+  same("attention.head_count", hp.n_head);
+  same("attention.head_count_kv", hp.n_head_kv);
+  same("attention.key_length", hp.head_dim);
+  same("attention.indexer.head_count", hp.idx_head);
+  same("attention.indexer.key_length", hp.idx_dim);
+  same("attention.indexer.top_k", hp.idx_top_k);
+  same("expert_count", hp.n_expert);
+  same("expert_used_count", hp.n_expert_used);
+  same("expert_feed_forward_length", hp.n_ff_exp);
+  same("expert_shared_feed_forward_length", hp.n_ff_shexp);
+  {
+    const auto r = int_array(f, "attention.compress_ratios");
+    if (static_cast<int>(r.size()) != blocks || r.back() != hp.kpool)
+      throw ModelError("MTP sidecar: the block's indexer block size differs from the model's");
+  }
+  const Binder b(f);
+  const int il = hp.n_layer;
+  const std::int64_t E = hp.n_embd, HW = hp.hc_width(), R = hp.hc_rank;
+  MtpWeights w;
+  bind_layer(b, hp, il, false, w.layer);
+  w.eh_proj = b.matrix(blk(il, "nextn.eh_proj.weight"), 2 * E, E);
+  w.enorm = b.f32(blk(il, "nextn.enorm.weight"), {E});
+  w.hnorm = b.f32(blk(il, "nextn.hnorm.weight"), {HW});
+  w.hc_head_norm = b.f32(blk(il, "nextn.hc_head_norm.weight"), {HW});
+  w.hc_head_down = b.matrix(blk(il, "nextn.hc_head_down.weight"), HW, R);
+  w.hc_head_up = b.matrix(blk(il, "nextn.hc_head_up.weight"), R, HW);
+  return w;
 }
 
 }  // namespace doli::qwen4

@@ -173,7 +173,7 @@ __global__ void hc_broadcast_kernel(const float* emb, i64 T, int hc, i64 n, floa
 constexpr int kMaxConv = 8;
 
 __global__ void gdn_conv_kernel(const float* x, i64 x_stride, i64 T, i64 C, const float* w, int K,
-                                float* state, float* out) {
+                                float* state, float* out, bool write_state) {
   const i64 c = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (c >= C) return;
   float win[kMaxConv];  // the K-1 previous inputs, oldest first
@@ -189,7 +189,8 @@ __global__ void gdn_conv_kernel(const float* x, i64 x_stride, i64 T, i64 C, cons
     for (int k = 0; k + 1 < K - 1; ++k) win[k] = win[k + 1];
     if (K > 1) win[K - 2] = xt;
   }
-  for (int k = 0; k < K - 1; ++k) state[k * C + c] = win[k];
+  if (write_state)
+    for (int k = 0; k < K - 1; ++k) state[k * C + c] = win[k];
 }
 
 __global__ void l2_norm_heads_kernel(float* x, i64 stride, int n_heads, int D, float eps) {
@@ -214,7 +215,8 @@ template <int D, int kCols>
 __global__ void __launch_bounds__(kCols) gdn_recurrence_kernel(const float* conv, i64 C,
                                                                const float* ba, i64 T, int hk, int hv,
                                                                const float* dt_bias, const float* a,
-                                                               float* state, float* o) {
+                                                               float* state, float* o,
+                                                               bool write_state) {
   static_assert(kCols == kWarp, "one warp per slice");
   constexpr int kPer = D / kCols;  // q and k values each lane loads
   const int h = static_cast<int>(blockIdx.x) / (D / kCols);
@@ -272,6 +274,7 @@ __global__ void __launch_bounds__(kCols) gdn_recurrence_kernel(const float* conv
     }
     o[t * static_cast<i64>(hv) * D + static_cast<i64>(h) * D + j] = out * scale;
   }
+  if (!write_state) return;
 #pragma unroll
   for (int i = 0; i < D; ++i) tile[lane][i] = s[i];
   __syncwarp();
@@ -1942,10 +1945,10 @@ void hc_broadcast(const float* emb, i64 T, int hc, i64 n, float* res, cudaStream
 }
 
 void gdn_conv(const float* x, i64 x_stride, i64 T, i64 C, const float* w, int K, float* state,
-              float* out, cudaStream_t s) {
+              float* out, cudaStream_t s, bool write_state) {
   if (K < 1 || K > kMaxConv) throw std::invalid_argument("gdn_conv: kernel size out of range");
   if (T <= 0) return;
-  gdn_conv_kernel<<<blocks_for(C, 256), 256, 0, s>>>(x, x_stride, T, C, w, K, state, out);
+  gdn_conv_kernel<<<blocks_for(C, 256), 256, 0, s>>>(x, x_stride, T, C, w, K, state, out, write_state);
   check_launch();
 }
 
@@ -1957,11 +1960,12 @@ void l2_norm_heads(float* x, i64 stride, i64 T, int n_heads, int D, float eps, c
 }
 
 void gdn_recurrence(const float* conv, i64 C, const float* ba, i64 T, int hk, int hv, int D,
-                    const float* dt_bias, const float* a, float* state, float* o, cudaStream_t s) {
+                    const float* dt_bias, const float* a, float* state, float* o, cudaStream_t s,
+                    bool write_state) {
   if (D != 128) throw std::invalid_argument("gdn_recurrence: only head size 128 is built");
   if (T <= 0) return;
   gdn_recurrence_kernel<128, kWarp><<<static_cast<unsigned>(hv * (128 / kWarp)), kWarp, 0, s>>>(
-      conv, C, ba, T, hk, hv, dt_bias, a, state, o);
+      conv, C, ba, T, hk, hv, dt_bias, a, state, o, write_state);
   check_launch();
 }
 

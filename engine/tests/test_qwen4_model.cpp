@@ -246,6 +246,47 @@ TEST_F(Qwen4Model, FastCpuSessionTimingFill) {
   EXPECT_THROW(fast.set_position_for_timing(20000), std::length_error);
 }
 
+// Rewind (spec 8.2): back to a snapshot inside a pooled block, then a
+// different continuation, equals a fresh prefill bit for bit; a snapshot
+// past the rewritten positions is refused. Parking (8.3): a parked
+// sequence comes back exactly after another one overwrote the caches.
+TEST_F(Qwen4Model, FastCpuSessionSnapshotsAndParking) {
+  const auto toks = long_prompt(generation("chat_multiturn"), 90);
+  q4::FastCpuSession::Options fo;
+  fo.max_ctx = 256;
+  q4::FastCpuSession s(*model_, *pool_, fo);
+  const std::span<const std::int32_t> all(toks);
+  s.decode(all.subspan(0, 34));
+  const auto snap = s.snapshot();
+  ASSERT_TRUE(snap);
+  s.decode(all.subspan(34, 30));
+  const auto later = s.snapshot();
+  s.restore(*snap);
+  EXPECT_EQ(s.n_past(), 34);
+  const std::vector<std::int32_t> other(toks.rbegin(), toks.rbegin() + 40);
+  const auto a = s.decode(other, true);
+  EXPECT_FALSE(s.can_restore(*later));
+  std::vector<std::int32_t> fresh_toks(toks.begin(), toks.begin() + 34);
+  fresh_toks.insert(fresh_toks.end(), other.begin(), other.end());
+  q4::FastCpuSession f(*model_, *pool_, fo);
+  const auto full = f.decode(fresh_toks, true);
+  const std::size_t V = static_cast<std::size_t>(model_->hp.n_vocab);
+  EXPECT_TRUE(same(a, std::vector<float>(full.end() - static_cast<std::ptrdiff_t>(40 * V), full.end())));
+
+  // Park the 74-token sequence, run an unrelated one, come back.
+  const auto parked = s.park();
+  std::printf("snapshot %.1f MiB, parked %.1f MiB at %lld\n", static_cast<double>(snap->bytes()) / (1 << 20),
+              static_cast<double>(parked->bytes()) / (1 << 20), static_cast<long long>(parked->position()));
+  s.reset();
+  s.decode(all.subspan(0, 80));
+  s.restore(*parked);
+  const auto b = s.decode(all.subspan(80, 6), true);
+  f.reset();
+  fresh_toks.insert(fresh_toks.end(), toks.begin() + 80, toks.begin() + 86);
+  const auto full2 = f.decode(fresh_toks, true);
+  EXPECT_TRUE(same(b, std::vector<float>(full2.end() - static_cast<std::ptrdiff_t>(6 * V), full2.end())));
+}
+
 // Decision 2026-12-18 (H1): `1m` is not offered on the CPU.
 TEST_F(Qwen4Model, RuntimeRefusesOneMillionOnTheCpu) {
   q4::Runtime::Options ro;

@@ -174,10 +174,10 @@ Rule: **share the leaves, specialise the graph.** Kernels, loaders, samplers and
 | `backend/cpu/` | Fast Q4_K/Q6_K expert mat-vec for CPU-executed experts (6.3) |
 | `gguf/` | Split-file GGUF (`-0000N-of-0000M`) if the chosen build is sharded; range reads that do not leave device-resident tensors in the page cache |
 | `placement/` | Shared device, budget and plan-JSON types; a Qwen4 planner with per-expert tiers (6.2). The Inkling planner keeps its behaviour |
-| `kv/` | NVFP4 row storage; per-block indexer keys; session parking (8.3) |
+| `kv/` | NVFP4 row storage; per-block indexer keys; session parking (8.3). **[Q5]** Parking lives in the sessions (`park()`, a snapshot with the cache rows) and the generator (budget, LRU), not in `kv/` |
 | `chat/` (new) | Per-model chat format: prompt rendering, output channel parser, tool-call grammar, turn-closing tokens, image placeholder (section 9) |
 | `tokenizer/` | Qwen4 vocabulary and pre-tokenizer `qwen4` **[verified Q0]**: the Qwen2 splitter (already there for the aux models) with combining marks in letter runs, plus ignore_merges (section 3) |
-| `mtp/` | A second drafter kind for the built-in MTP layer (section 8.4) |
+| `mtp/` | A second drafter kind for the built-in MTP layer (section 8.4). **[done Q5]** `qwen4::MtpDrafter` (`graph/qwen4/mtp_drafter.h`) drives the MTP block inside `qwen4::CudaSession` (`mtp_draft`); the loop (`mtp/speculative`) is unchanged |
 | `vision/` | Qwen4 encoder and projector (section 10) |
 | `telemetry/` | Frame version 2 (section 12) |
 | `tools/doli_engine.cpp` | Dispatch on architecture; per-model modes and flags |
@@ -400,6 +400,12 @@ Inkling cannot rewind: its convolution and sliding-window state cannot be rolled
 - A prompt that diverges from the held tokens is prefilled from the newest snapshot at or before the divergence point, not from zero. `reused_tokens` reports the position resumed from.
 - This is what keeps an agent's context compaction, edited history or retried turn from costing a full prefill of the system prompt and tool list.
 
+**[done Q5]** `DecodeSession::snapshot / restore / can_restore`, in `qwen4::CudaSession` (one card and both) and `qwen4::FastCpuSession`; the ring and the choice of resume point in `runtime::Generator` (`SessionCacheOptions`: ring 16, every 8,192 tokens; `GenerateOptions::snapshot_at` for the end of the system prompt and tool list, to be set by the chat layer in Q6/Q7). Measured: 63 MiB per snapshot. Differences from the text above:
+- Any position works, not only multiples of 4: the indexer's partial block (its raw keys) is part of the snapshot, so pooled keys stay valid.
+- A snapshot is valid until the session goes back below its position and writes again (epochs); the ring drops points past a rewind.
+- The point at the end of a prompt keeps the next position's top 32 candidates, so an identical retried prompt prefills nothing (8 ms against 215 ms for the prompt in the test).
+- `RunRecord` records `reuse_from` (`resident`, `snapshot`, `parked`) and `prefill_splits`; replay cuts the prefill at the same places, so it stays exact.
+
 ### 8.3 Parked sessions
 
 Coding agents interleave conversations (a main loop, sub-agents, short side requests). With one resident session, each switch would prefill from zero.
@@ -410,6 +416,8 @@ Coding agents interleave conversations (a main loop, sub-agents, short side requ
 
 Snapshots to disk for restart (main 13, item 2) stay deferred.
 
+**[done Q5]** `DecodeSession::park()`: a snapshot that also holds the cache rows below its position (host copies; in `1m` mode the host-resident rows are copied too, see the Q5 report). The generator parks the resident sequence when a request keeps less than half of it and it holds at least 512 tokens; budget 8 GiB, at most 4, LRU. Restore is exact (bit for bit) on one card, both cards and the CPU.
+
 ### 8.4 Speculative decoding with the MTP head
 
 **[decision 2026-12-11]** In scope.
@@ -419,6 +427,8 @@ Snapshots to disk for restart (main 13, item 2) stay deferred.
 - **Partial acceptance without a second pass:** `verify` runs the GDN layers in the chunkwise form from the pre-chunk state and does not write the state. `commit(n_keep)` applies only the kept tokens' updates. QSA rows beyond the kept tokens are truncated. The convolution state rolls back from its input history, as today.
 - The drafter costs about 1.2 GiB of VRAM that would otherwise hold experts (6.6). The loop reports measured speed-up; when it stays below 1.0 the engine reports that the drafter should be disabled at the next start.
 - Output is identical to plain decoding, as today.
+
+**[done Q5]** Verify writes no recurrent state: it keeps each GDN layer's pre-convolution rows and gates, and `commit(n_keep)` replays the convolution and recurrence for the kept tokens (bit-identical to stepping them one by one). The MTP block is a QSA layer of the head stage (its cache, its own indexer) and catches up on every committed token. Measured on both cards, `256k`, Q8_0 block: output identical to plain decoding on every prompt; acceptance 0.78–0.89 at one draft, adaptive 1.38–1.74× over plain steps with the block loaded (Q5 report). The block costs 873 MiB of VRAM on the head card (about 650 experts move to the CPU), so plain steps are slower with it loaded; net figures are in the report. The Q4_0 block does not load (its mixer weights are Q4_0, which the CUDA matmul does not take). `Generator::drafter_pays()` is the 'disable at next start' signal: false once 256 rounds are measured and plain steps stay the fastest length.
 
 ---
 
@@ -590,7 +600,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **Q3 Dual GPU and placement** | Per-expert planner, T3 CPU path, NVFP4 KV, the `64k` and `256k` modes, the `1m` mode with rolling host-side rows, calibration, usage table | 256K and 1M functional; decode ≥ Q0 baseline at 256K; NVFP4 A/B reported; host-side KV exactness; selection statistics reported; spill verified under reduced budgets |
 | **Q4 Performance** | Chunkwise GDN prefill, chunked QSA, cold-expert prefill policy, staged host selections for `1m` prefill, promotion policy, decode fusion, thread pinning | Section 13 decode and prefill criteria measured back to back against Q3 and the oracle, in both `256k` and `1m` modes; default-mode decision |
 | **H1 Qwen4 on one card and on the CPU** | Section 17: the fast CPU session for Qwen4, the single-card plan for each card, start-up selection | Section 17.6 criteria for Qwen4 on the Titan V alone, the 3080 Ti alone and the CPU alone. **[done 2026-12-18]** `docs/reports/h1-qwen4-one-card-and-cpu.md`; decided 2026-12-18: one-card gate as dual (bands on lossless formats, KL/NLL for `256k`/`1m`), prefill parity accepted, no `1m` on the CPU, test labels in Q7 |
-| **Q5 Sessions and MTP** | Snapshots and rewind, parked sessions, MTP drafter with verify-without-commit | Rewind and parking tests exact against a fresh prefill within the stated tolerance; speculative output identical to plain decoding |
+| **Q5 Sessions and MTP** **[done 2026-12-18]** | Snapshots and rewind, parked sessions, MTP drafter with verify-without-commit | Rewind and parking tests exact against a fresh prefill within the stated tolerance; speculative output identical to plain decoding |
 | **Q6 Vision, chat module, IPC, telemetry** | Qwen4 vision; engine chat module and structured events; capabilities in `hello`; frame version 2; soak | Additive contract revisions written; 1-hour soak over IPC with no leak |
 | **Q7 Server and interface** | Model profiles, per-model settings, the V0 endpoint moved onto structured events and served for Qwen4, analytics adaptation, migration | Agent end-to-end criterion under both models; web interface works under both models |
 | **Gate** | Reports, bench, open-issue list | All of section 13 |

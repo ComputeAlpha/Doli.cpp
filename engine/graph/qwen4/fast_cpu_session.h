@@ -11,7 +11,8 @@
 //   - buffers allocated once per session; the K/V caches are zero pages
 //     until written, so an unused context costs no RAM.
 // The reference stays the simple oracle; this is the session that serves.
-// Verify/commit (the MTP drafter) and snapshots come with Q5.
+// Snapshots and parking (spec 8.2, 8.3) as the CUDA session's; verify and
+// commit stay unsupported (no CPU MTP drafter, Q5 report).
 
 #include <cstdint>
 #include <memory>
@@ -56,6 +57,14 @@ class FastCpuSession final : public graph::DecodeSession {
   const std::vector<telemetry::TokenFrame>& frames() const noexcept override { return frames_; }
   void set_telemetry(bool) override {}
 
+  // Rewind points and parked sequences (spec 8.2, 8.3). A snapshot holds
+  // the recurrent state, the convolution and n-gram histories; a parked one
+  // also the cache rows below its position.
+  std::unique_ptr<Snapshot> snapshot() override;
+  std::unique_ptr<Snapshot> park() override;
+  void restore(const Snapshot& s) override;
+  bool can_restore(const Snapshot& s) const override;
+
   // Benchmarks: resets, then fills the caches for positions [0, pos) with
   // random rows and keys and continues from pos (state otherwise empty), so
   // decode can be timed at a context fill without a prefill.
@@ -78,6 +87,8 @@ class FastCpuSession final : public graph::DecodeSession {
 
  private:
   struct Impl;
+  class SessionSnapshot;
+  std::unique_ptr<SessionSnapshot> save(bool caches);
   enum class Rows { kNone, kLast, kAll };
   std::vector<float> forward(std::span<const std::int32_t> tokens, std::int64_t first, Rows rows);
 

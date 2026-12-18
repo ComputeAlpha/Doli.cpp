@@ -84,9 +84,16 @@ class DecodeSession : public Session {
     virtual std::size_t bytes() const noexcept = 0;
   };
   virtual std::unique_ptr<Snapshot> snapshot() { return nullptr; }
+  // A parked session (spec qwen4 8.3): a snapshot that also holds every
+  // cache row, so it can be restored whatever the session ran since. Null
+  // when the session cannot park.
+  virtual std::unique_ptr<Snapshot> park() { return nullptr; }
   virtual void restore(const Snapshot& /*s*/) {
     throw std::logic_error("this session cannot restore a snapshot");
   }
+  // Whether restore(s) would succeed now: a snapshot (not parked) is
+  // refused once the session went back below its position and wrote again.
+  virtual bool can_restore(const Snapshot& /*s*/) const { return false; }
 };
 
 }  // namespace doli::graph

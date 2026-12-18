@@ -110,12 +110,15 @@ Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::m
   so.selection_stats = opt_.selection_stats;
   so.t3_precision = opt_.t3_precision;
   so.count_routing = opt_.count_routing;
+  so.mtp = opt_.mtp != nullptr;
+  const std::size_t mtp_bytes = opt_.mtp ? CudaModel::mtp_bytes(model_, *opt_.mtp) : 0;
   PlanRequest req;
   req.n_layer = hp.n_layer;
   req.n_expert = hp.n_expert;
   req.expert_bytes = CudaModel::expert_bytes(model_);
   req.stage_bytes = [&](int l0, int l1, bool head) {
-    return CudaModel::fixed_bytes(model_, l0, l1, head) + CudaSession::device_reserve(hp, so, l0, l1, head);
+    return CudaModel::fixed_bytes(model_, l0, l1, head) + CudaSession::device_reserve(hp, so, l0, l1, head) +
+           (head ? mtp_bytes : 0);
   };
   req.devices = stage_devs;
   req.split = opt_.split;
@@ -134,6 +137,7 @@ Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::m
     mo.resident = plan_.resident;
     mo.cold = opt_.cold;
     mo.split_activations = opt_.split_activations;
+    if (st.head) mo.mtp = opt_.mtp;
     models_.push_back(std::make_unique<CudaModel>(model_, mo));
     stages.push_back(models_.back().get());
   }
