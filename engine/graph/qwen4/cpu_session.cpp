@@ -67,6 +67,7 @@ CpuSession::~CpuSession() = default;
 
 void CpuSession::reset() {
   n_past_ = 0;
+  positions_.clear();
   for (auto& L : impl_->layers) {
     std::fill(L.conv.begin(), L.conv.end(), 0.0f);
     std::fill(L.state.begin(), L.state.end(), 0.0f);
@@ -110,6 +111,8 @@ std::vector<float> CpuSession::decode(std::span<const std::int32_t> tokens, bool
   if (tokens.empty()) return {};
   if (n_past_ + static_cast<i64>(tokens.size()) > opt_.max_ctx)
     throw std::length_error("qwen4 CpuSession: context full");
+  for (const auto& r : input_rows())
+    if (r.grid_w > 0) positions_.add_image(n_past_ + r.offset, r.count, r.grid_w);
   std::vector<float> out;
   const i64 n = static_cast<i64>(tokens.size());
   for (i64 b = 0; b < n; b += opt_.ubatch) {
@@ -472,7 +475,7 @@ std::vector<float> CpuSession::forward(std::span<const std::int32_t> tokens, std
       pool_.parallel_for(T, 1, [&](i64 b, i64 e, int) {
         for (i64 t = b; t < e; ++t) {
           const i64 p = c.p0 + t;
-          const Rope rope = text_rope(hp, p);
+          const Rope rope = mrope(hp, positions_.at(p));
           for (i64 h = 0; h < H; ++h) {
             float* qh = q.data() + (t * H + h) * D;
             rms_norm(qf.data() + (t * H + h) * 2 * D, L.q_norm, qh, D, hp.rms_eps);
@@ -506,7 +509,7 @@ std::vector<float> CpuSession::forward(std::span<const std::int32_t> tokens, std
           }
           for (i64 d = 0; d < I; ++d) acc[sz(d)] *= 1.0f / static_cast<float>(P);
           rms_norm(acc.data(), L.idx_k_norm, acc.data(), I, hp.rms_eps);
-          text_rope(hp, blk * P).apply(acc.data(), hp.n_rot);
+          mrope(hp, positions_.at(blk * P)).apply(acc.data(), hp.n_rot);
           store_f16(acc.data(), S.idx_pool.data() + blk * I, I);
         }
       });

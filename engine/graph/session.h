@@ -29,6 +29,9 @@ class Session {
   struct InputRows {
     std::int64_t offset = 0, count = 0;
     const float* rows = nullptr;  // [count][n_embd]
+    // Image rows of a merged grid this many tokens wide (Qwen4's M-RoPE
+    // positions, qwen4/positions.h); 0: sequential positions.
+    int grid_w = 0;
   };
   // decode() with some positions fed from `rows` (sorted, disjoint, inside
   // the call's tokens).
@@ -59,6 +62,8 @@ class Session {
     }
     return nullptr;
   }
+  // The current decode call's input rows.
+  std::span<const InputRows> input_rows() const noexcept { return rows_; }
   // Row width; 0 when the session does not support input rows.
   virtual std::int64_t n_embd_rows() const noexcept { return 0; }
 

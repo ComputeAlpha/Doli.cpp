@@ -411,7 +411,7 @@ RunRecord Generator::generate(const std::vector<std::int32_t>& prompt, const Gen
     for (const auto b : cuts) {
       std::vector<graph::Session::InputRows> rows;
       for (const auto& im : o.images)
-        if (im.pos >= a && im.pos + im.rows <= b) rows.push_back({im.pos - a, im.rows, im.embd});
+        if (im.pos >= a && im.pos + im.rows <= b) rows.push_back({im.pos - a, im.rows, im.embd, im.grid_w});
       logits = s_.decode_with_rows(std::span<const std::int32_t>(prompt).subspan(static_cast<std::size_t>(a),
                                                                                  static_cast<std::size_t>(b - a)),
                                    rows);

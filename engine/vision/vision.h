@@ -1,6 +1,9 @@
 #pragma once
 
-// Inkling 2 vision tower: ViT encoder and MLP projector (spec 5.1, plan M1.6).
+// Vision towers: ViT encoder and MLP projector, for two mmproj kinds (the
+// GGUF's projector type picks one at load):
+//
+// Inkling 2 (spec 5.1, plan M1.6), projector "inkling2v".
 //
 // Mirrors llama.cpp's mtmd "inkling2v" projector (b12779):
 //   preprocess  pad bottom/right to a multiple of patch*merge (40 px) with
@@ -25,6 +28,34 @@
 // Precision::kQ8 requantizes the matrices to Q8_0 at load and uses the int8
 // GEMM: about 3.5x faster, mean cosine 0.998, but single tokens can drift
 // (0.84 on one token of the photo fixture), so it is opt-in.
+//
+// Qwen4 (Q6), projector "qwen3vl_merger". Mirrors llama.cpp b13415's mtmd
+// qwen3vl path for still images, on the CPU:
+//   preprocess  target size by smart_resize (qwen_target_size: each side
+//               rounded half-to-even to a multiple of 32, then scaled into
+//               [min, max] pixels; llama.cpp's default cap is 2116 merged
+//               tokens), Pillow-style bicubic resize (a = -0.5, 22-bit
+//               fixed point), (x / 255 - 0.5) / 0.5, rounded to FP16 (the
+//               conv runs on FP16 im2col)
+//   patches     16x16 conv, the two temporal kernels summed (a still image
+//               is both frames) + bias + learned 48x48 position grid,
+//               bilinearly resized (align corners) to the patch grid
+//   order       patches are kept in merge order: each 2x2 group contiguous
+//               (dx fastest, then dy), groups row-major over the merged grid
+//   encoder     27 pre-norm blocks: LN, MHA (16x72, fused QKV with bias,
+//               vision RoPE theta 1e4 on pairs (i, i + 36): i < 18 rotate by
+//               the patch row, 18..35 by the patch column; attention as
+//               llama.cpp's CPU flash attention: K and V rounded to FP16,
+//               64 x 64 tiles, online softmax), LN, MLP 1152-4304-1152 with
+//               GELU (tanh form through ggml's FP16 table). Post-LN
+//   projector   4 patches concatenated -> 4608 -> GELU -> 2048 (biases)
+//
+// Output row t is merged token (row t / grid_w, column t % grid_w), i.e.
+// row-major over the merged grid; the LM gives it M-RoPE position
+// (t, h, w) = (p0, p0 + row, p0 + column). FP32 math on the F16 weights;
+// per-token cosine against llama.cpp's CPU encoder is >= 0.9999 except on
+// tokens next to massive activations, where llama.cpp's own flash-attention
+// on/off results differ as much (engine/tests/test_vision.cpp).
 
 #include <array>
 #include <cstdint>
@@ -41,7 +72,10 @@ class VisionError : public std::runtime_error {
   using std::runtime_error::runtime_error;
 };
 
+enum class Projector { kInkling2v, kQwen3vl };
+
 struct Config {
+  Projector projector = Projector::kInkling2v;
   int n_layer = 0;
   int n_embd = 0;     // ViT width
   int n_head = 0;
@@ -55,8 +89,19 @@ struct Config {
   float eps = 1e-5f;
   float rope_theta = 1e4f;
   std::array<float, 3> mean{}, std{};
-  int max_tokens = 4096;  // merged tokens per image (reference limit)
+  // Merged tokens per image. Inkling: images above it are rejected. Qwen4:
+  // images above it are resized down (llama.cpp's default is 2116, the model
+  // supports 4096; Options::image_max_tokens changes it) and small images
+  // are resized up to min_tokens.
+  int max_tokens = 4096;
+  int min_tokens = 0;
 };
+
+// llama.cpp b13415's target size for a qwen3vl image (img_tool::
+// calc_size_preserved_ratio with round-half-even, then limit_long_edge), in
+// the same float arithmetic: {width, height}, multiples of align.
+std::array<int, 2> qwen_target_size(int width, int height, int align, std::int64_t min_pixels,
+                                    std::int64_t max_pixels);
 
 // 8-bit RGB, rows top to bottom, no padding between rows.
 struct Image {
@@ -82,6 +127,9 @@ class Encoder {
   struct Options {
     int n_threads = 6;
     Precision precision = Precision::kF32;
+    // Qwen4 only: llama.cpp's image_max_tokens (--image-max-tokens); 0 keeps
+    // its default (2116 merged tokens).
+    int image_max_tokens = 0;
   };
   static std::unique_ptr<Encoder> load(const std::filesystem::path& mmproj, const Options& opt);
   static std::unique_ptr<Encoder> load(const std::filesystem::path& mmproj) {
@@ -92,7 +140,9 @@ class Encoder {
   Encoder& operator=(const Encoder&) = delete;
 
   const Config& config() const noexcept;
-  // Merged token grid for an image size; throws when above the cap.
+  // Merged token grid {columns, rows} for an image size. Inkling: throws
+  // when above the cap. Qwen4: the grid after the resize policy; throws when
+  // the image cannot be encoded (empty, or a side above 65536 px after it).
   std::array<int, 2> grid(int width, int height) const;
   Encoded encode(const Image& image);
 

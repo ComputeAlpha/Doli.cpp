@@ -1,0 +1,10 @@
+{
+  "captured_at": "2026-12-18T16:24:00+0530",
+  "build_info": "b13415-77a37b367 (release llama-b13415-cuda12.8, ~/llama.cpp-qwen4-bin)",
+  "tool": "bench/oracle/mtmd_dump.cpp, built against the release's include/ and the b13415 source tag's tools/mtmd/mtmd.h",
+  "command": "cd ~/llama.cpp-qwen4-bin && CUDA_VISIBLE_DEVICES= mtmd_dump --model Qwen4-35B-A3B-Q4_K_M.gguf --mmproj mmproj-F16.gguf --cpu --threads 16 --n-embd 2048 --out DIR eval/vision/images/{rainbow,photo_small,tall,checker,photo}.ppm screen_1920x1080.ppm screen_2880x1620.ppm",
+  "backend": "CPU only (no CUDA device visible, libggml-cpu-zen4), flash attention on (mtmd's default), image_max_tokens default (2116)",
+  "model_path": "/home/sunil/models/qwen4/mmproj-F16.gguf (vocab-only text model /home/sunil/models/qwen4/Qwen4-35B-A3B-Q4_K_M.gguf)",
+  "files": "<name>.f16: projected embeddings [n_tokens][2048] as FP16; screen_*.sample.f16: every sample_stride-th token only. vision.jsonl: one line per image (mtmd_dump output, plus sample_stride)",
+  "inputs": "eval/vision/images (bench/oracle/make_vision_images.py --llama); screens from make_vision_images.py --screens (not checked in: engine/tests/test_vision.cpp regenerates the same pixels)"
+}

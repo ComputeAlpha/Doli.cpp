@@ -25,6 +25,12 @@
 //            tokens/s, acceptance and tokens per round; every run must emit
 //            the plain run's tokens.
 //
+//   telemetry --telemetry-ab REPS: decode steps at the last --fill with frame
+//            capture and export (trace file and shared-memory ring) on and
+//            off, alternating step by step; a repetition is two passes of
+//            --tokens steps with the pattern inverted (spec qwen4 12:
+//            overhead <= 1%); medians and trimmed means.
+//
 //   doli-bench <qwen4.gguf> [--mode 64k|256k|1m] [--ctx N] [--fill 0,32768,...]
 //              [--tokens N] [--prefill N] [--passkey N[,F,...]] [--device N]...
 //              [--cold t3|t2] [--budget-mib N]... [--vram-rows N] [--kv f16|q8|nvfp4] [--idx f16|fp8] [--usage FILE]
@@ -58,6 +64,7 @@
 #include "graph/qwen4/fast_cpu_session.h"
 #include "graph/qwen4/model.h"
 #include "graph/qwen4/mtp_drafter.h"
+#include "telemetry/recorder.h"
 #include "graph/qwen4/runtime.h"
 #include "mtp/speculative.h"
 #include "tokenizer/qwen4_chat.h"
@@ -190,6 +197,7 @@ int run_qwen4_bench(int argc, char** argv) {
   std::string mtp_path;
   std::vector<std::int64_t> spec;
   int spec_tokens = 256;
+  int tel_ab = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string s = argv[i];
     auto next = [&]() -> std::string {
@@ -272,6 +280,9 @@ int run_qwen4_bench(int argc, char** argv) {
       spec = int_list(next());
     } else if (s == "--spec-tokens") {
       spec_tokens = std::stoi(next());
+    } else if (s == "--telemetry-ab") {
+      tel_ab = std::stoi(next());
+      eo.telemetry = tel_ab > 0;
     } else if (!s.empty() && s[0] == '-') {
       std::cerr << "unknown option " << s << "\n";
       return 2;
@@ -279,7 +290,8 @@ int run_qwen4_bench(int argc, char** argv) {
       model_path = s;
     }
   }
-  if (fills.empty() && prefill == 0 && passkey == 0 && ab.empty() && prefill_at.empty() && spec.empty())
+  if (fills.empty() && prefill == 0 && passkey == 0 && ab.empty() && prefill_at.empty() && spec.empty() &&
+      tel_ab == 0)
     fills = {0};
   if (std::any_of(spec.begin(), spec.end(), [](std::int64_t n) { return n != 0; }) && mtp_path.empty()) {
     std::cerr << "--spec with drafts needs --mtp FILE\n";
@@ -491,6 +503,89 @@ int run_qwen4_bench(int argc, char** argv) {
   }
   rec.set("decode", std::move(dec_out));
   int missing = 0;
+
+  // --- Telemetry overhead -------------------------------------------------------
+  if (tel_ab > 0) {
+    if (!engine) {
+      std::cerr << "--telemetry-ab needs a GPU configuration (the CPU produces no frames)\n";
+      return 2;
+    }
+    auto& cs = engine->session();
+    const auto trace = fs::temp_directory_path() / "doli-bench-q4-ab.trace";
+    doli::telemetry::Recorder::Options tro;
+    tro.trace = trace;
+    tro.shm_name = "doli-bench-q4-ab";
+    doli::telemetry::Recorder trec(tro);
+    const std::int64_t fill = fills.empty() ? 0 : fills.back();
+    cs.set_position_for_timing(fill);
+    std::int32_t t = 198;
+    std::size_t text_i = 0;
+    auto next_token = [&](const graph_topk& top) {
+      if (decode_text) return text_ids[text_i++ % text_ids.size()];
+      return top.ids[0] % 1000 + 1000;
+    };
+    // Steps alternate between capture on and off (the order flipped each
+    // pair), so drift on the shared machine affects both alike. A
+    // repetition is two passes from the fill over the same tokens with the
+    // pattern inverted, so every position (and token: which experts run on
+    // the CPU, which steps complete an indexer block) runs once each way.
+    // On-steps include the export (trace and ring).
+    auto robust = [](std::vector<double> v) {
+      std::sort(v.begin(), v.end());
+      const std::size_t cut = v.size() / 10;  // 10% trimmed mean
+      double sum = 0;
+      for (std::size_t i = cut; i < v.size() - cut; ++i) sum += v[i];
+      return std::pair<double, double>{v[v.size() / 2], sum / double(v.size() - 2 * cut)};
+    };
+    std::vector<double> all_on, all_off;
+    json::Array pairs;
+    for (int r = 0; r < tel_ab; ++r) {
+      std::vector<double> on_ms, off_ms;
+      for (int pass = 0; pass < 2; ++pass) {
+        cs.set_position_for_timing(fill);
+        t = 198;
+        text_i = 0;
+        cs.set_telemetry(false);
+        for (int i = 0; i < 4; ++i) t = next_token(cs.step(t, 1));  // warm-up
+        for (int i = 0; i < tokens; ++i) {
+          const bool on = ((i % 2 == 0) != ((i / 2) % 2 == 1)) != (pass == 1);
+          cs.set_telemetry(on);
+          const auto t0 = Clock::now();
+          t = next_token(cs.step(t, 1));
+          if (on) trec.push(cs.frames());
+          (on ? on_ms : off_ms).push_back(1e3 * since(t0));
+        }
+      }
+      const auto [on_med, on_tm] = robust(on_ms);
+      const auto [off_med, off_tm] = robust(off_ms);
+      all_on.insert(all_on.end(), on_ms.begin(), on_ms.end());
+      all_off.insert(all_off.end(), off_ms.begin(), off_ms.end());
+      std::printf("telemetry rep %d: on median %.3f trimmed %.3f ms, off median %.3f trimmed %.3f ms: %+.2f%% "
+                  "(median), %+.2f%% (trimmed mean)\n",
+                  r, on_med, on_tm, off_med, off_tm, 100.0 * (on_med / off_med - 1.0), 100.0 * (on_tm / off_tm - 1.0));
+      std::fflush(stdout);
+      json::Value pj{json::Object{}};
+      pj.set("on_median_ms", on_med);
+      pj.set("off_median_ms", off_med);
+      pj.set("on_trimmed_ms", on_tm);
+      pj.set("off_trimmed_ms", off_tm);
+      pairs.push_back(std::move(pj));
+    }
+    cs.set_telemetry(false);
+    const auto [on_med, on_tm] = robust(all_on);
+    const auto [off_med, off_tm] = robust(all_off);
+    const double overhead = on_tm / off_tm - 1.0;
+    std::printf("telemetry A/B at fill %lld, %zu steps each: on %.3f ms/token, off %.3f ms/token (trimmed means), "
+                "overhead %+.2f%% (medians %+.2f%%), %llu frames recorded\n",
+                static_cast<long long>(fill), all_on.size(), on_tm, off_tm, 100.0 * overhead,
+                100.0 * (on_med / off_med - 1.0), static_cast<unsigned long long>(trec.frames()));
+    json::Value tj{json::Object{}};
+    tj.set("fill", fill);
+    tj.set("overhead", overhead);
+    tj.set("repetitions", std::move(pairs));
+    rec.set("telemetry_ab", std::move(tj));
+    fs::remove(trace);
+  }
 
   // --- Speculative decoding with the MTP block ----------------------------------
   if (!spec.empty()) {

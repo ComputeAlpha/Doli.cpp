@@ -87,13 +87,25 @@ __device__ float rms_scale(float partial_sq, i64 n, float eps) {
   return 1.0f / sqrtf(mean + eps);
 }
 
-// Rotates x[0..n_rot) (shared memory, NEOX pairs) to position p.
+// Rotates x[0..n_rot) (shared memory, NEOX pairs) to slot p's position:
+// p itself on every axis, or the axes of r.pos[p] (M-RoPE, as the CPU
+// reference's Rope).
 __device__ void rope_shared(float* x, i64 p, const RopeParams& r) {
   const int half = r.n_rot / 2;
   const int i = static_cast<int>(threadIdx.x);
   float c = 1.0f, sn = 0.0f;
   if (i < half) {
     float th = static_cast<float>(p);
+    if (r.pos) {
+      const int* q = r.pos + 3 * p;
+      const int* s = r.sections;
+      const int sect = s[0] + s[1] + s[2] + s[3];
+      const int sector = i % sect;
+      if (sector % 3 == 1 && sector < 3 * s[1]) th = static_cast<float>(q[1]);
+      else if (sector % 3 == 2 && sector < 3 * s[2]) th = static_cast<float>(q[2]);
+      else if (sector % 3 == 0 && sector < 3 * s[0]) th = static_cast<float>(q[0]);
+      else th = 0.0f;
+    }
     for (int j = 0; j < i; ++j) th *= r.theta_scale;
     c = cosf(th);
     sn = sinf(th);
@@ -1755,6 +1767,133 @@ __global__ void __launch_bounds__(kAttnThreads) qsa_combine_kernel(QsaAttn p, i6
   }
 }
 
+// Telemetry: attention entropy per query head, split over the rows
+// (kEntSplitRows per block; block: split blockIdx.x, KV head blockIdx.y,
+// query blockIdx.z; a warp per row at a time, as qsa_split_kernel). With scores s_j, m = max,
+// l = sum e^(s_j - m), u = sum e^(s_j - m) s_j: H = m + log l - u / l.
+// Each block writes (m, l, u) per head to p.part; qsa_entropy_combine
+// merges the splits.
+constexpr int kEntSplitRows = kQsaSplitRows;  // finer splits measured slower (the merge)
+__global__ void __launch_bounds__(kAttnThreads) qsa_entropy_kernel(QsaAttn p, int n_split) {
+  const i64 t = blockIdx.z;
+  const int g = static_cast<int>(blockIdx.y);
+  const KvRows& kv = p.kv;
+  const int G = p.H / kv.Hkv, D = kv.D;
+  const int tid = static_cast<int>(threadIdx.x), lane = tid % kWarp, warp = tid / kWarp;
+  __shared__ float qs[kMaxGroup * kMaxHead];
+  __shared__ float s_m[kAttnWarps][kMaxGroup], s_l[kAttnWarps][kMaxGroup], s_u[kAttnWarps][kMaxGroup];
+  for (int i = tid; i < G * D; i += kAttnThreads) qs[i] = p.q[(t * p.H + g * G) * D + i];
+  __syncthreads();
+  const int n = p.n_sel[t];
+  const int* cells = p.sel + t * p.max_sel;
+  const int j0 = static_cast<int>(blockIdx.x) * kEntSplitRows;
+  const int j1 = min(n, j0 + kEntSplitRows);
+  const std::size_t k_off = static_cast<std::size_t>(g) * kv.head_bytes;
+  const float scale = 1.0f / sqrtf(static_cast<float>(D));
+  const int i0 = lane * 8;
+  const bool act = i0 < D;
+  float m[kMaxGroup], l[kMaxGroup], u[kMaxGroup];
+#pragma unroll
+  for (int h = 0; h < kMaxGroup; ++h) m[h] = -INFINITY, l[h] = 0.0f, u[h] = 0.0f;
+  for (int j = j0 + warp; j < j1; j += kAttnWarps) {
+    const unsigned char* row = kv_row(kv, cells[j]);
+    float k8[8] = {};
+    if (act) kv_elem8(row + k_off, i0, kv.fmt, D, k8);
+#pragma unroll
+    for (int h = 0; h < kMaxGroup; ++h) {
+      if (h >= G) break;
+      float d = 0.0f;
+      if (act)
+#pragma unroll
+        for (int e = 0; e < 8; ++e) d = fmaf(qs[h * D + i0 + e], k8[e], d);
+      d = warp_sum(d) * scale;
+      const float mn = fmaxf(m[h], d);
+      const float corr = expf(m[h] - mn), pr = expf(d - mn);
+      l[h] = l[h] * corr + pr;
+      u[h] = u[h] * corr + pr * d;
+      m[h] = mn;
+    }
+  }
+  if (lane == 0)
+    for (int h = 0; h < G; ++h) s_m[warp][h] = m[h], s_l[warp][h] = l[h], s_u[warp][h] = u[h];
+  __syncthreads();
+  if (tid < G) {
+    const int h = tid;
+    float M = -INFINITY;
+    for (int w = 0; w < kAttnWarps; ++w) M = fmaxf(M, s_m[w][h]);
+    float L = 0.0f, U = 0.0f;
+    if (M != -INFINITY)
+      for (int w = 0; w < kAttnWarps; ++w)
+        if (s_m[w][h] != -INFINITY) {
+          const float f = expf(s_m[w][h] - M);
+          L += s_l[w][h] * f;
+          U += s_u[w][h] * f;
+        }
+    float* part = p.part + ((static_cast<i64>(t) * p.H + g * G + h) * n_split + blockIdx.x) * 3;
+    part[0] = M;
+    part[1] = L;
+    part[2] = U;
+  }
+}
+
+// Thread per (query, head): merges the splits' (m, l, u).
+__global__ void qsa_entropy_combine_kernel(QsaAttn p, int n_split, std::uint16_t* out, i64 out_stride) {
+  const i64 i = static_cast<i64>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= p.T * p.H) return;
+  const i64 t = i / p.H;
+  const int h = static_cast<int>(i % p.H);
+  const float* part = p.part + i * n_split * 3;
+  float M = -INFINITY;
+  for (int x = 0; x < n_split; ++x) M = fmaxf(M, part[x * 3]);
+  float L = 0.0f, U = 0.0f;
+  if (M != -INFINITY)
+    for (int x = 0; x < n_split; ++x)
+      if (part[x * 3] != -INFINITY) {
+        const float f = expf(part[x * 3] - M);
+        L += part[x * 3 + 1] * f;
+        U += part[x * 3 + 2] * f;
+      }
+  const float H = L > 0.0f ? fmaxf(0.0f, M + logf(L) - U / L) : 0.0f;
+  out[t * out_stride + h] = __half_as_ushort(__float2half(H));
+}
+
+// Telemetry: selection shares by distance and host-memory rows, a block per
+// query.
+__global__ void __launch_bounds__(256) qsa_select_tap_kernel(QsaSelTap p) {
+  const i64 t = blockIdx.x;
+  const i64 pos = p.p0 + t;
+  const int tid = static_cast<int>(threadIdx.x);
+  const int n = p.n_sel[t];
+  const int* cells = p.sel + t * p.max_sel;
+  const int own = static_cast<int>(pos % p.P) + 1;  // the query's own block, last
+  const int n_blocks = max(0, (n - own) / p.P);
+  __shared__ unsigned s_bin[4];
+  __shared__ unsigned s_host;
+  if (tid < 4) s_bin[tid] = 0;
+  if (tid == 0) s_host = 0;
+  __syncthreads();
+  if (p.share) {
+    for (int b = tid; b < n_blocks; b += 256) atomicAdd(&s_bin[dist_bin(pos - cells[b * p.P])], 1u);
+  }
+  if (p.host_rows && p.host_lo) {
+    unsigned c = 0;
+    for (int j = tid; j < n; j += 256) {
+      const auto* blk = static_cast<const unsigned char*>(p.kv.blocks[cells[j] >> p.kv.block_shift]);
+      c += blk >= p.host_lo && blk < p.host_hi ? 1u : 0u;
+    }
+    if (c) atomicAdd(&s_host, c);
+  }
+  __syncthreads();
+  if (tid == 0) {
+    if (p.share) {
+      const float inv = n_blocks > 0 ? 1.0f / static_cast<float>(n_blocks) : 0.0f;
+      for (int i = 0; i < 4; ++i)
+        p.share[t * p.share_stride + i] = __half_as_ushort(__float2half(static_cast<float>(s_bin[i]) * inv));
+    }
+    if (p.host_rows) p.host_rows[t * p.host_stride] = s_host;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // MoE
 // ---------------------------------------------------------------------------
@@ -1763,7 +1902,8 @@ constexpr int kRouterThreads = 256;
 constexpr int kMaxRouterK = 32;
 
 __global__ void __launch_bounds__(kRouterThreads)
-    router_softmax_topk_kernel(const float* logits, int n_expert, int k, int* sel, float* wsel) {
+    router_softmax_topk_kernel(const float* logits, int n_expert, int k, int* sel, float* wsel,
+                               SoftmaxRouterTap tap) {
   const i64 t = blockIdx.x;
   const float* l = logits + t * n_expert;
   const int tid = static_cast<int>(threadIdx.x);
@@ -1786,6 +1926,18 @@ __global__ void __launch_bounds__(kRouterThreads)
   for (int e = tid; e < n_expert; e += kRouterThreads) prob[e] *= inv;
   __syncthreads();
   const int lane = tid % kWarp, warp = tid / kWarp;
+  // Telemetry: each warp's share of the entropy of the softmax over all
+  // experts (each thread reads the probabilities it wrote), handed over
+  // with the first pick's barrier.
+  __shared__ float s_h[kRouterThreads / kWarp];
+  float h_part = 0.0f;
+  if (tap.entropy) {
+    for (int e = tid; e < n_expert; e += kRouterThreads) {
+      const float q = prob[e];
+      if (q > 0.0f) h_part -= q * logf(q);
+    }
+    h_part = warp_sum(h_part);
+  }
   for (int r = 0; r < k; ++r) {
     // Arg-max, lower index on ties; picked experts are marked -1.
     float best = -1.0f;
@@ -1801,6 +1953,7 @@ __global__ void __launch_bounds__(kRouterThreads)
       if (ov > best || (ov == best && oi < bi)) best = ov, bi = oi;
     }
     if (lane == 0) s_val[warp] = best, s_idx[warp] = bi;
+    if (r == 0 && lane == 0) s_h[warp] = h_part;
     __syncthreads();
     if (tid == 0) {
       float b = s_val[0];
@@ -1820,6 +1973,25 @@ __global__ void __launch_bounds__(kRouterThreads)
     for (int r = 0; r < k; ++r) {
       sel[t * k + r] = top_i[r];
       wsel[t * k + r] = top_p[r] / s;
+    }
+  } else if (tap.ids && warp == 1 && lane < k) {
+    // Telemetry, beside thread 0: lane r writes pick r (the weight with
+    // thread 0's arithmetic), the lanes count the cold picks.
+    float s = 0.0f;
+    for (int r = 0; r < k; ++r) s += top_p[r];
+    s = fmaxf(s, 6.103515625e-5f);
+    const int e = top_i[lane];
+    tap.ids[t * tap.row_stride + lane] = static_cast<std::uint8_t>(e);
+    tap.gate[t * tap.row_stride + lane] = __half_as_ushort(__float2half(top_p[lane] / s));
+    const unsigned lanes = k >= kWarp ? 0xffffffffu : (1u << k) - 1u;
+    const unsigned cold = __ballot_sync(lanes, tap.resident != nullptr && tap.resident[e] == 0);
+    if (lane == 0) {
+      if (tap.cold) tap.cold[t * tap.entropy_stride] = static_cast<std::uint8_t>(__popc(cold));
+      if (tap.entropy) {
+        float h = 0.0f;
+        for (int w = 0; w < kRouterThreads / kWarp; ++w) h += s_h[w];
+        tap.entropy[t * tap.entropy_stride] = __half_as_ushort(__float2half(h));
+      }
     }
   }
 }
@@ -2129,6 +2301,25 @@ void qsa_attention(const QsaAttn& p, cudaStream_t s) {
   check_launch();
 }
 
+void qsa_entropy(const QsaAttn& p, std::uint16_t* out, i64 out_stride, cudaStream_t s) {
+  if (p.kv.D > kMaxHead || p.kv.D % 8 != 0 || p.H % p.kv.Hkv != 0 || p.H / p.kv.Hkv > kMaxGroup)
+    throw std::invalid_argument("qsa_entropy: bad heads");
+  if (p.T <= 0) return;
+  const int n_split = static_cast<int>((p.max_sel + kEntSplitRows - 1) / kEntSplitRows);
+  if (p.T * p.H * n_split * 3 > p.part_cap) throw std::invalid_argument("qsa_entropy: part scratch too small");
+  const dim3 grid(static_cast<unsigned>(n_split), static_cast<unsigned>(p.kv.Hkv), static_cast<unsigned>(p.T));
+  qsa_entropy_kernel<<<grid, kAttnThreads, 0, s>>>(p, n_split);
+  qsa_entropy_combine_kernel<<<static_cast<unsigned>((p.T * p.H + 127) / 128), 128, 0, s>>>(p, n_split, out,
+                                                                                           out_stride);
+  check_launch();
+}
+
+void qsa_select_tap(const QsaSelTap& p, cudaStream_t s) {
+  if (p.T <= 0 || (!p.share && !p.host_rows)) return;
+  qsa_select_tap_kernel<<<static_cast<unsigned>(p.T), 256, 0, s>>>(p);
+  check_launch();
+}
+
 void count_ids(const int* ids, i64 n, int* counts, cudaStream_t s) {
   if (n <= 0) return;
   count_ids_kernel<<<blocks_for(n, 256), 256, 0, s>>>(ids, n, counts);
@@ -2136,12 +2327,12 @@ void count_ids(const int* ids, i64 n, int* counts, cudaStream_t s) {
 }
 
 void router_softmax_topk(const float* logits, i64 T, int n_expert, int k, int* sel, float* wsel,
-                         cudaStream_t s) {
+                         cudaStream_t s, const SoftmaxRouterTap* tap) {
   if (k > kMaxRouterK || k > n_expert) throw std::invalid_argument("router_softmax_topk: bad k");
   if (T <= 0) return;
   router_softmax_topk_kernel<<<static_cast<unsigned>(T), kRouterThreads,
                                static_cast<std::size_t>(n_expert) * sizeof(float), s>>>(
-      logits, n_expert, k, sel, wsel);
+      logits, n_expert, k, sel, wsel, tap ? *tap : SoftmaxRouterTap{});
   check_launch();
 }
 

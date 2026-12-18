@@ -4,6 +4,8 @@ Status: **frozen 2026-12-08 (M1.6)**, together with `ipc.md`; drafted in M1.4. P
 
 All integers and floats are little-endian. Structures have no padding. FP16 fields are IEEE half precision.
 
+**Frame versions.** Every frame is 2,000 bytes and starts with the same 72-byte header (magic, `version`, …, `round_ms`). The body depends on the frame's own `version` field: version 1 is laid out for Inkling 2 Mini, version 2 (added 2026-12-18, Qwen4 spec 12) for Qwen4-35B-A3B. Readers select the layout by `version` and must skip (or reject) versions they do not know. Trace files and the ring keep `version` 1 and `frame_size` 2000 in their own headers: their geometry did not change, and they may carry frames of either version (one model per run, so one version per trace in practice).
+
 ## Token frame (version 1, 2,000 bytes)
 
 One frame per generated token (one row of the forward pass that ran that token). Prompt tokens have no frames. Definition: `engine/telemetry/frame.h`.
@@ -41,14 +43,52 @@ Notes:
 - **Hand-off time** runs from the end of the sending stage to the start of the receiving one. It compares two cards' timers through an offset calibrated when the session starts (±10 µs) and includes any host launch delay.
 - **Tier B** is on every 16th token (configurable). In a verify chunk, all rows of the chunk carry it.
 
+## Token frame (version 2, Qwen4, 2,000 bytes)
+
+Qwen4-35B-A3B: 40 layers, each run once per token (visit = layer index, no loop); 30 Gated DeltaNet layers and 10 QSA (sparse attention) layers, 3, 7, …, 39 (QSA index q = layer / 4); 256 routed experts, top 8; 16 query heads. Definition: `TokenFrameV2` in `engine/telemetry/frame.h` (`as_v2()` / `from_v2()` view a `TokenFrame` as version 2 and back; the bytes are the same). Producer: `qwen4::CudaSession` (both cards and one card). The CPU configuration produces no frames (`doli-engine` reports telemetry off there).
+
+| Offset | Field | Type | Meaning |
+|---|---|---|---|
+| 0–29 | header | | as version 1 (`version` = 2) |
+| 27 | t2_layers | u8 | layers whose cold experts the GPU reads from host memory while decoding (`--cold t2`; 0 with T3) |
+| 28 | kv_host_blocks | u16 | K/V row blocks (256 positions) of the 10 QSA layers in host memory (`1m`) |
+| 30 | model | u16 | model tag: 1 = Qwen4-35B-A3B (version 1 has 0 here) |
+| 32 | stage_ms | f32[7] | [0] first stage's layers (the Titan V on both cards; the card on one), [1] second stage's layers (the 3080 Ti; 0 on one card), [2] head (final mixer, LM head, top-k), [3] CPU expert (T3) time, [4] MTP draft time, [5] 0, [6] host sampling time |
+| 60 | hop_ms | f32[2] | [0] hand-off stage 1 → stage 2 (0 on one card); [1] 0 |
+| 68 | round_ms | f32 | as version 1 |
+| 72 | expert | u8[40][8] | routed experts of each layer, in routing order (descending probability) |
+| 392 | gate | f16[40][8] | their routing weights: softmax probability renormalised over the 8 (sum 1) |
+| 1032 | router_entropy | f16[40] | entropy (nats) of the router's softmax over all 256 experts, in [0, ln 256] |
+| 1112 | cold | u8[40] | how many of the layer's 8 experts are not resident in VRAM (run on the CPU, or read from host memory with T2) |
+| 1152 | qsa_host_rows | u32[10] | selected K/V rows of each QSA layer read from host RAM (`1m` mode once blocks are rolled out; else 0) |
+| 1192 | resid_norm | f32[40] | Tier B: L2 norm of the residual after each layer, over all 4 hyper-connection streams (8,192 values) |
+| 1352 | attn_entropy | f16[10][16] | Tier B: attention entropy (nats) of each query head of each QSA layer, over the rows it attends to |
+| 1672 | qsa_select | f16[10][4] | Tier B: share of the indexer-selected blocks within 4K, 32K, 256K positions of the token and beyond |
+| 1752 | kv_rows_vram | i64 | K/V positions in VRAM, summed over the 10 QSA layers |
+| 1760 | kv_rows_host | i64 | K/V positions in host RAM, summed over the 10 QSA layers |
+| 1768 | reserved | u8[224] | 0 |
+| 1992 | kv_rows | i64 | positions in the caches after this row |
+
+Notes:
+
+- **Stage times** come from GPU global-timer stamps: a stage's time runs from after its input is on the card (embeddings or the hand-off) to the end of its last layer; the head's from there to the end of the top-k. The hop runs from the end of stage 1's layers to the start of stage 2's (staging through host memory, the event wait and any host launch delay), compared through each card's offset to the host clock, calibrated when the session starts. All rows of one pass carry the same times.
+- **CPU expert time** is the host time of the T3 calls (cold experts on the CPU) during the pass, summed over calls; it overlaps the GPU's work.
+- **MTP draft time** is the host wall time of the `mtp_draft()` calls since the previous pass, reported on the rows of the verify that follows them; 0 on plain steps.
+- **Router entropy** follows version 1's definition (entropy of the normalised router probabilities): for Qwen4 the router's softmax over all 256 experts, before the top-8 is taken.
+- **Attention entropy** is that of each head's softmax weights over the rows the attention reads: the selected blocks' rows and the token's own (incomplete) block. Qwen4's QSA has no sink. At most ln(2,051) for 2,048 selected positions.
+- **Selection shares**: each indexer block (4 positions) the token's indexer selected counts once, binned by the distance from the token to the block's first position (the bins of `doli-bench`'s selection statistics); the token's own block is not counted. They sum to 1, or are all 0 before the first block is complete.
+- **kv_rows_vram / kv_rows_host** are filled on every frame (host bookkeeping) although they belong to Tier B in the spec. Host blocks hold full blocks; `kv_rows_vram + kv_rows_host = 10 × kv_rows`.
+- **Tier B** as version 1: every 16th token (`--tier-b`), all rows of a verify chunk. `resid_norm` is 0 on frames without it.
+- Speculative rounds and the generator's header fields (`next`, `flags`, `mtp_*`, `stage_ms[6]`, `round_ms`) are as version 1.
+
 ## Trace file
 
-`doli-engine --runs DIR` writes one directory per `generate` job, `DIR/<run_id>/`, holding `run.json` and `frames.trace`. The `run_id` is reported in the job's `done` event (`ipc.md`). `doli-run` writes the same pair. The metadata JSON holds `engine_build`, `mode` and `prompt_tokens`. Layout:
+`doli-engine --runs DIR` writes one directory per `generate` job, `DIR/<run_id>/`, holding `run.json` and `frames.trace`. The `run_id` is reported in the job's `done` event (`ipc.md`). `doli-run` writes the same pair. The metadata JSON holds `engine_build`, `mode` and `prompt_tokens`, and (`doli-engine`) `model`: the model's `hello` description (`id`, `architecture`, `file`, `quant`), which names the model behind the frames. Readers select the frame layout by each frame's `version`, not by the metadata. Layout:
 
 | Offset | Field | Type |
 |---|---|---|
 | 0 | magic | char[8] `"DOLITRC\0"` |
-| 8 | version | u32 (1) |
+| 8 | version | u32 (1; also for files of version 2 frames) |
 | 12 | frame_size | u32 (2000) |
 | 16 | meta_len | u32 |
 | 20 | reserved | u32 |

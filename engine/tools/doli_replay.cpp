@@ -374,10 +374,17 @@ int main(int argc, char** argv) {
       const auto fa = a.next(), fb = b.next();
       if (!fa || !fb) break;
       ++frames;
-      if (fa->pos == fb->pos && fa->token == fb->token && fa->next == fb->next &&
-          std::memcmp(fa->expert, fb->expert, sizeof fa->expert) == 0 &&
-          std::memcmp(fa->gate, fb->gate, sizeof fa->gate) == 0)
-        ++routing_same;
+      // Readers select the layout by the frame's version (1: Inkling, 2: Qwen4).
+      bool routing = fa->version == fb->version;
+      if (routing && fa->version == tel::kFrameVersion2) {
+        const auto va = tel::as_v2(*fa), vb = tel::as_v2(*fb);
+        routing = std::memcmp(va.expert, vb.expert, sizeof va.expert) == 0 &&
+                  std::memcmp(va.gate, vb.gate, sizeof va.gate) == 0;
+      } else if (routing) {
+        routing = std::memcmp(fa->expert, fb->expert, sizeof fa->expert) == 0 &&
+                  std::memcmp(fa->gate, fb->gate, sizeof fa->gate) == 0;
+      }
+      if (fa->pos == fb->pos && fa->token == fb->token && fa->next == fb->next && routing) ++routing_same;
     }
   }
   fs::remove(trace_path);

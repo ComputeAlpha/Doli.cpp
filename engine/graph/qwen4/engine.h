@@ -57,6 +57,9 @@ class Engine {
     CpuExperts::Precision t3_precision = CpuExperts::Precision::kF32;
     bool selection_stats = false;
     bool count_routing = false;
+    // Telemetry frames (CudaSession::Options::telemetry, tier_b_every).
+    bool telemetry = false;
+    int tier_b_every = 16;
     // The MTP block (spec 8.4), on the head card with all its experts; its
     // weights and cache come out of the expert budget. Must outlive the
     // engine. Null: no drafter.

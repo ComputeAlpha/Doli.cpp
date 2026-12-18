@@ -110,6 +110,8 @@ Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::m
   so.selection_stats = opt_.selection_stats;
   so.t3_precision = opt_.t3_precision;
   so.count_routing = opt_.count_routing;
+  so.telemetry = opt_.telemetry;
+  so.tier_b_every = opt_.tier_b_every;
   so.mtp = opt_.mtp != nullptr;
   const std::size_t mtp_bytes = opt_.mtp ? CudaModel::mtp_bytes(model_, *opt_.mtp) : 0;
   PlanRequest req;

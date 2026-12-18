@@ -33,6 +33,7 @@ struct InputImage {
   std::int64_t rows = 0;
   const float* embd = nullptr;  // [rows][n_embd]
   std::string key;
+  int grid_w = 0;  // merged tokens per row, for M-RoPE positions (Qwen4); 0: none
 };
 
 struct GenerateOptions {

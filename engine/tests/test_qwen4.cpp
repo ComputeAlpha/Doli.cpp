@@ -2,7 +2,9 @@
 // against the b13415 oracle's /apply-template text, and the n-gram (PLE) row
 // hash.
 
+#include <array>
 #include <cstdint>
+#include <stdexcept>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -13,6 +15,7 @@
 #include "graph/qwen4/cpu_session.h"
 #include "graph/qwen4/model.h"
 #include "graph/qwen4/placement.h"
+#include "graph/qwen4/positions.h"
 #include "graph/qwen4/runtime.h"
 #include "model_paths.h"
 #include "tokenizer/chat_template.h"
@@ -200,4 +203,32 @@ TEST(Qwen4Runtime, DevicesAndModes) {
   EXPECT_EQ(doli::qwen4::Runtime::mode_ctx("256k"), 262144);
   EXPECT_EQ(doli::qwen4::Runtime::mode_ctx("1m"), 1048576);
   EXPECT_THROW(doli::qwen4::Runtime::mode_ctx("32k"), std::invalid_argument);
+}
+
+// M-RoPE positions as llama.cpp's mtmd assigns them: an image of gw x gh
+// merged tokens at running position q0 takes (q0, q0 + i / gw, q0 + i % gw)
+// and moves the running position on by max(gw, gh).
+TEST(Qwen4Positions, ImagesFollowMtmd) {
+  doli::qwen4::Positions p;
+  EXPECT_TRUE(p.empty());
+  EXPECT_EQ(p.at(7), (std::array<std::int64_t, 3>{7, 7, 7}));
+  p.add_image(10, 12, 4);  // 4 wide, 3 high at slots 10..21
+  EXPECT_EQ(p.at(9), (std::array<std::int64_t, 3>{9, 9, 9}));
+  EXPECT_EQ(p.at(10), (std::array<std::int64_t, 3>{10, 10, 10}));
+  EXPECT_EQ(p.at(15), (std::array<std::int64_t, 3>{10, 11, 11}));
+  EXPECT_EQ(p.at(21), (std::array<std::int64_t, 3>{10, 12, 13}));
+  EXPECT_EQ(p.at(22), (std::array<std::int64_t, 3>{14, 14, 14}));  // 10 + max(4, 3)
+  p.add_image(25, 6, 2);  // 2 wide, 3 high; q0 = 17
+  EXPECT_EQ(p.at(25), (std::array<std::int64_t, 3>{17, 17, 17}));
+  EXPECT_EQ(p.at(30), (std::array<std::int64_t, 3>{17, 19, 18}));
+  EXPECT_EQ(p.at(31), (std::array<std::int64_t, 3>{20, 20, 20}));
+  std::vector<std::int32_t> f(6);
+  p.fill(29, 31, f.data());
+  EXPECT_EQ(f, (std::vector<std::int32_t>{17, 19, 17, 17, 19, 18}));
+  p.truncate(25);
+  EXPECT_EQ(p.at(31), (std::array<std::int64_t, 3>{23, 23, 23}));
+  EXPECT_THROW(p.add_image(20, 4, 2), std::invalid_argument);  // overlaps the first image
+  EXPECT_THROW(p.add_image(40, 5, 2), std::invalid_argument);  // not whole rows
+  p.clear();
+  EXPECT_TRUE(p.empty());
 }

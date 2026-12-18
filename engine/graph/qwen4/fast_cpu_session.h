@@ -22,6 +22,7 @@
 #include "backend/cpu/thread_pool.h"
 #include "graph/qwen4/cpu_session.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/positions.h"
 #include "graph/decode_session.h"
 
 namespace doli::qwen4 {
@@ -96,6 +97,7 @@ class FastCpuSession final : public graph::DecodeSession {
   cpu::ThreadPool& pool_;
   Options opt_;
   std::int64_t n_past_ = 0;
+  Positions positions_;  // rotary positions (images: M-RoPE)
   unsigned long long expert_evals_ = 0;
   Trace trace_;
   std::vector<telemetry::TokenFrame> frames_;

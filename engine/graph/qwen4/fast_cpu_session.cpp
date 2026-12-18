@@ -89,6 +89,7 @@ class FastCpuSession::SessionSnapshot final : public graph::DecodeSession::Snaps
   std::uint64_t epoch = 0;
   bool caches = false;
   std::vector<std::int32_t> toks;
+  Positions positions;
   std::vector<float> f32;                   // states, histories, in layer order
   std::vector<std::uint16_t> f16;           // with caches: rows below pos
   std::size_t total = 0;
@@ -168,6 +169,7 @@ FastCpuSession::~FastCpuSession() = default;
 
 void FastCpuSession::reset() {
   n_past_ = 0;
+  positions_.clear();
   for (auto& L : impl_->layers) {
     std::fill(L.conv.begin(), L.conv.end(), 0.0f);
     std::fill(L.state.begin(), L.state.end(), 0.0f);
@@ -185,6 +187,7 @@ std::size_t FastCpuSession::cache_bytes(const HParams& hp, std::int64_t max_ctx)
 }
 
 void FastCpuSession::set_position_for_timing(std::int64_t pos) {
+  positions_.clear();
   if (pos < 0 || pos + 1 > opt_.max_ctx) throw std::length_error("qwen4 FastCpuSession: position beyond max_ctx");
   reset();
   const HParams& hp = model_.hp;
@@ -298,6 +301,7 @@ std::unique_ptr<FastCpuSession::SessionSnapshot> FastCpuSession::save(bool cache
   snap->epoch = im.epoch;
   snap->caches = caches;
   snap->toks = im.toks;
+  snap->positions = positions_;
   std::size_t n32 = 0, n16 = 0;
   for_regions(model_.hp, im, caches, n_past_, [&](float*, std::size_t n) { n32 += n; },
               [&](std::uint16_t*, std::size_t n) { n16 += n; });
@@ -348,6 +352,8 @@ void FastCpuSession::restore(const Snapshot& base) {
         n16 += n;
       });
   im.toks = snap.toks;
+  positions_ = snap.positions;
+  positions_.truncate(snap.pos);
   n_past_ = snap.pos;
   frames_.clear();
   im.rewind_to(snap.caches ? 0 : snap.pos);
@@ -365,6 +371,8 @@ std::vector<float> FastCpuSession::decode(std::span<const std::int32_t> tokens, 
   if (tokens.empty()) return {};
   if (n_past_ + static_cast<i64>(tokens.size()) > opt_.max_ctx)
     throw std::length_error("qwen4 FastCpuSession: context full");
+  for (const auto& r : input_rows())
+    if (r.grid_w > 0) positions_.add_image(n_past_ + r.offset, r.count, r.grid_w);
   std::vector<float> out;
   const i64 n = static_cast<i64>(tokens.size());
   for (i64 b = 0; b < n; b += opt_.ubatch) {
@@ -768,7 +776,7 @@ std::vector<float> FastCpuSession::forward(std::span<const std::int32_t> tokens,
       pool_.parallel_for(T, 1, [&](i64 b, i64 e, int) {
         for (i64 t = b; t < e; ++t) {
           const i64 p = c.p0 + t;
-          const Rope rope = text_rope(hp, p);
+          const Rope rope = mrope(hp, positions_.at(p));
           for (i64 h = 0; h < H; ++h) {
             float* qh = q + (t * H + h) * D;
             rms_norm(qf + (t * H + h) * 2 * D, L.q_norm, qh, D, hp.rms_eps);
@@ -800,7 +808,7 @@ std::vector<float> FastCpuSession::forward(std::span<const std::int32_t> tokens,
               for (i64 d = 0; d < I; ++d) acc[d] += from_f16(S.idx_raw[sz((blk * P + j) * I + d)]);
             for (i64 d = 0; d < I; ++d) acc[d] *= 1.0f / static_cast<float>(P);
             rms_norm(acc, L.idx_k_norm, acc, I, hp.rms_eps);
-            text_rope(hp, blk * P).apply(acc, hp.n_rot);
+            mrope(hp, positions_.at(blk * P)).apply(acc, hp.n_rot);
             store_f16(acc, S.idx_pool.data() + blk * I, I);
           }
         });

@@ -4,6 +4,7 @@
 // session, so both compute these steps identically (moved from
 // cpu_session.cpp unchanged, H1).
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <vector>
@@ -125,6 +126,12 @@ struct Rope {
 
 inline Rope text_rope(const HParams& hp, i64 p) {
   const std::int64_t pos[4] = {p, p, p, 0};
+  return Rope(hp, pos);
+}
+
+// Rotation to a (time, height, width) position (Positions::at).
+inline Rope mrope(const HParams& hp, const std::array<std::int64_t, 3>& p) {
+  const std::int64_t pos[4] = {p[0], p[1], p[2], 0};
   return Rope(hp, pos);
 }
 

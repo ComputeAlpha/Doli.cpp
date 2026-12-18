@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <exception>
 #include <thread>
 #include <chrono>
@@ -16,8 +17,10 @@
 #include <immintrin.h>
 #endif
 #include <string>
+#include <utility>
 
 #include "backend/cpu/quant.h"
+#include "graph/qwen4/positions.h"
 #include "backend/cpu/thread_pool.h"
 #include "backend/cuda/cuda_check.h"
 
@@ -45,6 +48,41 @@ constexpr i64 kStageRows = 16384;
 // MTP rows per pass (prefill chunks are caught up in pieces).
 constexpr i64 kMtpRows = 256;
 constexpr i64 kVerifyMax = CudaSession::kVerifyMax;
+
+// Telemetry (frame version 2, spec qwen4 12): each stage's buffer holds the
+// rows of one step or verify chunk, indexed by layer (and QSA layer), plus
+// its stage-boundary stamps. It is device memory (the taps' stores stay on
+// the card), copied to pinned host memory once at the end of the stage's
+// pass and turned into frames once the pass is done. Every stage's buffer has
+// room for all layers; a stage writes only its own.
+namespace tel = telemetry;
+struct TelLayout {
+  std::size_t ids = 0, gate = 0, rent = 0, cold = 0, hrows = 0, resid = 0, aent = 0, qsel = 0, stamps = 0,
+              total = 0;
+};
+// Stamps: start of the stage's layers, end of its layers, end of the head.
+enum TelStamp { kTsStart = 0, kTsLayers = 1, kTsHead = 2, kNumTs = 3 };
+TelLayout tel_layout() {
+  TelLayout L;
+  std::size_t o = 0;
+  auto take = [&](std::size_t n) {
+    const std::size_t at = o;
+    o += Arena::round_up(n);
+    return at;
+  };
+  const std::size_t R = sz(kVerifyMax), V = tel::kQwen4Visits, K = tel::kExpertsUsed, Q = tel::kQsaLayers;
+  L.ids = take(R * V * K);
+  L.gate = take(R * V * K * 2);
+  L.rent = take(R * V * 2);
+  L.cold = take(R * V);
+  L.hrows = take(R * Q * 4);
+  L.resid = take(R * V * 4);
+  L.aent = take(R * Q * tel::kQsaHeads * 2);
+  L.qsel = take(R * Q * tel::kQsaDistBins * 2);
+  L.stamps = take(kNumTs * 8);
+  L.total = o;
+  return L;
+}
 
 // ---------------------------------------------------------------------------
 // Weights
@@ -434,6 +472,15 @@ struct CudaSession::Impl {
     unsigned long long* dist = nullptr;  // [4]
     std::byte* swap = nullptr;           // one K/V block (promotion)
     int* routing = nullptr;              // [2][n_layer][n_expert]: decode, prefill
+    // Telemetry (Options::telemetry): the device buffer (TelLayout), each
+    // layer's VRAM-resident experts ([n_layer][n_expert], 1: in VRAM), the
+    // host copy and its event, the global timer's offset from the host
+    // clock.
+    std::byte* tel = nullptr;
+    std::uint8_t* resident = nullptr;
+    cuda::PinnedBuffer tel_host;
+    cuda::Event tel_done;
+    std::int64_t clock_offset_ns = 0;
 
     // Scratch, sized for ubatch tokens.
     float *emb = nullptr, *res = nullptr, *xn = nullptr, *lo = nullptr, *gate = nullptr, *cur = nullptr,
@@ -491,8 +538,33 @@ struct CudaSession::Impl {
   // when epoch e ended (rows from there on were rewritten after).
   std::uint64_t epoch = 0;
   std::vector<i64> floors;
+  // Telemetry: capture on, tokens since the last Tier B row, QSA index of
+  // each layer (-1: GDN), QSA layers whose host-row count was written this
+  // pass, CPU expert time since construction (under t3_mu) and the drafts'
+  // time waiting for the next pass.
+  bool tel_active = false;
+  int since_tier_b = 0;
+  std::vector<int> qsa_of_layer;
+  std::vector<std::uint8_t> tel_hrows;
+  double t3_ms_total = 0;
+  double draft_ms = 0;
+  TelLayout tl;
+  // Rotary positions once an image is in the sequence, mirrored by slot
+  // into mapped host memory the rope kernels read ([slot][3]).
+  Positions positions;
+  cuda::PinnedBuffer pos_host;
+  i64 pos_cap = 0;
 
   Stage& last() { return stages.back(); }
+  // Positions of slots [a, b) for the kernels, or null (text only).
+  const int* rope_pos(i64 a, i64 b) {
+    if (positions.empty()) return nullptr;
+    if (!pos_host.data()) pos_host = cuda::PinnedBuffer(sz(pos_cap) * 3 * sizeof(int));
+    a = std::max<i64>(a, 0);
+    if (b > pos_cap) throw std::length_error("qwen4 CudaSession: position past the context");
+    if (b > a) positions.fill(a, b, pos_host.as<std::int32_t>() + 3 * a);
+    return pos_host.as<const int>();
+  }
   // Rows from position p on are about to be replaced.
   void rewind_to(i64 p) {
     floors.push_back(p);
@@ -519,8 +591,9 @@ void CUDART_CB run_t3(void* p) {
   const auto t0 = std::chrono::steady_clock::now();
   const int n = c->st->cpu.apply(*impl.pool, *c->hp, c->layer->host, c->st->h_cur, c->T, c->st->h_sel,
                                  c->st->h_wsel, c->st->h_out, c->skip_min_tokens);
-  impl.stats.cpu_expert_seconds +=
-      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+  impl.stats.cpu_expert_seconds += secs;
+  impl.t3_ms_total += secs * 1e3;
   impl.stats.cpu_expert_evals += static_cast<unsigned long long>(n);
   impl.stats.cpu_visits += n > 0 ? 1 : 0;
 }
@@ -543,8 +616,9 @@ void t3_lane_loop(CudaSession::Impl* impl, CudaSession::Impl::Stage* st, const H
           const auto t0 = std::chrono::steady_clock::now();
           const int n = st->cpu.apply(*impl->pool, *hp, st->calls[sz(layer)]->layer->host, L.mb.h_cur, T,
                                       L.mb.h_sel, L.mb.h_wsel, L.mb.h_out);
-          impl->stats.cpu_expert_seconds +=
-              std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+          const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+          impl->stats.cpu_expert_seconds += secs;
+          impl->t3_ms_total += secs * 1e3;
           impl->stats.cpu_expert_evals += static_cast<unsigned long long>(n);
           impl->stats.cpu_visits += n > 0 ? 1 : 0;
         } catch (...) {
@@ -653,6 +727,10 @@ std::size_t layout(const HParams& hp, const CudaSession::Options& opt, int l0, i
   S.has_ple = hp.ple_layer >= l0 && hp.ple_layer < l1;
   if (S.has_ple) S.ple_hist = f(i64{hp.ple_hist()} * HW);
   S.dist = static_cast<unsigned long long*>(take(4 * sizeof(unsigned long long)));
+  if (opt.telemetry) {
+    S.tel = static_cast<std::byte*>(take(tel_layout().total));
+    S.resident = static_cast<std::uint8_t*>(take(sz(i64{hp.n_layer} * NE)));
+  }
   if (opt.count_routing) S.routing = in(2 * i64{hp.n_layer} * NE);
   S.swap = static_cast<std::byte*>(take(g.block_bytes));
   S.emb = f(U * E);
@@ -769,6 +847,7 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
   const Geometry g = geometry(hp, opt_);
   max_ctx_ = g.max_ctx;
   n_embd_ = hp.n_embd;
+  impl_->pos_cap = max_ctx_;
   if (opt_.ubatch <= 0 || max_ctx_ <= 0) throw std::invalid_argument("bad session options");
   int expect = 0;
   for (std::size_t i = 0; i < stages_.size(); ++i) {
@@ -875,6 +954,52 @@ CudaSession::CudaSession(std::vector<const CudaModel*> stages, Options options)
       }
     }
   }
+  if (opt_.telemetry) {
+    int n_qsa = 0;
+    im.qsa_of_layer.assign(sz(hp.n_layer), -1);
+    for (int il = 0; il < hp.n_layer; ++il)
+      if (!hp.is_recurrent[sz(il)]) im.qsa_of_layer[sz(il)] = n_qsa++;
+    if (hp.n_layer != tel::kQwen4Visits || hp.n_expert_used != tel::kExpertsUsed || n_qsa != tel::kQsaLayers ||
+        hp.n_head != tel::kQsaHeads || hp.n_expert > 256)
+      throw std::invalid_argument("qwen4 CudaSession: the telemetry frame does not fit this model");
+    im.tl = tel_layout();
+    im.tel_hrows.assign(tel::kQsaLayers, 0);
+    for (auto& S : im.stages) {
+      const CudaModel& m = *S.model;
+      cuda::DeviceGuard guard(S.device);
+      std::vector<std::uint8_t> res(sz(i64{hp.n_layer} * hp.n_expert), 1);
+      for (int il = S.l0; il < S.l1; ++il) {
+        const auto& h = m.layers[sz(il)].host;
+        for (int e = 0; e < hp.n_expert && sz(e) < h.gate_p.size(); ++e)
+          res[sz(i64{il} * hp.n_expert + e)] = h.has(e) ? 0 : 1;
+      }
+      DOLI_CUDA_CHECK(cudaMemcpy(S.resident, res.data(), res.size(), cudaMemcpyHostToDevice));
+      DOLI_CUDA_CHECK(cudaMemset(S.tel, 0, im.tl.total));
+      S.tel_host = cuda::PinnedBuffer(im.tl.total);
+      std::memset(S.tel_host.data(), 0, im.tl.total);
+      S.tel_done = cuda::Event(S.device);
+      // Global timer against the host clock: the sample with the narrowest
+      // window (as Inkling's session), so stamps of two cards compare.
+      std::uint64_t* probe = reinterpret_cast<std::uint64_t*>(S.tel + im.tl.stamps);
+      std::int64_t best = -1;
+      for (int i = 0; i < 16; ++i) {
+        const auto h0 = std::chrono::steady_clock::now();
+        cuda::stamp(probe, S.stream.get());
+        DOLI_CUDA_CHECK(cudaStreamSynchronize(S.stream.get()));
+        const auto h1 = std::chrono::steady_clock::now();
+        std::uint64_t gt = 0;
+        DOLI_CUDA_CHECK(cudaMemcpy(&gt, probe, 8, cudaMemcpyDeviceToHost));
+        const std::int64_t w = std::chrono::duration_cast<std::chrono::nanoseconds>(h1 - h0).count();
+        if (best < 0 || w < best) {
+          best = w;
+          const auto mid =
+              std::chrono::duration_cast<std::chrono::nanoseconds>((h0 + (h1 - h0) / 2).time_since_epoch()).count();
+          S.clock_offset_ns = static_cast<std::int64_t>(gt) - mid;
+        }
+      }
+    }
+    im.tel_active = true;
+  }
   im.staging = cuda::PinnedBuffer(sz(opt_.ubatch) * sz(hp.n_embd + hp.ple_width()) * sizeof(float));
   im.in_emb = im.staging.as<float>();
   im.in_ple = im.in_emb + opt_.ubatch * hp.n_embd;
@@ -916,6 +1041,12 @@ void check_lanes(CudaSession::Impl& im) {
 }  // namespace
 
 int CudaSession::head_device() const noexcept { return impl_->stages.back().device; }
+
+void CudaSession::set_telemetry(bool on) {
+  if (on && !opt_.telemetry) throw std::logic_error("qwen4 CudaSession: telemetry was not allocated (Options)");
+  impl_->tel_active = on;
+  if (!on) frames_.clear();
+}
 void* CudaSession::head_stream_handle() const noexcept { return impl_->stages.back().stream.get(); }
 
 void CudaSession::reset() {
@@ -954,8 +1085,11 @@ void CudaSession::reset() {
   im.verify_pending = false;
   im.rewind_to(0);
   im.toks.clear();
+  im.positions.clear();
   im.step_no = 0;
   im.stats = {};
+  im.draft_ms = 0;
+  frames_.clear();
 }
 
 CudaSession::Stats CudaSession::take_stats() {
@@ -1019,6 +1153,8 @@ std::vector<float> CudaSession::decode(std::span<const std::int32_t> tokens, boo
   if (impl_->verify_pending) throw std::logic_error("qwen4 CudaSession: commit() the verified block first");
   if (n_past_ + static_cast<i64>(tokens.size()) > max_ctx_)
     throw std::length_error("qwen4 CudaSession: context full");
+  for (const auto& r : input_rows())
+    if (r.grid_w > 0) impl_->positions.add_image(n_past_ + r.offset, r.count, r.grid_w);
   std::vector<float> out;
   const i64 n = static_cast<i64>(tokens.size());
   for (i64 b = 0; b < n; b += opt_.ubatch) {
@@ -1102,6 +1238,7 @@ void CudaSession::commit(int n_keep) {
   im.verify_pending = false;
   n_past_ = p0 + K;
   im.toks.resize(sz(n_past_));
+  if (frames_.size() > sz(K)) frames_.resize(sz(K));
 }
 
 
@@ -1249,6 +1386,7 @@ int promote(KvBlocks& kv, std::uint64_t, i64 keep0, i64 keep1, std::byte* swap, 
 }  // namespace
 
 void CudaSession::set_position_for_timing(std::int64_t pos) {
+  impl_->positions.clear();
   if (pos < 0 || pos + 1 > max_ctx_) throw std::length_error("qwen4 CudaSession: position beyond max_ctx");
   reset();
   const auto& hp = stages_.front()->host.hp;
@@ -1322,6 +1460,7 @@ struct Pass {
   const CudaSession::Options& opt;
   cudaStream_t s;
   i64 T = 0, p0 = 0;
+  const int* pos = nullptr;  // M-RoPE positions by slot (Impl::rope_pos), or null
   // verify(): the recurrent state, convolution history and the indexer's
   // partial block are read but not advanced; the inputs commit() replays
   // are saved.
@@ -1329,6 +1468,14 @@ struct Pass {
   // count_routing: 0 decode (step), 1 prefill, -1 not counted.
   int routing_slot = -1;
   const TraceFn* trace = nullptr;
+  // Telemetry of this pass (trunk layers of a step or verify chunk): Tier A
+  // always, Tier B with tier_b. Off for prefill and the MTP block.
+  bool tel = false, tier_b = false;
+
+  template <class X>
+  X* tel_at(std::size_t off) const {
+    return reinterpret_cast<X*>(S.tel + off);
+  }
 
   void tr(const char* stage, int layer, float* d, i64 rows, i64 width) const {
     if (trace) (*trace)(stage, layer, d, rows, width);
@@ -1358,7 +1505,9 @@ void run_layer(const Pass& c, int il, const CudaLayer& L, CudaSession::Impl::Lay
   const i64 T = c.T, p0 = c.p0;
   const i64 E = hp.n_embd, HC = hp.hc, P = hp.kpool;
   const float eps = hp.rms_eps;
-  const cuda::RopeParams rope{hp.n_rot, std::pow(hp.rope_base, -2.0f / static_cast<float>(hp.n_rot))};
+  cuda::RopeParams rope{hp.n_rot, std::pow(hp.rope_base, -2.0f / static_cast<float>(hp.n_rot))};
+  rope.pos = c.pos;
+  for (int k = 0; k < 4; ++k) rope.sections[k] = hp.rope_sections[sz(k)];
 
   // -------------------------------------------------------- token mixer
   hc_mix(c, res, L.hc_attn_norm, L.hc_attn_down_inject, L.hc_attn_up, S.cur, S.inject, T);
@@ -1467,6 +1616,34 @@ void run_layer(const Pass& c, int il, const CudaLayer& L, CudaSession::Impl::Lay
     at.part = S.part;
     at.part_cap = S.part_cap;
     cuda::qsa_attention(at, s);
+    if (c.tel && il < hp.n_layer) {
+      const int q = im.qsa_of_layer[sz(il)];
+      const auto& tl = im.tl;
+      // Rows from host RAM (`1m`, Tier A) when the layer has blocks there;
+      // the selection shares and attention entropy with Tier B.
+      cuda::QsaSelTap st;
+      st.sel = S.sel_rows;
+      st.n_sel = S.n_sel;
+      st.T = T;
+      st.p0 = p0;
+      st.max_sel = im.max_sel;
+      st.P = static_cast<int>(P);
+      st.kv = SL.rows;
+      if (SL.kv.host_in_use() > 0) {
+        st.host_lo = reinterpret_cast<const unsigned char*>(SL.kv.host);
+        st.host_hi = st.host_lo + sz(SL.kv.host_slots) * SL.kv.block_bytes;
+        st.host_rows = c.tel_at<std::uint32_t>(tl.hrows) + q;
+        st.host_stride = tel::kQsaLayers;
+        im.tel_hrows[sz(q)] = 1;
+      }
+      if (c.tier_b) {
+        st.share = c.tel_at<std::uint16_t>(tl.qsel) + q * tel::kQsaDistBins;
+        st.share_stride = tel::kQsaLayers * tel::kQsaDistBins;
+        cuda::qsa_entropy(at, c.tel_at<std::uint16_t>(tl.aent) + q * tel::kQsaHeads,
+                          tel::kQsaLayers * tel::kQsaHeads, s);
+      }
+      cuda::qsa_select_tap(st, s);
+    }
     cuda::mat_mul(L.wo, S.attn, T, i64{H} * D, S.out, E, s);
   }
   cuda::hc_combine(res, S.out, S.inject, T, static_cast<int>(HC), E, s);
@@ -1479,7 +1656,19 @@ void run_layer(const Pass& c, int il, const CudaLayer& L, CudaSession::Impl::Lay
     const i64 FF = hp.n_ff_exp, FS = hp.n_ff_shexp;
     cuda::mat_mul(L.gate_inp, S.cur, T, E, S.logits_r, NE, s);
     c.tr("ffn_moe_logits", il, S.logits_r, T, NE);
-    cuda::router_softmax_topk(S.logits_r, T, NE, KU, S.sel, S.wsel, s);
+    cuda::SoftmaxRouterTap tap;
+    const bool tap_on = c.tel && il < hp.n_layer;
+    if (tap_on) {
+      const auto& tl = im.tl;
+      tap.ids = c.tel_at<std::uint8_t>(tl.ids) + il * tel::kExpertsUsed;
+      tap.gate = c.tel_at<std::uint16_t>(tl.gate) + il * tel::kExpertsUsed;
+      tap.entropy = c.tel_at<std::uint16_t>(tl.rent) + il;
+      tap.cold = c.tel_at<std::uint8_t>(tl.cold) + il;
+      tap.resident = S.resident + i64{il} * NE;
+      tap.row_stride = tel::kQwen4Visits * tel::kExpertsUsed;
+      tap.entropy_stride = tel::kQwen4Visits;
+    }
+    cuda::router_softmax_topk(S.logits_r, T, NE, KU, S.sel, S.wsel, s, tap_on ? &tap : nullptr);
     if (S.routing && c.routing_slot >= 0)
       cuda::count_ids(S.sel, T * KU, S.routing + c.routing_slot * hp.n_layer * NE + i64{il} * NE, s);
     // Cold experts on the CPU (T3), forked to the aux stream so the GPU
@@ -1540,6 +1729,8 @@ void run_layer(const Pass& c, int il, const CudaLayer& L, CudaSession::Impl::Lay
   c.tr("ffn_out", il, S.out, T, E);
   cuda::hc_combine(res, S.out, S.inject, T, static_cast<int>(HC), E, s);
   c.tr("l_out", il, res, T, c.hp.hc_width());
+  if (c.tel && c.tier_b && il < hp.n_layer)
+    cuda::row_norms(res, T, hp.hc_width(), c.tel_at<float>(im.tl.resid) + il, tel::kQwen4Visits, s);
 }
 
 // Gives the MTP layer's K/V blocks for [p0, p0 + n) a slot.
@@ -1571,6 +1762,7 @@ void mtp_pass(CudaSession::Impl& im, StageT& S, const CudaSession::Options& opt,
   Pass c{hp, im, S, opt, s};
   c.T = n;
   c.p0 = p0;
+  c.pos = im.rope_pos(p0 / hp.kpool * hp.kpool, p0 + n);
   run_layer(c, hp.n_layer, M.mtp, S.layers[sz(hp.n_layer)], S.mtp_res);
   if (!draft) return;
   hc_mix(c, S.mtp_res + (n - 1) * HW, M.mtp_hc_head_norm, M.mtp_hc_head_down, M.mtp_hc_head_up, S.head_x,
@@ -1618,6 +1810,7 @@ std::vector<std::int32_t> CudaSession::mtp_draft(std::int32_t anchor, int n) {
   if (n <= 0) return {};
   if (n_past_ + n > max_ctx_) throw std::length_error("qwen4 CudaSession: context full");
   if (anchor < 0 || anchor >= hp.n_vocab) throw std::out_of_range("token id out of range");
+  const auto t_draft = std::chrono::steady_clock::now();
   auto& S = im.last();
   cuda::DeviceGuard guard(S.device);
   cudaStream_t s = S.stream.get();
@@ -1643,8 +1836,107 @@ std::vector<std::int32_t> CudaSession::mtp_draft(std::int32_t anchor, int n) {
   }
   DOLI_CUDA_CHECK(cudaMemcpyAsync(L.carry, S.mtp_carry_save, sz(PI) * 4, cudaMemcpyDeviceToDevice, s));
   S.done.record(s);
+  // Telemetry: reported with the next pass (the verify of these drafts).
+  im.draft_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_draft).count();
   return out;
 }
+
+namespace {
+
+// Frames (version 2) of the T rows of a step or verify chunk, once the head
+// stage's results are in: each layer's Tier A (and Tier B) values from the
+// stage that ran it.
+void build_frames(CudaSession::Impl& im, const HParams& hp, std::vector<telemetry::TokenFrame>& out,
+                  std::span<const std::int32_t> tokens, i64 p0, bool tier_b, double t3_ms0, double draft_ms,
+                  std::chrono::steady_clock::time_point t0) {
+  const i64 T = static_cast<i64>(tokens.size());
+  for (auto& S : im.stages) {
+    if (&S == &im.last()) continue;  // its copy was waited for with the head's results
+    cuda::DeviceGuard guard(S.device);
+    DOLI_CUDA_CHECK(cudaEventSynchronize(S.tel_done.get()));
+  }
+  double t3_ms = 0;
+  {
+    std::lock_guard<std::mutex> lock(im.t3_mu);
+    t3_ms = im.t3_ms_total - t3_ms0;
+  }
+  const auto& tl = im.tl;
+  auto stamp_ns = [&](const StageT& S, int i) {
+    const auto g = reinterpret_cast<const std::uint64_t*>(S.tel_host.as<char>() + tl.stamps)[i];
+    return static_cast<double>(static_cast<std::int64_t>(g) - S.clock_offset_ns);
+  };
+  float stage_ms[tel::kNumStages] = {};
+  float hop = 0;
+  const StageT& first = im.stages.front();
+  const StageT& head = im.last();
+  stage_ms[tel::kStage1] = static_cast<float>((stamp_ns(first, kTsLayers) - stamp_ns(first, kTsStart)) * 1e-6);
+  if (im.stages.size() > 1) {
+    stage_ms[tel::kStage2] = static_cast<float>((stamp_ns(head, kTsLayers) - stamp_ns(head, kTsStart)) * 1e-6);
+    hop = static_cast<float>((stamp_ns(head, kTsStart) - stamp_ns(first, kTsLayers)) * 1e-6);
+  }
+  stage_ms[tel::kHeadV2] = static_cast<float>((stamp_ns(head, kTsHead) - stamp_ns(head, kTsLayers)) * 1e-6);
+  stage_ms[tel::kCpuExperts] = static_cast<float>(t3_ms);
+  stage_ms[tel::kMtpDraft] = static_cast<float>(draft_ms);
+  const float round_ms =
+      static_cast<float>(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+  // Caches: K/V blocks of the trunk's QSA layers in host memory (full
+  // blocks of 256 positions; the blocks being written are in VRAM).
+  i64 host_blocks = 0;
+  int t2_layers = 0, n_qsa = 0;
+  for (const auto& S : im.stages) {
+    for (int il = S.l0; il < S.l1; ++il) {
+      const auto& L = S.layers[sz(il)];
+      if (L.kv.d_table) {
+        host_blocks += L.kv.host_in_use();
+        ++n_qsa;
+      }
+      if (S.model->cold == ColdPath::kT2 && S.model->layers[sz(il)].cold_experts > 0) ++t2_layers;
+    }
+  }
+  std::vector<const StageT*> owner(sz(hp.n_layer));
+  for (const auto& S : im.stages)
+    for (int il = S.l0; il < S.l1; ++il) owner[sz(il)] = &S;
+  constexpr int V = tel::kQwen4Visits, K = tel::kExpertsUsed, Q = tel::kQsaLayers;
+  out.assign(sz(T), {});
+  for (i64 r = 0; r < T; ++r) {
+    tel::TokenFrameV2 f{};
+    f.magic = tel::kFrameMagic;
+    f.version = tel::kFrameVersion2;
+    f.flags = tier_b ? tel::kTierB : 0;
+    f.pos = p0 + r;
+    f.token = tokens[sz(r)];
+    f.next = -1;
+    f.t2_layers = static_cast<std::uint8_t>(t2_layers);
+    f.kv_host_blocks = static_cast<std::uint16_t>(std::min<i64>(host_blocks, 0xFFFF));
+    f.model = tel::kModelQwen4_35B_A3B;
+    std::copy(stage_ms, stage_ms + tel::kNumStages, f.stage_ms);
+    f.hop_ms[0] = hop;
+    f.round_ms = round_ms;
+    f.kv_rows = p0 + r + 1;
+    f.kv_rows_host = host_blocks * kKvBlockRows;
+    f.kv_rows_vram = f.kv_rows * n_qsa - f.kv_rows_host;
+    for (int il = 0; il < V; ++il) {
+      const char* h = owner[sz(il)]->tel_host.as<char>();
+      const std::size_t vk = (sz(r) * V + sz(il)) * K, v = sz(r) * V + sz(il);
+      std::memcpy(f.expert[il], h + tl.ids + vk, K);
+      std::memcpy(f.gate[il], h + tl.gate + vk * 2, K * 2);
+      std::memcpy(&f.router_entropy[il], h + tl.rent + v * 2, 2);
+      f.cold[il] = static_cast<std::uint8_t>(h[tl.cold + v]);
+      if (tier_b) std::memcpy(&f.resid_norm[il], h + tl.resid + v * 4, 4);
+      const int q = im.qsa_of_layer[sz(il)];
+      if (q < 0) continue;
+      const std::size_t rq = sz(r) * Q + sz(q);
+      if (im.tel_hrows[sz(q)]) std::memcpy(&f.qsa_host_rows[q], h + tl.hrows + rq * 4, 4);
+      if (tier_b) {
+        std::memcpy(f.attn_entropy[q], h + tl.aent + rq * tel::kQsaHeads * 2, tel::kQsaHeads * 2);
+        std::memcpy(f.qsa_select[q], h + tl.qsel + rq * tel::kQsaDistBins * 2, tel::kQsaDistBins * 2);
+      }
+    }
+    out[sz(r)] = tel::from_v2(f);
+  }
+}
+
+}  // namespace
 
 std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, std::int64_t first, Rows want,
                                         int top_k, std::vector<graph::TopK>* top) {
@@ -1659,6 +1951,28 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
   const int hand_slot = static_cast<int>(im.chunk_index & 1);
   ++im.chunk_index;
   ++im.step_no;
+
+  // Telemetry: generated rows only (steps and verify chunks).
+  frames_.clear();
+  const auto t_pass = std::chrono::steady_clock::now();
+  const bool tel_on = im.tel_active && (want == Rows::kTopK || verify) && T <= kVerifyMax;
+  const bool tier_b = tel_on && opt_.tier_b_every > 0 && im.since_tier_b + T >= opt_.tier_b_every;
+  if (tel_on) im.since_tier_b = tier_b ? 0 : im.since_tier_b + static_cast<int>(T);
+  double t3_ms0 = 0;
+  if (tel_on) {
+    std::fill(im.tel_hrows.begin(), im.tel_hrows.end(), std::uint8_t{0});
+    std::lock_guard<std::mutex> lock(im.t3_mu);
+    t3_ms0 = im.t3_ms_total;
+  }
+  const double draft_ms = std::exchange(im.draft_ms, 0.0);
+  auto stamp = [&](StageT& S, int i, cudaStream_t s) {
+    if (tel_on) cuda::stamp(reinterpret_cast<std::uint64_t*>(S.tel + im.tl.stamps) + i, s);
+  };
+  auto tel_end = [&](StageT& S, cudaStream_t s) {
+    if (!tel_on) return;
+    DOLI_CUDA_CHECK(cudaMemcpyAsync(S.tel_host.data(), S.tel, im.tl.total, cudaMemcpyDeviceToHost, s));
+    S.tel_done.record(s);
+  };
 
   // --- Host-side inputs ------------------------------------------------------
   // The first stage's previous chunk has read the staging rows once it is done.
@@ -1774,9 +2088,13 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
     Pass c{hp, im, S, opt_, s};
     c.T = T;
     c.p0 = p0;
+    c.pos = im.rope_pos(p0 / P * P, p0 + T);
     c.verify = verify;
     c.routing_slot = verify ? -1 : (want == Rows::kTopK ? 0 : 1);
     c.trace = trace_ ? &trace : nullptr;
+    c.tel = tel_on;
+    c.tier_b = tier_b;
+    stamp(S, kTsStart, s);
 
     for (int il = S.l0; il < S.l1; ++il) {
       const CudaLayer& L = M.layers[sz(il)];
@@ -1796,12 +2114,14 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       }
       run_layer(c, il, L, S.layers[sz(il)], S.res);
     }
+    stamp(S, kTsLayers, s);
 
     if (!S.head) {
       // Hand-off to the next stage.
       auto& h = im.hand[si * 2 + sz(hand_slot)];
       DOLI_CUDA_CHECK(cudaMemcpyAsync(h.data(), S.res, sz(T * HW) * 4, cudaMemcpyDeviceToHost, s));
       S.done.record(s);
+      tel_end(S, s);
       continue;
     }
 
@@ -1813,6 +2133,8 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
       cuda::mat_mul(M.output, S.head_x, rows, E, S.head_logits, hp.n_vocab, s);
       cuda::top_k_logprobs_rows(S.head_logits, rows, hp.n_vocab, hp.n_vocab, top_k, S.top_ids, S.top_lp,
                                 cuda::kMaxTopK, s);
+      stamp(S, kTsHead, s);
+      tel_end(S, s);
       std::vector<int> ids(sz(rows * cuda::kMaxTopK));
       std::vector<float> lps(ids.size());
       DOLI_CUDA_CHECK(cudaMemcpyAsync(ids.data(), S.top_ids, ids.size() * 4, cudaMemcpyDeviceToHost, s));
@@ -1829,6 +2151,7 @@ std::vector<float> CudaSession::forward(std::span<const std::int32_t> tokens, st
         t.ids.assign(ids.begin() + r * cuda::kMaxTopK, ids.begin() + r * cuda::kMaxTopK + top_k);
         t.logprobs.assign(lps.begin() + r * cuda::kMaxTopK, lps.begin() + r * cuda::kMaxTopK + top_k);
       }
+      if (tel_on) build_frames(im, hp, frames_, tokens, p0, tier_b, t3_ms0, draft_ms, t_pass);
     } else if (want != Rows::kNone) {
       const i64 first_row = want == Rows::kAll ? 0 : T - 1;
       logits.resize(sz((T - first_row) * hp.n_vocab));
@@ -1867,6 +2190,7 @@ class CudaSession::SessionSnapshot final : public graph::DecodeSession::Snapshot
   std::uint64_t epoch = 0;
   bool caches = false;
   std::vector<std::int32_t> toks;
+  Positions positions;
   std::vector<std::vector<std::byte>> blobs;  // per stage, regions in order
   std::size_t total = 0;
 };
@@ -1912,6 +2236,7 @@ std::unique_ptr<CudaSession::SessionSnapshot> CudaSession::save(bool caches) {
   snap->epoch = im.epoch;
   snap->caches = caches;
   snap->toks = im.toks;
+  snap->positions = im.positions;
   for (auto& S : im.stages) {
     cuda::DeviceGuard guard(S.device);
     cudaStream_t s = S.stream.get();
@@ -1986,6 +2311,8 @@ void CudaSession::restore(const Snapshot& base) {
   im.verify_pending = false;
   im.rewind_to(snap.caches ? 0 : snap.pos);
   im.toks = snap.toks;
+  im.positions = snap.positions;
+  im.positions.truncate(snap.pos);
   n_past_ = snap.pos;
 }
 

@@ -69,10 +69,10 @@ GPUs are shared and noisy. The same Q8 setup measured 59–70 tok/s plain across
 
 ## Decisions for you
 
-1. **Drafter default per configuration.** Spec 17.4 says off by default on one card. *Recommended:* **on by default on A and C** (measured 1.31–1.63× and 1.10–1.29×), with the adaptive length; `drafter_pays()` reports when a workload does not pay. B (Titan V alone) is not measured yet; I propose measuring it in Q7 when the profiles are wired, and leaving it off until then.
-2. **Q4_0 MTP block.** *Recommended:* keep Q8_0, the only file that loads. A Q4_0 matmul kernel would gain about 240 resident experts, worth a few percent of plain speed. It would also likely cost acceptance, which is worth more. Revisit only if VRAM gets tighter (vision in Q6).
-3. **Snapshot hint from the chat layer.** *Recommended:* in Q6/Q7 the chat renderer passes `snapshot_at` = the end of the system prompt and tool list for every request. Without it, rewinds land only on prompt ends, turn ends and 8,192-token points.
-4. **CPU drafter (configuration D).** `FastCpuSession` has snapshots and parking but no verify/commit, because no CPU MTP exists. On the CPU each verified token reads close to a full set of experts, so the gain is doubtful. *Recommended:* no CPU drafter; D runs plain.
+1. **Drafter default per configuration.** **[decision 2026-12-18: as recommended]** Spec 17.4 says off by default on one card. *Recommended:* **on by default on A and C** (measured 1.31–1.63× and 1.10–1.29×), with the adaptive length; `drafter_pays()` reports when a workload does not pay. B (Titan V alone) is not measured yet; I propose measuring it in Q7 when the profiles are wired, and leaving it off until then.
+2. **Q4_0 MTP block.** **[decision 2026-12-18: keep Q8_0]** *Recommended:* keep Q8_0, the only file that loads. A Q4_0 matmul kernel would gain about 240 resident experts, worth a few percent of plain speed. It would also likely cost acceptance, which is worth more. Revisit only if VRAM gets tighter (vision in Q6).
+3. **Snapshot hint from the chat layer.** **[decision 2026-12-18: as recommended, Q6/Q7]** *Recommended:* in Q6/Q7 the chat renderer passes `snapshot_at` = the end of the system prompt and tool list for every request. Without it, rewinds land only on prompt ends, turn ends and 8,192-token points.
+4. **CPU drafter (configuration D).** **[decision 2026-12-18: no CPU drafter]** `FastCpuSession` has snapshots and parking but no verify/commit, because no CPU MTP exists. On the CPU each verified token reads close to a full set of experts, so the gain is doubtful. *Recommended:* no CPU drafter; D runs plain.
 
 ## Not done here
 

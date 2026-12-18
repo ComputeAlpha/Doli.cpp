@@ -176,6 +176,12 @@ class CudaSession final : public graph::DecodeSession {
     // Run the MTP block (the head stage's model must have it): its cache
     // follows every committed token, and mtp_draft() proposes tokens.
     bool mtp = false;
+    // Telemetry (spec qwen4 12): token frames of version 2 for the rows of
+    // step() and verify() (prefill rows have none); capture starts on and
+    // set_telemetry() switches it. Tier B on every tier_b_every-th token
+    // (0: never); a verify chunk's rows all carry it.
+    bool telemetry = false;
+    int tier_b_every = 16;
   };
   // Longest verify() block (a draft of mtp::kMaxDraft plus the anchor).
   static constexpr int kVerifyMax = 8;
@@ -222,7 +228,9 @@ class CudaSession final : public graph::DecodeSession {
   int head_device() const noexcept override;
   void* head_stream_handle() const noexcept override;
   const std::vector<telemetry::TokenFrame>& frames() const noexcept override { return frames_; }
-  void set_telemetry(bool) override {}
+  // Throws std::logic_error to switch on a session built without
+  // Options::telemetry.
+  void set_telemetry(bool on) override;
 
   void set_trace(Trace t) { trace_ = std::move(t); }
 

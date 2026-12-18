@@ -146,3 +146,14 @@ doli_add_test(test_vision
   SOURCES test_vision.cpp
   DEPS doli::vision
   LABELS cpu-model)
+
+doli_add_test(test_chat
+  SOURCES test_chat.cpp
+  DEPS doli::chat doli::tokenizer doli::gguf
+  LABELS cpu-model)
+
+# Qwen4 image prompts against llama.cpp b13415 (Q6), on the fast CPU session.
+doli_add_test(test_qwen4_vision
+  SOURCES test_qwen4_vision.cpp
+  DEPS doli::graph_qwen4 doli::chat doli::vision doli::tokenizer doli::backend_cpu
+  LABELS cpu-model)

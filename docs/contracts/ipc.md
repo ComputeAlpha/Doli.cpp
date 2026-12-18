@@ -1,6 +1,6 @@
 # Engine IPC protocol (version 1)
 
-Status: **frozen 2026-12-08 (M1.6)**. Producer: `doli-engine` (`engine/tools/doli_engine.cpp`, transport in `engine/ipc/`). Consumer: `doli-server` (Phase 2). Reference client: `doli-cli` (`engine/tools/doli_cli.cpp`). Spec: 5.8 (prefix reuse), 7.1 (processes).
+Status: **frozen 2026-12-08 (M1.6)**; additive revision 2026-12-18 (Q6, section at the end). Producer: `doli-engine` (`engine/tools/doli_engine.cpp`, transport in `engine/ipc/`). Consumer: `doli-server` (Phase 2). Reference client: `doli-cli` (`engine/tools/doli_cli.cpp`). Spec: 5.8 (prefix reuse), 7.1 (processes).
 
 Changes after the freeze are additive only: new optional request fields, new reply fields, new ops. Anything else raises `protocol` in `hello`.
 
@@ -165,6 +165,58 @@ The sampler sees the top 32 candidates of each position. If none of them is allo
 
 Qwen3-Embedding appends its end token itself; callers send plain text.
 
+## Revision 2026-12-18 (Q6, additive): several models, chat module, structured events
+
+The protocol stays at version 1: every change below is a new optional request field, a new reply field or a new event that a version 1 client does not ask for. Spec: `qwen4_spec.md` 9.1–9.2. The engine serves the model the file names (`general.architecture`: `inkling2_loop` for Inkling 2 Mini, `qwen4exp` for Qwen4 35B-A3B); the chat template, parser and tool-call grammar live in the engine (`engine/chat/`).
+
+### Engine arguments
+
+`doli-engine --role llm` accepts any supported model file. New: `--profile FILE` (calibration profile for the placement planner) and `--usage FILE` (expert-usage table, Qwen4; default `bench/calibration/qwen4-usage-doli.json`). `--drafter` defaults per model: Inkling's DSpark file on two cards; Qwen4's MTP sidecar `mtp-<model>-Q8_0.gguf` next to the model, on by default on both cards and on a card of sm_80 or newer alone, off on the Titan V alone and on the CPU (Q5 decision 1).
+
+### `hello` (LLM role) adds
+
+| Field | Meaning |
+|---|---|
+| `model` | `{"id", "architecture", "file", "quant"}`: the loaded model. `id` (`inkling-2-mini`, `qwen4-35b-a3b`, or the `--profile` name) is what clients show and key per-model settings on |
+| `modes` | `[{"name", "max_ctx", "kv"}]`: the context modes this model offers in this configuration (`set_mode` accepts their names). Inkling: `32k`, `64k`, `128k`. Qwen4: `64k` (FP16 KV), `256k` (Q8), `1m` (NVFP4; not on the CPU) |
+| `chat_format` | `"inkling2"` or `"qwen4"` |
+| `capabilities` | `{"vision", "drafter", "structured_output", "rewind", "parked_sessions", "tool_calls", "reasoning"}`; `reasoning` is `{"option": "reasoning_effort", "values": […], "default"}` |
+| `layout` | model shape for the dashboards: `layers`, `visits`, `experts`, `experts_used`, `attention_layers`, then `loop` (Inkling) or `stages` (Qwen4's placement split) |
+| `configuration`, `devices` | the hardware configuration (`dual`, `gpu0`, `gpu1`, `cpu`) and CUDA devices in pipeline order |
+| `image` | with vision: `max_tokens`, `patch`, `merge`, `pixels_per_token` (side of the square one image token covers) |
+
+`status` adds `session_cache` (`snapshots`, `snapshot_bytes`, `parked`, `parked_bytes`) and, with a drafter, `drafter_stats` (`rounds`, `acceptance`, `best_length`, `pays`: false means the drafter costs more than it saves and should be off at the next start).
+
+### `render` adds
+
+- `reasoning_effort` takes the model's values (`capabilities.reasoning.values`): Inkling `none` … `max` or a number; Qwen4 `off`, `low`, `high`, `xhigh`. `enable_thinking` (bool) and `preserve_thinking` (bool, keep earlier turns' reasoning) are accepted for Qwen4.
+- Reply field `prefix_ends`: token offsets where the stable part of the prompt ends (after the system prompt and the tool list). The engine keeps a snapshot there (Q5 decision 3), so a later prompt that diverges after that point resumes from it.
+- Qwen4 renders an image part as `<|vision_start|><|image_pad|><|vision_end|>`, and adds the generation prompt `<|im_start|>assistant\n<think>` (plus `</think>` when reasoning is `off`), so the output starts in the reasoning channel.
+
+### `generate` adds
+
+| Field | Meaning |
+|---|---|
+| `events` | `"tokens"` (default: the version 1 `token` events) or `"structured"`: `delta` events from the engine's parser instead of `token` events |
+| `stop` | default now the format's stop tokens (Inkling `[eos]`; Qwen4 `<\|im_end\|>`, `<\|endoftext\|>`) |
+| `grammar` | the model's own tool-call syntax (below); `"tool_calls"` without `tools` allows any tool name |
+
+**`delta` event** (structured events):
+
+```json
+{"type":"delta", "id":…, "channel":"reasoning"|"text", "text":"…"}
+{"type":"delta", "id":…, "channel":"tool_call", "index":0, "name":"get_weather"}
+{"type":"delta", "id":…, "channel":"tool_call", "index":0, "arguments_delta":"{\"city\":\"Paris\"}"}
+```
+
+Control tokens never appear in deltas. Leading and trailing whitespace of the reasoning and of each text segment is trimmed as the chat template does when it renders history. A tool call sends its `name` once the name is complete and its arguments as JSON when the call closes.
+
+**`done`** adds, with structured events, `message`: `{"reasoning", "text", "tool_calls":[{"id", "name", "arguments", "valid", "raw" (when not valid)}]}`. A call to an undeclared tool or with malformed syntax has `valid: false` and keeps the raw text; an unterminated call at the end of the output is dropped. `done` also adds `reused_from`: `"resident"`, `"snapshot"` or `"parked"` when tokens were reused.
+
+**Prefix reuse with rewind (Qwen4):** besides the held tokens, the engine keeps snapshots at `prefix_ends` and at the end of each run, and parks one session. A prompt that diverges inside the held tokens resumes from the latest snapshot at or before the divergence (`reused_from`), instead of a full prefill. Inkling's rule is unchanged.
+
+**Tool-call syntax (Qwen4):** `<tool_call>\n<function=NAME>\n<parameter=KEY>\nVALUE\n</parameter>\n</function>\n</tool_call>`. With the grammar on, NAME must be a declared tool, KEY one of its parameters, values of non-string parameters must be valid JSON, and only `</tool_call>` may follow `</function>`.
+
 ## Versioning
 
-`protocol` in `hello` is 1. A client checks it on connect and refuses a higher major version.
+`protocol` in `hello` is 1. A client checks it on connect and refuses a higher major version. Revisions: 2026-12-18 (Q6, above).

@@ -87,6 +87,12 @@ void gdn_gate_norm(float* o, const float* z, i64 z_stride, i64 T, int hv, int D,
 struct RopeParams {
   int n_rot = 0;
   float theta_scale = 0;  // base^(-2 / n_rot), computed on the host
+  // M-RoPE positions by slot ([slot][3]: time, height, width; device or
+  // mapped host memory), with the pairs per axis (ggml's interleaved
+  // sections: pair i takes axis i % 3 while i < 3 * sections[axis]). Null:
+  // a slot's position is the slot on every axis (text only).
+  const int* pos = nullptr;
+  int sections[4] = {0, 0, 0, 0};
 };
 
 // Query/key preparation for positions p0 + t:
@@ -255,14 +261,56 @@ inline i64 qsa_part_floats(i64 max_sel, int H, int D) {
 }
 void qsa_attention(const QsaAttn& p, cudaStream_t s);
 
+// Telemetry (frame version 2, Tier B): the entropy (nats, FP16) of each query
+// head's attention weights over the rows qsa_attention reads (the selected
+// blocks and the query's own block; Qwen4's QSA has no sink),
+// out[t * out_stride + h]. Reads the same K rows again; results do not
+// depend on it. Uses p.part as scratch (T * H * splits * 3 floats).
+void qsa_entropy(const QsaAttn& p, std::uint16_t* out, i64 out_stride, cudaStream_t s);
+
+// Telemetry of a selection (frame version 2), one query per row t at p0 + t:
+//  - share (FP16, Tier B, may be null): share[t * share_stride + i] = the
+//    share of the indexer-selected blocks at distance (p - first row of the
+//    block) below 4K, 32K, 256K and beyond (the bins of IdxSelect::dist);
+//    zeros when no block is selected. The query's own block is not counted.
+//  - host_rows (Tier A, may be null): host_rows[t * host_stride] = selected
+//    rows whose K/V block lives in [host_lo, host_hi) (`1m` mode).
+struct QsaSelTap {
+  const int* sel = nullptr;  // [T][max_sel] (idx_select)
+  const int* n_sel = nullptr;
+  i64 T = 0, p0 = 0, max_sel = 0;
+  int P = 0;
+  KvRows kv;
+  const unsigned char* host_lo = nullptr;
+  const unsigned char* host_hi = nullptr;
+  std::uint16_t* share = nullptr;
+  i64 share_stride = 0;
+  std::uint32_t* host_rows = nullptr;
+  i64 host_stride = 0;
+};
+void qsa_select_tap(const QsaSelTap& p, cudaStream_t s);
+
 // ---------------------------------------------------------------------------
 // MoE
 // ---------------------------------------------------------------------------
 
 // Softmax over n_expert logits, the k largest (lower index on ties),
 // weights p / max(sum of the k, 6.103515625e-5). sel/wsel: [T][k].
+// tap (telemetry, frame version 2, Tier A; may be null): row t writes
+// ids[t * row_stride + j] and the weight as FP16 at gate[same] for j < k,
+// the entropy (nats, FP16) of the softmax over all n_expert at
+// entropy[t * entropy_stride], and how many of the k experts have
+// resident[e] == 0 (not in VRAM) at cold[t * entropy_stride].
+struct SoftmaxRouterTap {
+  std::uint8_t* ids = nullptr;
+  std::uint16_t* gate = nullptr;
+  std::uint16_t* entropy = nullptr;
+  std::uint8_t* cold = nullptr;
+  const std::uint8_t* resident = nullptr;  // [n_expert]
+  i64 row_stride = 0, entropy_stride = 0;
+};
 void router_softmax_topk(const float* logits, i64 T, int n_expert, int k, int* sel, float* wsel,
-                         cudaStream_t s);
+                         cudaStream_t s, const SoftmaxRouterTap* tap = nullptr);
 
 // counts[ids[i]] += 1 for i < n (integer atomics; usage calibration).
 void count_ids(const int* ids, i64 n, int* counts, cudaStream_t s);

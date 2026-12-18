@@ -1,7 +1,10 @@
 // Contract tests: the server's IPC client and supervisor against the real
 // doli-engine (docs/contracts/ipc.md). Built twice: with
 // DOLI_CONTRACT_ROLE_AUX (label cpu-model, Qwen3 models) and with
-// DOLI_CONTRACT_ROLE_LLM (label gpu, Inkling 2 Mini on both cards).
+// DOLI_CONTRACT_ROLE_LLM (label gpu, Inkling 2 Mini on both cards); with
+// DOLI_CONTRACT_MODEL_QWEN4 as well, the LLM cases run on Qwen4 35B-A3B
+// (both cards, `64k` mode), plus its own (Q6: hello fields, structured
+// events, rewind).
 
 #include <gtest/gtest.h>
 
@@ -70,6 +73,11 @@ struct Stream {
   }
 };
 
+#ifdef DOLI_CONTRACT_MODEL_QWEN4
+// Its own suite name, so ctest keeps both builds' cases apart.
+#define Contract Qwen4Contract
+#endif
+
 // One supervised engine for the whole suite: loading is the slow part.
 class Contract : public ::testing::Test {
  protected:
@@ -87,6 +95,9 @@ class Contract : public ::testing::Test {
     cfg_->aux.enabled = role() == "aux";
     cfg_->llm.startup_timeout = 300'000ms;
     cfg_->aux.startup_timeout = 60'000ms;
+#ifdef DOLI_CONTRACT_MODEL_QWEN4
+    cfg_->llm.args = {"--model", doli::test::qwen4_q4_path().string(), "--mode", "64k"};
+#endif
     proc_ = new EngineProcess(*cfg_, role() == "llm" ? cfg_->llm : cfg_->aux);
   }
   static void TearDownTestSuite() {
@@ -114,6 +125,9 @@ class Contract : public ::testing::Test {
   }
   static bool models_present() {
     namespace fs = std::filesystem;
+#ifdef DOLI_CONTRACT_MODEL_QWEN4
+    if (role() == "llm") return fs::exists(doli::test::qwen4_q4_path());
+#endif
     if (role() == "llm") return fs::exists(doli::test::inkling_q4_path());
     return fs::exists(doli::test::qwen3_embed_path()) && fs::exists(doli::test::qwen3_rerank_path());
   }
@@ -350,6 +364,154 @@ TEST_F(Contract, LlmKillMidGenerationAndRestart) {
   fresh->submit(g2, s2.handler());
   EXPECT_EQ(s2.wait(60s).at("type").as_string(), "done");
 }
+
+#ifdef DOLI_CONTRACT_MODEL_QWEN4
+
+json::Value weather_tool() {
+  return json::parse(R"({"type":"function","function":{"name":"get_weather","description":"Weather forecast",
+    "parameters":{"type":"object","properties":{"city":{"type":"string"},"days":{"type":"integer"}},
+    "required":["city"]}}})");
+}
+
+TEST_F(Contract, Qwen4HelloDescribesTheModel) {
+  const auto& h = client_->hello();
+  EXPECT_EQ(h.at("protocol").as_int(), 1);
+  EXPECT_EQ(h.at("model").at("id").as_string(), "qwen4-35b-a3b");
+  EXPECT_EQ(h.at("model").at("architecture").as_string(), "qwen4exp");
+  EXPECT_EQ(h.at("chat_format").as_string(), "qwen4");
+  EXPECT_EQ(h.at("mode").as_string(), "64k");
+  std::vector<std::string> modes;
+  for (const auto& m : h.at("modes").as_array()) modes.push_back(m.at("name").as_string());
+  EXPECT_EQ(modes, (std::vector<std::string>{"64k", "256k", "1m"}));
+  const auto& c = h.at("capabilities");
+  EXPECT_TRUE(c.at("rewind").as_bool());
+  EXPECT_TRUE(c.at("parked_sessions").as_bool());
+  EXPECT_TRUE(c.at("tool_calls").as_bool());
+  EXPECT_EQ(c.at("reasoning").at("default").as_string(), "high");
+  EXPECT_EQ(h.at("layout").at("layers").as_int(), 40);
+  EXPECT_EQ(h.at("layout").at("attention_layers").as_array().size(), 10u);
+}
+
+// A tool-call turn with structured events: reasoning and the call arrive
+// as deltas, `done` carries the parsed message; the follow-up turn with the
+// tool result reuses the prefix.
+TEST_F(Contract, Qwen4StructuredToolCallTurn) {
+  json::Value user = json::Object{};
+  user.set("role", "user");
+  user.set("content", "What's the weather in Paris for the next 3 days? Use the tool.");
+  json::Value msgs = json::Array{user};
+  auto sampling = json::Value(json::Object{});
+  sampling.set("temperature", 0.0);
+  auto g = msg("generate");
+  g.set("messages", msgs);
+  g.set("tools", json::Array{weather_tool()});
+  g.set("reasoning_effort", "low");
+  g.set("events", "structured");
+  g.set("max_tokens", 400);
+  g.set("sampling", sampling);
+  Stream s;
+  client_->submit(g, s.handler());
+  const auto d = s.wait(180s);
+  ASSERT_EQ(d.at("type").as_string(), "done") << json::dump(d);
+  {
+    std::lock_guard lk(s.mu);
+    bool saw_call_name = false;
+    for (const auto& m : s.msgs) {
+      EXPECT_NE(m.at("type").as_string(), "token");
+      if (m.at("type").as_string() == "delta" && m.at("channel").as_string() == "tool_call" && m.find("name"))
+        saw_call_name = m.at("name").as_string() == "get_weather";
+    }
+    EXPECT_TRUE(saw_call_name);
+  }
+  const auto& message = d.at("message");
+  ASSERT_EQ(message.at("tool_calls").as_array().size(), 1u) << json::dump(message);
+  const auto& call = message.at("tool_calls").as_array()[0];
+  EXPECT_TRUE(call.at("valid").as_bool());
+  EXPECT_EQ(call.at("name").as_string(), "get_weather");
+  EXPECT_EQ(call.at("arguments").at("city").as_string(), "Paris");
+  EXPECT_EQ(d.at("grammar_violations").as_int(), 0);
+
+  // Turn 2: the assistant's call and the tool's answer.
+  json::Value fn = json::Object{};
+  fn.set("name", "get_weather");
+  fn.set("arguments", call.at("arguments"));
+  json::Value tc = json::Object{};
+  tc.set("type", "function");
+  tc.set("function", fn);
+  json::Value asst = json::Object{};
+  asst.set("role", "assistant");
+  asst.set("content", message.at("text"));
+  asst.set("reasoning_content", message.at("reasoning"));
+  asst.set("tool_calls", json::Array{tc});
+  json::Value tool = json::Object{};
+  tool.set("role", "tool");
+  tool.set("content", "Sunny, 21 C; cloudy, 18 C; rain, 15 C.");
+  msgs.push_back(asst);
+  msgs.push_back(tool);
+  auto g2 = msg("generate");
+  g2.set("messages", msgs);
+  g2.set("tools", json::Array{weather_tool()});
+  g2.set("reasoning_effort", "low");
+  g2.set("events", "structured");
+  g2.set("max_tokens", 300);
+  g2.set("sampling", sampling);
+  Stream s2;
+  client_->submit(g2, s2.handler());
+  const auto d2 = s2.wait(180s);
+  ASSERT_EQ(d2.at("type").as_string(), "done") << json::dump(d2);
+  EXPECT_GT(d2.at("reused_tokens").as_int(), 0);
+  EXPECT_FALSE(d2.at("message").at("text").as_string().empty());
+  std::printf("[ metric ] qwen4 turn 2: reused %lld of %lld tokens (%s)\n",
+              static_cast<long long>(d2.at("reused_tokens").as_int()),
+              static_cast<long long>(d2.at("prompt_tokens").as_int()),
+              d2.find("reused_from") ? d2.at("reused_from").as_string().c_str() : "-");
+}
+
+// A changed user turn after the same system prompt and tools resumes from
+// the snapshot at prefix_ends instead of prefilling everything.
+TEST_F(Contract, Qwen4DivergedTurnResumesFromSnapshot) {
+  json::Value sys = json::Object{};
+  sys.set("role", "system");
+  sys.set("content", "You are a terse assistant. Answer in one sentence.");
+  auto turn = [&](const std::string& q) {
+    json::Value u = json::Object{};
+    u.set("role", "user");
+    u.set("content", q);
+    return json::Value(json::Array{sys, u});
+  };
+  auto render = msg("render");
+  render.set("messages", turn("Hello"));
+  render.set("tools", json::Array{weather_tool()});
+  const auto r = client_->call(render, 10s);
+  ASSERT_FALSE(r.at("prefix_ends").as_array().empty());
+  const auto stable = r.at("prefix_ends").as_array().back().as_int();
+  auto sampling = json::Value(json::Object{});
+  sampling.set("temperature", 0.0);
+  std::vector<json::Value> dones;
+  for (const char* q : {"What is the capital of France?", "Name a prime number above 50."}) {
+    auto g = msg("generate");
+    g.set("messages", turn(q));
+    g.set("tools", json::Array{weather_tool()});
+    g.set("reasoning_effort", "off");
+    g.set("events", "structured");
+    g.set("max_tokens", 40);
+    g.set("sampling", sampling);
+    Stream s;
+    client_->submit(g, s.handler());
+    dones.push_back(s.wait(120s));
+    ASSERT_EQ(dones.back().at("type").as_string(), "done") << json::dump(dones.back());
+  }
+  const auto& d2 = dones.back();
+  EXPECT_GE(d2.at("reused_tokens").as_int(), stable);
+  ASSERT_TRUE(d2.find("reused_from"));
+  std::printf("[ metric ] qwen4 diverged turn: reused %lld (stable prefix %lld) from %s\n",
+              static_cast<long long>(d2.at("reused_tokens").as_int()), static_cast<long long>(stable),
+              d2.at("reused_from").as_string().c_str());
+  auto st = client_->call(msg("status"), 5s);
+  EXPECT_GT(st.at("session_cache").at("snapshots").as_int(), 0);
+}
+
+#endif  // DOLI_CONTRACT_MODEL_QWEN4
 
 #endif  // DOLI_CONTRACT_ROLE_LLM
 

@@ -21,12 +21,17 @@ inline std::filesystem::path inkling_q4_path() {
   return model_dir() / "inkling-2-mini" / "Inkling-2-Mini-UD-Q4_K_M.gguf";
 }
 
+inline std::filesystem::path qwen4_q4_path() { return model_dir() / "qwen4" / "Qwen4-35B-A3B-Q4_K_M.gguf"; }
+
 inline std::filesystem::path qwen3_embed_path() {
   return model_dir() / "qwen3" / "Qwen3-Embedding-0.6B-Q8_0.gguf";
 }
 
 inline std::filesystem::path mmproj_path() {
   return model_dir() / "inkling-2-mini" / "mmproj-F16.gguf";
+}
+inline std::filesystem::path qwen4_mmproj_path() {
+  return model_dir() / "qwen4" / "mmproj-F16.gguf";
 }
 inline std::filesystem::path qwen3_rerank_path() {
   return model_dir() / "qwen3" / "qwen3-reranker-0.6b-q8_0.gguf";

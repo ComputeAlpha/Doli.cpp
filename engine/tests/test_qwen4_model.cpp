@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <memory>
+#include <random>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -285,6 +286,67 @@ TEST_F(Qwen4Model, FastCpuSessionSnapshotsAndParking) {
   fresh_toks.insert(fresh_toks.end(), toks.begin() + 80, toks.begin() + 86);
   const auto full2 = f.decode(fresh_toks, true);
   EXPECT_TRUE(same(b, std::vector<float>(full2.end() - static_cast<std::ptrdiff_t>(6 * V), full2.end())));
+}
+
+// Image rows with M-RoPE positions (Q6): the fast session agrees with the
+// reference bit for bit; the grid changes the result (positions are not
+// the slots); a snapshot taken after an image restores exactly.
+TEST_F(Qwen4Model, ImageRowsTakeMropePositions) {
+  const auto toks = long_prompt(generation("chat_multiturn"), 120);
+  const auto& hp = model_->hp;
+  const std::int64_t E = hp.n_embd, at = 21, gw = 8, gh = 6, n_img = gw * gh;
+  std::vector<float> img(static_cast<std::size_t>(n_img * E));
+  std::mt19937 rng(11);
+  std::normal_distribution<float> nd(0.0f, 0.03f);
+  for (auto& v : img) v = nd(rng);
+  using Rows = doli::graph::Session::InputRows;
+  const Rows grid[] = {{at, n_img, img.data(), static_cast<int>(gw)}};
+  const Rows flat[] = {{at, n_img, img.data(), 0}};
+  const std::size_t V = static_cast<std::size_t>(hp.n_vocab);
+  const std::span<const std::int32_t> all(toks);
+
+  q4::CpuSession::Options ro;
+  ro.max_ctx = 256;
+  ro.ubatch = 50;  // chunks split the image
+  q4::CpuSession ref(*model_, *pool_, ro);
+  q4::FastCpuSession::Options fo;
+  fo.max_ctx = 256;
+  fo.ubatch = 50;
+  q4::FastCpuSession fast(*model_, *pool_, fo);
+  const auto a = ref.decode_with_rows(all.subspan(0, 100), grid, true);
+  const auto b = fast.decode_with_rows(all.subspan(0, 100), grid, true);
+  EXPECT_TRUE(same(a, b));
+  const auto a2 = ref.decode(all.subspan(100, 6), true);
+  const auto b2 = fast.decode(all.subspan(100, 6), true);
+  EXPECT_TRUE(same(a2, b2));
+
+  // Without the grid the image rows sit at their slots: different logits
+  // from the image on, the same before it.
+  ref.reset();
+  const auto c = ref.decode_with_rows(all.subspan(0, 100), flat, true);
+  EXPECT_TRUE(std::equal(a.begin(), a.begin() + static_cast<std::ptrdiff_t>(at * V), c.begin()));
+  EXPECT_FALSE(std::equal(a.end() - static_cast<std::ptrdiff_t>(V), a.end(), c.end() - static_cast<std::ptrdiff_t>(V)));
+
+  // Snapshot after the image, run on, rewind, run the same tokens again.
+  fast.reset();
+  fast.decode_with_rows(all.subspan(0, 90), grid);
+  const auto snap = fast.snapshot();
+  const auto first = fast.decode(all.subspan(90, 16), true);
+  fast.restore(*snap);
+  const auto again = fast.decode(all.subspan(90, 16), true);
+  EXPECT_TRUE(same(first, again));
+  EXPECT_TRUE(same(std::vector<float>(first.end() - static_cast<std::ptrdiff_t>(6 * V), first.end()), b2));
+  // Back before the image, text only: as a fresh text-only sequence.
+  fast.reset();
+  fast.decode(all.subspan(0, 20));
+  const auto text_snap = fast.snapshot();
+  const Rows later[] = {{at - 20, n_img, img.data(), static_cast<int>(gw)}};
+  fast.decode_with_rows(all.subspan(20, 80), later);
+  fast.restore(*text_snap);
+  const auto t1 = fast.decode(all.subspan(20, 4), true);
+  q4::FastCpuSession plain(*model_, *pool_, fo);
+  const auto t2 = plain.decode(all.subspan(0, 24), true);
+  EXPECT_TRUE(same(t1, std::vector<float>(t2.end() - static_cast<std::ptrdiff_t>(4 * V), t2.end())));
 }
 
 // Decision 2026-12-18 (H1): `1m` is not offered on the CPU.

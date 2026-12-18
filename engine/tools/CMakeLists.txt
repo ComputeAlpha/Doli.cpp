@@ -61,10 +61,11 @@ target_compile_definitions(doli-aux-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOU
 
 # The engine process (both roles). Without CUDA the llm role runs on the CPU.
 set(_doli_engine_deps doli::common doli::ipc doli::tokenizer doli::graph_qwen3 doli::runtime
-    doli::graph_inkling2_loop doli::mtp doli::sampler doli::telemetry doli::vision)
+    doli::graph_inkling2_loop doli::graph_qwen4 doli::chat doli::mtp doli::sampler doli::telemetry doli::vision)
 doli_add_tool(doli-engine
-  SOURCES doli_engine.cpp
+  SOURCES doli_engine.cpp llm_backend.cpp
   DEPS ${_doli_engine_deps})
+target_compile_definitions(doli-engine PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 doli_add_tool(doli-cli
   SOURCES doli_cli.cpp

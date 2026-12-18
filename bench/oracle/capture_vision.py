@@ -29,11 +29,16 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8099")
     ap.add_argument("--out", required=True, type=pathlib.Path)
+    # Qwen4 (Q6): --effort off (its template's value for no reasoning).
+    ap.add_argument("--effort", default="none", help="chat_template_kwargs.reasoning_effort")
     a = ap.parse_args()
     wait_ready(a.url, 600)
     props = get(a.url, "/props")
     cases = load_jsonl(REPO / "eval" / "engine_prompts" / "vision.jsonl")
-    out = {"build": props.get("build_info"), "cases": []}
+    out = {"build": props.get("build_info"), "effort": a.effort, "cases": []}
+    kwargs = {"reasoning_effort": a.effort}
+    if a.effort == "off":
+        kwargs["enable_thinking"] = False  # the server turns thinking on by default
     for c in cases:
         buf = io.BytesIO()
         Image.open(REPO / "eval" / "vision" / "images" / f"{c['image']}.ppm").save(buf, format="PNG")
@@ -42,10 +47,14 @@ def main():
                                               {"type": "text", "text": c["text"]}]}]
         # The template text with the server's media marker where the image goes.
         text = post(a.url, "/apply-template",
-                    {"messages": msgs, "chat_template_kwargs": {"reasoning_effort": "none"}})["prompt"]
+                    {"messages": msgs, "chat_template_kwargs": kwargs})["prompt"]
         # The server's media marker (random per server start) marks the image.
         if len(re.findall(r"<__media_\w+__>", text)) != 1:
             raise SystemExit(f"expected one media marker in the rendered prompt: {text!r}")
+        # b13415: /apply-template draws its own random marker; /completion
+        # expects the server's (/props media_marker).
+        if props.get("media_marker"):
+            text = re.sub(r"<__media_\w+__>", props["media_marker"], text)
         res = post(a.url, "/completion", {
             "prompt": {"prompt_string": text, "multimodal_data": [base64.b64encode(buf.getvalue()).decode()]},
             "n_predict": c["n_predict"], "temperature": 0.0, "top_k": 1, "samplers": ["top_k"],

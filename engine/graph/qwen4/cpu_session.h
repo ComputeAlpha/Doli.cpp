@@ -14,6 +14,7 @@
 
 #include "backend/cpu/thread_pool.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/positions.h"
 #include "graph/session.h"
 
 namespace doli::qwen4 {
@@ -71,6 +72,7 @@ class CpuSession final : public graph::Session {
   cpu::ThreadPool& pool_;
   Options opt_;
   std::int64_t n_past_ = 0;
+  Positions positions_;  // rotary positions (images: M-RoPE)
   Trace trace_;
   std::unique_ptr<Impl> impl_;
 };

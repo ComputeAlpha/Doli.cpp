@@ -369,6 +369,7 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
       }
       std::vector<std::vector<int>> sel(sz(T));
       std::vector<float> attn(sz(T * H * D));
+      std::vector<double> ent(sz(T * H));  // telemetry: attention entropy per head
       for (i64 t = 0; t < T; ++t) {
         const i64 p = p0 + t, n_vis = (p + 1) / P;
         std::vector<int> order(sz(n_vis));
@@ -404,6 +405,8 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
           }
           double sum = 0;
           for (auto& x : w) sum += (x = std::exp(x - mx));
+          for (const float x : w)
+            if (x > 0) ent[sz(t * H + h)] -= (x / sum) * std::log(x / sum);
           for (int i = 0; i < D; ++i) {
             float acc = 0;
             for (std::size_t j = 0; j < cells.size(); ++j)
@@ -473,6 +476,43 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
       at.part = d_part.as<float>();
       cu::qsa_attention(at, nullptr);
       for (i64 t = 0; t < T; ++t) n_selected_blocks += static_cast<i64>(sel[sz(t)].size()) / P;
+      // Telemetry taps (frame version 2): entropy per head, selection shares
+      // by distance, rows read from the block in host memory.
+      auto d_ent = zeros(d.index, sz(T * H) * 2), d_share = zeros(d.index, sz(T * 4) * 2),
+           d_hrows = zeros(d.index, sz(T) * 4);
+      cu::qsa_entropy(at, d_ent.as<std::uint16_t>(), H, nullptr);
+      cu::QsaSelTap tap;
+      tap.sel = d_sel.as<int>();
+      tap.n_sel = d_nsel.as<int>();
+      tap.T = T;
+      tap.p0 = p0;
+      tap.max_sel = max_sel;
+      tap.P = P;
+      tap.kv = kvr;
+      tap.host_lo = static_cast<const unsigned char*>(host_blk_dev);
+      tap.host_hi = tap.host_lo + blk_bytes;
+      tap.share = d_share.as<std::uint16_t>();
+      tap.share_stride = 4;
+      tap.host_rows = d_hrows.as<std::uint32_t>();
+      tap.host_stride = 1;
+      cu::qsa_select_tap(tap, nullptr);
+      {
+        const auto got_ent = download<std::uint16_t>(d_ent, sz(T * H));
+        const auto got_share = download<std::uint16_t>(d_share, sz(T * 4));
+        const auto got_hrows = download<std::uint32_t>(d_hrows, sz(T));
+        for (i64 t = 0; t < T; ++t) {
+          const i64 p = p0 + t;
+          for (int h = 0; h < H; ++h)
+            EXPECT_NEAR(from_f16(got_ent[sz(t * H + h)]), ent[sz(t * H + h)], 2e-3 + 1e-3 * ent[sz(t * H + h)])
+                << d.name << " entropy t " << t << " h " << h;
+          const auto& cells = sel[sz(t)];
+          const i64 n_blocks = (static_cast<i64>(cells.size()) - (p % P + 1)) / P;
+          EXPECT_EQ(from_f16(got_share[sz(t * 4)]), n_blocks > 0 ? 1.0f : 0.0f) << d.name << " share t " << t;
+          for (int b = 1; b < 4; ++b) EXPECT_EQ(got_share[sz(t * 4 + b)], 0) << d.name << " share t " << t;
+          const auto in_host = std::count_if(cells.begin(), cells.end(), [&](int c) { return (c >> shift) == 2; });
+          EXPECT_EQ(got_hrows[sz(t)], static_cast<std::uint32_t>(in_host)) << d.name << " host rows t " << t;
+        }
+      }
 
       const std::string tag = d.name + " p0 " + std::to_string(p0);
       expect_close(download<float>(d_q, q.size()), q, 1e-5, tag + " q");
@@ -1484,6 +1524,56 @@ TEST_F(Qwen4CudaModel, MatchesCpuReferenceOnEachCard) {
     s.reset();
     const auto again = run(s);
     EXPECT_EQ(again, got) << d.name << " after reset";
+  }
+}
+
+// Image rows with M-RoPE positions (Q6): the rope and pooled-key kernels
+// read the per-slot positions; each card agrees with the CPU reference.
+TEST_F(Qwen4CudaModel, ImageRowsMatchCpuReference) {
+  const auto& hp = model_->hp;
+  const i64 E = hp.n_embd, at = 5, gw = 8, n_img = 48;
+  std::vector<std::int32_t> seq(prompt_.begin(), prompt_.begin() + at);
+  seq.insert(seq.end(), n_img, 248056);  // <|image_pad|>
+  seq.insert(seq.end(), prompt_.begin() + at, prompt_.end());
+  std::vector<float> img(sz(n_img * E));
+  std::mt19937 rng(11);
+  std::normal_distribution<float> nd(0.0f, 0.03f);
+  for (auto& v : img) v = nd(rng);
+  const doli::graph::Session::InputRows rows[] = {{at, n_img, img.data(), static_cast<int>(gw)}};
+  auto run_img = [&](doli::graph::Session& s, bool grid) {
+    doli::graph::Session::InputRows r = rows[0];
+    if (!grid) r.grid_w = 0;
+    std::vector<std::vector<double>> out;
+    auto l = s.decode_with_rows(seq, std::span(&r, 1));
+    for (std::size_t i = 0; i < forced_.size(); ++i) {
+      out.push_back(log_softmax(l.data(), l.size()));
+      l = s.decode(std::span<const std::int32_t>(&forced_[i], 1));
+    }
+    return out;
+  };
+  q4::CpuSession::Options so;
+  so.max_ctx = kCtx;
+  q4::CpuSession ref(*model_, *pool_, so);
+  const auto want = run_img(ref, true);
+  for (const auto& d : devices()) {
+    const auto en = engine({d.index});
+    auto& s = en->session();
+    const auto got = run_img(s, true);
+    Bands b;
+    for (std::size_t i = 0; i < got.size(); ++i) b.add(want[i], got[i]);
+    b.expect_within(d.name + " with an image");
+    // The grid matters: sequential positions give other log-probs.
+    s.reset();
+    const auto flat = run_img(s, false);
+    double moved = 0;
+    for (std::size_t i = 0; i < flat.size(); ++i)
+      for (std::size_t k = 0; k < flat[i].size(); ++k)
+        if (want[i][k] >= -5.0) moved = std::max(moved, std::fabs(flat[i][k] - got[i][k]));
+    std::printf("%s: largest change from the grid %.3f\n", d.name.c_str(), moved);
+    EXPECT_GT(moved, 0.05);
+    // reset() forgets the image.
+    s.reset();
+    EXPECT_EQ(run(s).size(), ref_.size());
   }
 }
 

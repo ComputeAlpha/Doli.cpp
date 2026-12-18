@@ -1,8 +1,14 @@
 // doli-engine: the engine process that doli-server supervises (spec 4).
 //
-//   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode 32k|64k|128k] [--kv f16|q8_0]
+//   doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE] [--mode MODE] [--kv f16|q8_0]
+//               [--profile NAME] [--usage FILE]
 //               [--devices auto|cpu|N|N,M] [--threads N]
 //               [--drafter-on | --no-drafter] [--runs DIR] [--shm NAME] [--tier-b N]
+//
+// The model file's architecture picks the backend (tools/llm_backend.h):
+// Inkling 2 (modes 32k, 64k, 128k; --drafter the DSpark file) or Qwen4
+// (modes 64k, 256k, 1m; --drafter the MTP sidecar, default
+// mtp-<model>-Q8_0.gguf next to the model; --usage the expert-usage table).
 //
 // --devices picks the hardware configuration (qwen4 spec 17.1): both cards,
 // one card (experts that do not fit run on the CPU during decode), or the
@@ -59,6 +65,8 @@
 #include "tokenizer/chat_template.h"
 #include "tokenizer/tokenizer.h"
 #include "vision/vision.h"
+#include "tools/llm_backend.h"
+#include "chat/format.h"
 
 #ifdef DOLI_WITH_CUDA
 #include "backend/cuda/cuda_check.h"
@@ -88,7 +96,8 @@ fs::path model_dir() {
 struct Args {
   std::string role, socket, mode, shm;  // mode empty: the configuration's default
   std::string devices = "auto";
-  fs::path model, drafter, embed, rerank, runs, mmproj;
+  fs::path model, drafter, embed, rerank, runs, mmproj, usage;
+  std::string profile;  // model profile name reported in hello (empty: the architecture's)
   std::optional<bool> use_drafter;
   std::string kv;  // global KV storage, f16 or q8_0; empty: the mode's
   bool vision = true;
@@ -99,7 +108,8 @@ struct Args {
 [[noreturn]] void usage(const std::string& why = {}) {
   if (!why.empty()) std::cerr << "doli-engine: " << why << "\n";
   std::cerr << "usage: doli-engine --role llm --socket PATH [--model FILE] [--drafter FILE]\n"
-               "                   [--mode 32k|64k|128k] [--drafter-on | --no-drafter] [--kv f16|q8_0]\n"
+               "                   [--mode MODE] [--drafter-on | --no-drafter] [--kv f16|q8_0]\n"
+               "                   [--profile NAME] [--usage FILE]\n"
                "                   [--devices auto|cpu|N|N,M] [--threads N]\n"
                "                   [--runs DIR] [--shm NAME] [--tier-b N] [--mmproj FILE | --no-vision]\n"
                "       doli-engine --role aux --socket PATH [--embed FILE] [--rerank FILE]\n"
@@ -131,6 +141,8 @@ Args parse(int argc, char** argv) {
     else if (s == "--shm") a.shm = next();
     else if (s == "--mmproj") a.mmproj = next();
     else if (s == "--no-vision") a.vision = false;
+    else if (s == "--profile") a.profile = next();
+    else if (s == "--usage") a.usage = next();
     else if (s == "--embed") a.embed = next();
     else if (s == "--rerank") a.rerank = next();
     else if (s == "--threads") a.threads = std::stoi(next());
@@ -148,7 +160,6 @@ Args parse(int argc, char** argv) {
   if (a.role != "llm" && a.role != "aux") usage("--role must be llm or aux");
   if (a.socket.empty()) usage("--socket is required");
   if (a.model.empty()) a.model = model_dir() / "inkling-2-mini" / "Inkling-2-Mini-UD-Q4_K_M.gguf";
-  if (a.drafter.empty()) a.drafter = a.model.parent_path() / "dspark-Inkling-2-Mini-Q8_0.gguf";
   if (a.mmproj.empty()) a.mmproj = a.model.parent_path() / "mmproj-F16.gguf";
   if (a.embed.empty()) a.embed = model_dir() / "qwen3" / "Qwen3-Embedding-0.6B-Q8_0.gguf";
   if (a.rerank.empty()) a.rerank = model_dir() / "qwen3" / "qwen3-reranker-0.6b-q8_0.gguf";
@@ -298,29 +309,37 @@ class LlmRole final : public Role {
  public:
   explicit LlmRole(const Args& a) : args_(a) {
     const auto t0 = Clock::now();
-    file_ = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(a.model));
-    // The file's architecture picks the graph (spec qwen4 4); one this build
-    // does not ship is a load failure (exit 3), never a fallback.
-    if (const auto arch = file_->require_string("general.architecture"); arch != "inkling2_loop") {
-      throw std::runtime_error("architecture '" + std::string(arch) +
-                               "' is not supported by this build (supported: inkling2_loop)");
-    }
-    model_ = std::make_unique<ink::Model>(ink::Model::load(*file_));
-    tok_ = std::make_unique<doli::tok::Tokenizer>(doli::tok::Tokenizer::from_gguf(*file_));
     if (!a.shm.empty() || !a.runs.empty()) {
       doli::telemetry::Recorder::Options ro;
       ro.shm_name = a.shm;  // may be empty: trace files only
       recorder_ = std::make_unique<doli::telemetry::Recorder>(ro);
     }
+    doli::engine::BackendArgs ba;
+    ba.model = a.model;
+    ba.drafter = a.drafter;
+    ba.devices = a.devices;
+    ba.kv = a.kv;
+    ba.profile = a.profile;
+    ba.usage = a.usage;
+    ba.telemetry = recorder_ != nullptr;
+    ba.tier_b_every = a.tier_b_every;
+    ba.threads = a.threads;
+    // The file's architecture picks the backend (spec qwen4 4); one this
+    // build does not ship is a load failure (exit 3), never a fallback.
+    be_ = doli::engine::open_backend(ba);
     build(a.mode, a.use_drafter);
+    const auto& tok = be_->tokenizer();
     if (a.vision && fs::exists(a.mmproj)) {
       vision_ = doli::vision::Encoder::load(a.mmproj);
-      if (vision_->config().n_out != model_->hp.n_embd) {
+      // Qwen4 places image rows on M-RoPE positions from their grid.
+      mrope_images_ = vision_->config().projector == doli::vision::Projector::kQwen3vl;
+      if (vision_->config().n_out != be_->n_embd()) {
         throw std::runtime_error("mmproj output width does not match the model");
       }
-      image_token_ = tok_->find(doli::tok::chat_tokens::kImagePlaceholder).value_or(-1);
+      image_token_ = be_->format().image_token();
       if (image_token_ < 0) throw std::runtime_error("model has no image placeholder token");
     }
+    (void)tok;
     load_s_ = seconds_since(t0);
     snapshot();
   }
@@ -339,42 +358,47 @@ class LlmRole final : public Role {
   bool is_job(const std::string& op) const override {
     return op == "generate" || op == "set_mode";
   }
-  // The chat template, for clients that build prompts from token ids.
+  // The chat format, for clients that build prompts from token ids.
   json::Value render(const json::Value& req) const override {
     const auto* msgs = req.find("messages");
     if (!msgs) throw BadRequest("render needs messages");
-    doli::tok::ChatOptions co;
-    if (const auto* e = req.find("reasoning_effort")) co.reasoning_effort = *e;
-    if (const auto* t = req.find("tools")) co.tools = *t;
+    const auto ro = doli::chat::RenderOptions::from_request(req);
     std::string text;
-    std::vector<std::int32_t> tokens;
+    doli::chat::Prompt p;
     try {
-      text = doli::tok::render_chat(*msgs, co);
-      tokens = doli::tok::encode_chat(*tok_, *msgs, co);
+      text = be_->format().render_text(*msgs, ro);
+      p = be_->format().render(*msgs, ro);
     } catch (const doli::tok::ChatError& e) {
       throw BadRequest(std::string("messages: ") + e.what());
     }
     json::Value r = json::Object{};
     r.set("text", text);
-    r.set("tokens", token_json(tokens));
+    r.set("tokens", token_json(p.tokens));
+    json::Value ends = json::Array{};
+    for (auto e : p.prefix_ends) ends.push_back(e);
+    r.set("prefix_ends", ends);
     return r;
   }
-  const doli::tok::Tokenizer& tokenizer(const json::Value&) const override { return *tok_; }
+  const doli::tok::Tokenizer& tokenizer(const json::Value&) const override { return be_->tokenizer(); }
 
   void run(Job& job) override {
     if (job.op == "set_mode") {
       const std::string mode = str_field(job.req, "mode");
       std::optional<bool> drafter;
       if (const auto* d = job.req.find("drafter"); d && d->is_bool()) drafter = d->as_bool();
-      ink::Runtime::mode_spec(mode, config_);  // validates the name
+      try {
+        be_->validate_mode(mode);
+      } catch (const std::invalid_argument& e) {
+        throw BadRequest(e.what());
+      }
       const auto t0 = Clock::now();
       build(mode, drafter);
       last_load_s_ = seconds_since(t0);
       snapshot();
       json::Value r = ipc::make("result", job.id);
-      r.set("mode", mode_);
-      r.set("drafter", drafter_ != nullptr);
-      r.set("global_kv", std::string(doli::kv::name(runtime_->mode().global_kv)));
+      r.set("mode", be_->mode());
+      r.set("drafter", be_->drafter() != nullptr);
+      r.set("global_kv", be_->kv_name());
       r.set("load_s", last_load_s_);
       job.conn->send(r);
       return;
@@ -394,23 +418,59 @@ class LlmRole final : public Role {
     json::Value models = json::Array{};
     models.push_back(args_.model.filename().string());
     h.set("models", models);
-    h.set("mode", mode_);
-    h.set("configuration", runtime_->configuration());
+    h.set("mode", be_->mode());
+    h.set("configuration", be_->configuration());
     json::Value devs = json::Array{};
-    for (int dv : runtime_->devices()) devs.push_back(static_cast<std::int64_t>(dv));
+    for (int dv : be_->devices()) devs.push_back(static_cast<std::int64_t>(dv));
     h.set("devices", devs);
-    h.set("max_ctx", runtime_->session().max_ctx());
-    h.set("drafter", drafter_ != nullptr);
-    h.set("eos", static_cast<std::int64_t>(tok_->eos()));
+    h.set("max_ctx", be_->session().max_ctx());
+    h.set("drafter", be_->drafter() != nullptr);
+    h.set("eos", static_cast<std::int64_t>(be_->tokenizer().eos()));
     h.set("vision", vision_ != nullptr);
     h.set("tier_b_every", args_.tier_b_every);
     h.set("load_s", load_s_);
+    // Spec qwen4 9.1 (additive).
+    h.set("model", be_->model_info());
+    h.set("modes", be_->modes());
+    h.set("chat_format", std::string(be_->format().name()));
+    auto caps = be_->capabilities();
+    caps.set("vision", vision_ != nullptr);
+    h.set("capabilities", caps);
+    h.set("layout", be_->layout());
+    if (vision_) {
+      const auto& vc = vision_->config();
+      json::Value im = json::Object{};
+      im.set("max_tokens", vc.max_tokens);
+      im.set("patch", vc.patch);
+      im.set("merge", vc.merge);
+      im.set("pixels_per_token", vc.patch * vc.merge);
+      if (vc.min_tokens > 0) im.set("min_tokens", vc.min_tokens);
+      // Larger images: Qwen4 resizes them down, Inkling rejects them.
+      im.set("oversize", mrope_images_ ? "resized" : "rejected");
+      h.set("image", im);
+    }
     json::Value st = h;
-    st.set("global_kv", std::string(doli::kv::name(runtime_->mode().global_kv)));
-    st.set("ubatch", runtime_->ubatch());
+    st.set("global_kv", be_->kv_name());
+    st.set("ubatch", be_->ubatch());
     st.set("resident_tokens", static_cast<std::int64_t>(gen_->resident().size()));
-    st.set("plan", json::parse(runtime_->plan_json()));
+    st.set("plan", json::parse(be_->plan_json()));
     st.set("last_load_s", last_load_s_);
+    const auto cs = gen_->cache_stats();
+    json::Value cache = json::Object{};
+    cache.set("snapshots", cs.snapshots);
+    cache.set("snapshot_bytes", static_cast<std::int64_t>(cs.snapshot_bytes));
+    cache.set("parked", cs.parked);
+    cache.set("parked_bytes", static_cast<std::int64_t>(cs.parked_bytes));
+    st.set("session_cache", cache);
+    if (be_->drafter()) {
+      const auto& sp = gen_->spec_stats();
+      json::Value d = json::Object{};
+      d.set("rounds", sp.rounds);
+      d.set("acceptance", sp.acceptance());
+      d.set("best_length", gen_->speculator().best_length());
+      d.set("pays", gen_->drafter_pays());  // false: disable it at the next start (spec qwen4 8.4)
+      st.set("drafter_stats", d);
+    }
     std::lock_guard lock(snap_mu_);
     hello_ = std::move(h);
     status_ = std::move(st);
@@ -418,57 +478,9 @@ class LlmRole final : public Role {
 
   void build(const std::string& mode, std::optional<bool> use_drafter) {
     gen_.reset();
-    drafter_.reset();
-    runtime_.reset();
-    dm_.reset();
-    df_.reset();
-    if (config_.empty()) config_ = ink::Runtime::resolve(args_.devices);
-    const std::string m = mode.empty() ? ink::Runtime::default_mode(config_) : mode;
-    ink::Runtime::Options ro;
-    ro.devices = args_.devices;
-    ro.mode = m;
-    if (!args_.kv.empty()) ro.global_kv = args_.kv == "q8_0" ? doli::kv::Storage::Q8_0 : doli::kv::Storage::F16;
-    ro.telemetry = recorder_ != nullptr;
-    ro.tier_b_every = args_.tier_b_every;
-    ro.threads = args_.threads;
-#ifdef DOLI_WITH_CUDA
-    mtp::CudaDrafter::Options dopt;
-    dopt.max_ctx = ink::Runtime::mode_spec(m, config_).max_ctx;
-    // The drafter runs in the dual configuration only (on one card its
-    // VRAM would displace experts; the CPU session has no verify path).
-    const bool default_on = ink::Engine::mode_spec(m).drafter_default;
-    const bool want = config_ == "dual" && use_drafter.value_or(default_on);
-    if (want && fs::exists(args_.drafter)) {
-      df_ = std::make_unique<doli::gguf::GgufFile>(doli::gguf::GgufFile::open(args_.drafter));
-      dm_ = std::make_unique<mtp::DraftModel>(mtp::DraftModel::load(*df_, *model_));
-      ro.drafter = true;
-      ro.feature_visits = dm_->hp.target_layers;
-      ro.verify_max = dm_->hp.block_size;
-      ro.drafter_bytes = mtp::CudaDrafter::device_bytes(*dm_, model_->hp, dopt);
-    }
-    try {
-      runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
-    } catch (const doli::cuda::CudaError&) {
-      throw;
-    } catch (const std::exception& e) {
-      if (!dm_) throw;
-      std::cerr << "doli-engine: drafter does not fit (" << e.what() << "); running without it\n";
-      dm_.reset();
-      df_.reset();
-      ro.drafter = false;
-      ro.feature_visits.clear();
-      ro.verify_max = 0;
-      ro.drafter_bytes = 0;
-      runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
-    }
-    if (dm_) drafter_ = std::make_unique<mtp::CudaDrafter>(*dm_, *runtime_->head_model(), dopt);
-#else
-    (void)use_drafter;
-    runtime_ = std::make_unique<ink::Runtime>(*model_, ro);
-#endif
-    gen_ = std::make_unique<doli::runtime::Generator>(runtime_->session(), drafter_.get(),
-                                                      doli::mtp::SpecOptions{}, recorder_.get());
-    mode_ = runtime_->mode().name;
+    be_->build(mode, use_drafter);
+    gen_ = std::make_unique<doli::runtime::Generator>(be_->session(), be_->drafter(), doli::mtp::SpecOptions{},
+                                                      be_->telemetry() ? recorder_.get() : nullptr);
   }
 
   static doli::sampler::Params sampling(const json::Value& req) {
@@ -494,15 +506,20 @@ class LlmRole final : public Role {
     return p;
   }
 
-  std::vector<std::int32_t> prompt_tokens(const json::Value& req) const {
-    if (const auto* p = req.find("prompt")) return token_list(*p);
+  doli::chat::Prompt prompt_of(const json::Value& req, const doli::chat::RenderOptions& ro) const {
+    if (const auto* p = req.find("prompt")) {
+      doli::chat::Prompt out;
+      out.tokens = token_list(*p);
+      // Token prompts: the caller's channel state (default: the format's
+      // generation prompt opens reasoning only when it ends with it).
+      out.starts_in_reasoning = std::string(be_->format().name()) == "qwen4" && !out.tokens.empty() &&
+                                be_->tokenizer().find("<think>") == std::optional<std::int32_t>(out.tokens.back());
+      return out;
+    }
     const auto* msgs = req.find("messages");
     if (!msgs) throw BadRequest("generate needs prompt (token ids) or messages");
-    doli::tok::ChatOptions co;
-    if (const auto* e = req.find("reasoning_effort")) co.reasoning_effort = *e;
-    if (const auto* t = req.find("tools")) co.tools = *t;
     try {
-      return doli::tok::encode_chat(*tok_, *msgs, co);
+      return be_->format().render(*msgs, ro);
     } catch (const doli::tok::ChatError& e) {
       throw BadRequest(std::string("messages: ") + e.what());
     }
@@ -522,7 +539,7 @@ class LlmRole final : public Role {
                                                 double& vision_ms) {
     std::vector<doli::runtime::InputImage> out;
     const auto* list = req.find("images");
-    const auto n_slots = std::count(prompt.begin(), prompt.end(), image_token_);
+    const auto n_slots = image_token_ < 0 ? 0 : std::count(prompt.begin(), prompt.end(), image_token_);
     if (!list || !list->is_array() || list->size() == 0) {
       if (vision_ && n_slots > 0) throw BadRequest("the prompt has image placeholders but no images were sent");
       return out;
@@ -586,7 +603,8 @@ class LlmRole final : public Role {
         continue;
       }
       const auto& e = *enc[k++];
-      out.push_back({static_cast<std::int64_t>(expanded.size()), e.e.n_tokens(), e.e.embd.data(), e.key});
+      out.push_back({static_cast<std::int64_t>(expanded.size()), e.e.n_tokens(), e.e.embd.data(), e.key,
+                     mrope_images_ ? e.e.grid_w : 0});
       expanded.insert(expanded.end(), static_cast<std::size_t>(e.e.n_tokens()), image_token_);
     }
     prompt = std::move(expanded);
@@ -596,52 +614,58 @@ class LlmRole final : public Role {
 
   void generate(Job& job) {
     const auto& req = job.req;
-    auto prompt = prompt_tokens(req);
+    const auto ro = doli::chat::RenderOptions::from_request(req);
+    auto pr = prompt_of(req, ro);
+    auto& prompt = pr.tokens;
     if (prompt.empty()) throw BadRequest("empty prompt");
     double vision_ms = 0;
+    const auto n_before = static_cast<std::int64_t>(prompt.size());
     auto imgs = images(req, prompt, vision_ms);
-    if (static_cast<std::int64_t>(prompt.size()) >= runtime_->session().max_ctx()) {
+    if (static_cast<std::int64_t>(prompt.size()) >= be_->session().max_ctx()) {
       throw BadRequest("prompt of " + std::to_string(prompt.size()) + " tokens does not fit the context");
     }
     for (auto t : prompt) {
-      if (t < 0 || t >= model_->hp.n_vocab) throw BadRequest("token id out of range: " + std::to_string(t));
+      if (t < 0 || t >= be_->n_vocab()) throw BadRequest("token id out of range: " + std::to_string(t));
     }
     doli::runtime::GenerateOptions go;
+    // Rewind points at the end of the system part and tool list (Q5
+    // decision 3), moved past any image rows expanded before them.
+    for (auto e : pr.prefix_ends) {
+      std::int64_t shift = 0;
+      for (const auto& im : imgs)
+        if (im.pos < e + shift) shift += im.rows - 1;
+      if (e < n_before) go.snapshot_at.push_back(e + shift);
+    }
     go.images = std::move(imgs);
     go.sampling = sampling(req);
     if (const auto* v = req.find("max_tokens")) go.max_tokens = static_cast<int>(v->as_int());
     if (go.max_tokens < 1) throw BadRequest("max_tokens must be >= 1");
-    go.stop = {tok_->eos()};
+    go.stop = be_->format().stop_tokens();
     if (const auto* v = req.find("stop")) go.stop = token_list(*v);
     if (const auto* v = req.find("reuse_prefix"); v && v->is_bool()) go.reuse_prefix = v->as_bool();
     go.cancelled = [&job] { return job.cancel.load(std::memory_order_relaxed); };
 
     // Tool-call grammar: on when tools are declared, unless "grammar": "none".
-    std::unique_ptr<doli::sampler::ToolCallGrammar> grammar;
+    std::unique_ptr<doli::chat::Grammar> grammar;
     const auto* g = req.find("grammar");
     const bool grammar_off = g && g->is_string() && g->as_string() == "none";
-    const auto* tools = req.find("tools");
-    if (!grammar_off && ((tools && tools->truthy()) || (g && g->is_string() && g->as_string() == "tool_calls"))) {
-      std::vector<std::string> names;
-      if (tools && tools->is_array()) {
-        for (const auto& t : tools->as_array()) {
-          const auto* fn = t.find("function");
-          const auto* name = (fn ? fn : &t)->find("name");
-          if (name && name->is_string()) names.push_back(name->as_string());
-        }
+    if (!grammar_off) {
+      json::Value tools = ro.tools;
+      if (!tools.truthy() && g && g->is_string() && g->as_string() == "tool_calls") tools = json::Array{json::Value()};
+      grammar = be_->format().grammar(tools);
+      if (grammar) {
+        go.constrain = [&](std::vector<std::int32_t>& ids, std::vector<float>& lp) { grammar->constrain(ids, lp); };
+        go.accept = [&](std::int32_t id) { grammar->accept(id); };
       }
-      doli::sampler::ToolCallGrammar::Tokens tt;
-      tt.invoke_json = tok_->find(doli::tok::chat_tokens::kInvokeToolJson).value_or(-1);
-      tt.end_message = tok_->find(doli::tok::chat_tokens::kEndMessage).value_or(-1);
-      const auto* tk = tok_.get();
-      grammar = std::make_unique<doli::sampler::ToolCallGrammar>(
-          tt, names, [tk](std::int32_t id) { return tk->piece(id, true); },
-          [tk](std::int32_t id) { return tk->is_control(id); });
-      go.constrain = [&](std::vector<std::int32_t>& ids, std::vector<float>& lp) {
-        grammar->constrain(ids, lp);
-      };
-      go.accept = [&](std::int32_t id) { grammar->accept(id); };
     }
+
+    // Structured events (spec qwen4 9.2): channel deltas instead of tokens.
+    const auto* ev = req.find("events");
+    const bool structured = ev && ev->is_string() && ev->as_string() == "structured";
+    if (ev && !(ev->is_string() && (ev->as_string() == "structured" || ev->as_string() == "tokens")))
+      throw BadRequest("events must be \"tokens\" or \"structured\"");
+    std::unique_ptr<doli::chat::Parser> parser;
+    if (structured) parser = be_->format().parser(pr, ro);
 
     const double queue_ms = seconds_since(job.queued_at) * 1e3;
     {
@@ -667,10 +691,11 @@ class LlmRole final : public Role {
       run_id = std::string(when) + "-" + std::to_string(++run_counter_);
       run_dir = args_.runs / run_id;
       fs::create_directories(run_dir);
-      if (recorder_) {
+      if (recorder_ && be_->telemetry()) {
         json::Value meta = json::Object{};
         meta.set("engine_build", std::string(doli::build_info().git_revision));
-        meta.set("mode", mode_);
+        meta.set("model", be_->model_info());
+        meta.set("mode", be_->mode());
         meta.set("prompt_tokens", static_cast<std::int64_t>(prompt.size()));
         recorder_->begin_trace(run_dir / "frames.trace", json::dump(meta));
       }
@@ -679,6 +704,17 @@ class LlmRole final : public Role {
     const auto spec0 = gen_->speculator().stats();
     ipc::Utf8Stream utf8;
     long fault_in = injected_fault();
+    const auto& tok = be_->tokenizer();
+    std::vector<doli::chat::Delta> deltas;
+    auto send_deltas = [&] {
+      for (const auto& d : deltas) {
+        json::Value e = ipc::make("delta", job.id);
+        const json::Value body = d.to_json();
+        for (const auto& [k, v] : body.as_object()) e.set(k, v);
+        job.conn->send(e);
+      }
+      deltas.clear();
+    };
     auto rec = gen_->generate(prompt, go, [&](std::int32_t t) {
 #ifdef DOLI_WITH_CUDA
       if (fault_in >= 0 && fault_in-- == 0)
@@ -687,20 +723,33 @@ class LlmRole final : public Role {
 #else
       (void)fault_in;
 #endif
+      const std::string text = utf8.push(tok.piece(t, true));
+      if (parser) {
+        parser->feed(t, text, deltas);
+        send_deltas();
+        return true;
+      }
       json::Value e = ipc::make("token", job.id);
       e.set("token", static_cast<std::int64_t>(t));
-      e.set("text", utf8.push(tok_->piece(t, true)));
+      e.set("text", text);
       return job.conn->send(e) || true;  // a closed connection cancels via the job flag
     });
-    if (recorder_) recorder_->end_trace();
+    if (recorder_ && be_->telemetry() && !run_id.empty()) recorder_->end_trace();
 
     const auto& spec = gen_->speculator().stats();
     json::Value d = ipc::make("done", job.id);
     d.set("stop_reason", rec.stop_reason);
     d.set("output", token_json(rec.output));
-    d.set("text_tail", utf8.flush());
+    const std::string tail = utf8.flush();
+    d.set("text_tail", tail);
+    if (parser) {
+      parser->finish(tail, deltas);
+      send_deltas();
+      d.set("message", parser->message());
+    }
     d.set("prompt_tokens", static_cast<std::int64_t>(prompt.size()));
     d.set("reused_tokens", rec.reused);
+    if (!rec.reuse_from.empty()) d.set("reused_from", rec.reuse_from);
     json::Value t = json::Object{};
     t.set("queue_ms", queue_ms);
     if (!go.images.empty()) t.set("vision_ms", vision_ms);
@@ -721,10 +770,10 @@ class LlmRole final : public Role {
       rec.id = run_id;
       rec.engine_build = doli::build_info().git_revision;
       rec.model = args_.model.filename().string();
-      rec.drafter = drafter_ ? args_.drafter.filename().string() : "";
-      rec.mode = mode_;
-      rec.global_kv = doli::kv::name(runtime_->mode().global_kv);
-      rec.ubatch = runtime_->ubatch();
+      rec.drafter = be_->drafter_file();
+      rec.mode = be_->mode();
+      rec.global_kv = be_->kv_name();
+      rec.ubatch = be_->ubatch();
       std::ofstream(run_dir / "run.json") << rec.to_json() << "\n";
       d.set("run_id", run_id);
     }
@@ -732,20 +781,14 @@ class LlmRole final : public Role {
   }
 
   Args args_;
+  std::unique_ptr<doli::engine::LlmBackend> be_;
   std::unique_ptr<doli::vision::Encoder> vision_;
   std::int32_t image_token_ = -1;
+  bool mrope_images_ = false;
   static constexpr std::size_t kImageCache = 8;
   std::deque<Encoded> cache_;
-  std::unique_ptr<doli::gguf::GgufFile> file_, df_;
-  std::unique_ptr<ink::Model> model_;
-  std::unique_ptr<doli::tok::Tokenizer> tok_;
-  std::unique_ptr<mtp::DraftModel> dm_;
-  std::unique_ptr<ink::Runtime> runtime_;
-  std::string config_;  // resolved --devices
-  std::unique_ptr<mtp::Drafter> drafter_;
   std::unique_ptr<doli::telemetry::Recorder> recorder_;
   std::unique_ptr<doli::runtime::Generator> gen_;
-  std::string mode_;
   double load_s_ = 0, last_load_s_ = 0;
   int run_counter_ = 0;
   mutable std::mutex snap_mu_;

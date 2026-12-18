@@ -42,6 +42,10 @@ doli_server_test(test_contract_aux   SOURCES test_engine_contract.cpp LABELS cpu
 doli_server_test(test_contract_llm   SOURCES test_engine_contract.cpp LABELS gpu
                  DEFINES DOLI_CONTRACT_ROLE_LLM=1
                  PROPERTIES RESOURCE_LOCK doli_gpus)
+# The same LLM cases on Qwen4 35B-A3B, plus its own (Q6).
+doli_server_test(test_contract_qwen4 SOURCES test_engine_contract.cpp LABELS gpu
+                 DEFINES DOLI_CONTRACT_ROLE_LLM=1 DOLI_CONTRACT_MODEL_QWEN4=1
+                 PROPERTIES RESOURCE_LOCK doli_gpus)
 doli_server_test(test_serving_units  SOURCES test_serving_units.cpp  LABELS unit)
 doli_server_test(test_chat_turn      SOURCES test_chat_turn.cpp      LABELS db)
 doli_server_test(test_agent_loop     SOURCES test_agent_loop.cpp     LABELS db)
