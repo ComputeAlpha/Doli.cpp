@@ -1398,6 +1398,7 @@ class Qwen4CudaModel : public ::testing::Test {
     eo.ubatch = ubatch;
     eo.devices = std::move(devs);
     eo.cold = cold;
+    eo.t2_min_tokens = 0;  // every cold expert on the CPU (T3), not the automatic share
     eo.t3_precision = t3;
     if (const char* v = std::getenv("DOLI_TEST_T3")) {  // f32 (default) | q8x3 | q8x2 | q8
       const std::string p = v;

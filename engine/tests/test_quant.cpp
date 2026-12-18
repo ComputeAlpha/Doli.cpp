@@ -193,12 +193,15 @@ TEST(Ops, MatmulMatchesNaiveForF32AndQ8_0) {
 // The tiled multi-token path (groups of rows and of four tokens, k in
 // chunks, a group of three padded) must give exactly what one token at a
 // time gives, for every shape: rows not a multiple of 4 or 16, n_in with a
-// masked tail or across several k chunks, token counts around the groups.
+// masked tail or across several k chunks, token counts around the groups,
+// rows past one group (and wide rows, which take smaller groups); and the
+// pooled matmul, whose split over rows and tokens must not matter.
 TEST(Ops, MatmulTokenBlocksMatchOneTokenExactly) {
   std::mt19937 rng(5);
   std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
-  for (const int n_in : {40, 512, 1000, 2048}) {
-    for (const int n_out : {3, 4, 17, 37}) {
+  cpu::ThreadPool pool(4);
+  for (const int n_in : {40, 512, 1000, 2048, 3000, 8192}) {
+    for (const int n_out : {3, 4, 17, 37, 70, 133}) {
       std::vector<float> w(static_cast<std::size_t>(n_out * n_in));
       for (auto& v : w) v = dist(rng);
       cpu::Weight W;
@@ -225,7 +228,7 @@ TEST(Ops, MatmulTokenBlocksMatchOneTokenExactly) {
           V.row_stride = static_cast<std::size_t>(n_in / 256) * sizeof(cpu::BlockQ4_K);
           V.data = reinterpret_cast<const std::byte*>(q.data());
         }
-        for (const int n_tok : {2, 3, 4, 5, 7, 11, 16, 19, 35}) {
+        for (const int n_tok : {2, 3, 4, 5, 7, 11, 16, 19, 35, 70}) {
           // Inputs with a stride that is a multiple of 4 KB (the aliasing case).
           const int stride = n_in <= 1024 ? 1024 : n_in;
           std::vector<float> x(static_cast<std::size_t>(n_tok * stride));
@@ -236,6 +239,10 @@ TEST(Ops, MatmulTokenBlocksMatchOneTokenExactly) {
             cpu::matmul_serial(V, x.data() + t * stride, 1, stride, y1.data() + t * n_out, n_out);
           ASSERT_EQ(0, std::memcmp(y.data(), y1.data(), y.size() * sizeof(float)))
               << "n_in " << n_in << " n_out " << n_out << " tokens " << n_tok << " variant " << variant;
+          std::vector<float> yp(y.size());
+          cpu::matmul(pool, V, x.data(), n_tok, stride, yp.data(), n_out);
+          ASSERT_EQ(0, std::memcmp(y.data(), yp.data(), y.size() * sizeof(float)))
+              << "pooled: n_in " << n_in << " n_out " << n_out << " tokens " << n_tok << " variant " << variant;
         }
       }
     }

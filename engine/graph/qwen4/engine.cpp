@@ -1,5 +1,6 @@
 #include "graph/qwen4/engine.h"
 
+#include <algorithm>
 #include <chrono>
 #include <stdexcept>
 
@@ -8,6 +9,27 @@
 #include "backend/cuda/device.h"
 
 namespace doli::qwen4 {
+
+namespace {
+
+// Host-to-device rate of a card's link, GB/s: the best of three 64 MiB
+// copies from pinned memory (start-up only).
+double h2d_gbps(int device) {
+  constexpr std::size_t kBytes = std::size_t{64} << 20;
+  cuda::DeviceGuard g(device);
+  cuda::PinnedBuffer host(kBytes);
+  cuda::DeviceBuffer dev(device, kBytes);
+  double best = 0;
+  for (int i = 0; i < 3; ++i) {
+    const auto t0 = std::chrono::steady_clock::now();
+    DOLI_CUDA_CHECK(cudaMemcpy(dev.data(), host.data(), kBytes, cudaMemcpyHostToDevice));
+    const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    best = std::max(best, double(kBytes) / s / 1e9);
+  }
+  return best;
+}
+
+}  // namespace
 
 Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::move(options)) {
   const auto& hp = model_.hp;
@@ -68,15 +90,25 @@ Engine::Engine(const Model& model, Options options) : model_(model), opt_(std::m
     stage_devs.push_back(sd);
   }
 
+  // T2 share of prefill (Options::t2_min_tokens, -1: automatic). One card
+  // on a fast link: cold experts with many of a chunk's tokens run on the
+  // card from mapped memory, in larger chunks (H1: +15% and +8% prefill on
+  // the 3080 Ti, whose link gives 13.3 GB/s here; a loss on the Titan V's
+  // Gen 3 x4, 3.3 GB/s). Two cards: off, the Titan V's stage paces prefill
+  // (Q4). Measured before planning: the chunk size sizes the scratch.
+  const bool one_card_t3 = order.size() == 1 && opt_.cold == ColdPath::kT3;
+  if (one_card_t3 && (opt_.t2_min_tokens < 0 || opt_.ubatch <= 0)) link_gbps_ = h2d_gbps(order[0]);
+  const bool t2_auto = one_card_t3 && link_gbps_ >= kT2AutoMinGbps;
+
   // Plan.
   if (!opt_.usage.empty()) usage_ = UsageTable::load(opt_.usage);
   CudaSession::Options so;
   so.mode = mode_;
   so.max_ctx = opt_.max_ctx;
-  so.ubatch = opt_.ubatch;
+  so.ubatch = opt_.ubatch > 0 ? opt_.ubatch : t2_auto ? kT2AutoUbatch : 512;
+  so.t2_min_tokens = opt_.t2_min_tokens >= 0 ? opt_.t2_min_tokens : t2_auto ? kT2AutoTokens : 0;
   so.selection_stats = opt_.selection_stats;
   so.t3_precision = opt_.t3_precision;
-  so.t2_min_tokens = opt_.t2_min_tokens;
   so.count_routing = opt_.count_routing;
   PlanRequest req;
   req.n_layer = hp.n_layer;

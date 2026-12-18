@@ -13,6 +13,7 @@
 #include "graph/qwen4/cpu_session.h"
 #include "graph/qwen4/model.h"
 #include "graph/qwen4/placement.h"
+#include "graph/qwen4/runtime.h"
 #include "model_paths.h"
 #include "tokenizer/chat_template.h"
 #include "tokenizer/qwen4_chat.h"
@@ -183,4 +184,20 @@ TEST(Qwen4Placement, FixedSplitAndErrors) {
   EXPECT_THROW(doli::qwen4::make_plan(bad), std::runtime_error);
   // So is a last stage without room for its fixed part.
   EXPECT_THROW(doli::qwen4::make_plan(plan_request(1000, 100)), std::runtime_error);
+}
+
+// Start-up selection (H1): the --devices grammar, the CPU configuration
+// regardless of the cards, the modes and each configuration's default.
+TEST(Qwen4Runtime, DevicesAndModes) {
+  EXPECT_EQ(doli::qwen4::Runtime::resolve("cpu"), "cpu");
+  for (const char* bad : {"", "0,", ",1", "a", "0,0", "0,1,2", "-1"}) {
+    EXPECT_THROW(doli::qwen4::Runtime::resolve(bad), std::invalid_argument) << bad;
+  }
+  EXPECT_EQ(doli::qwen4::Runtime::default_mode("cpu"), "64k");
+  EXPECT_EQ(doli::qwen4::Runtime::default_mode("gpu0"), "256k");
+  EXPECT_EQ(doli::qwen4::Runtime::default_mode("dual"), "256k");
+  EXPECT_EQ(doli::qwen4::Runtime::mode_ctx("64k"), 65536);
+  EXPECT_EQ(doli::qwen4::Runtime::mode_ctx("256k"), 262144);
+  EXPECT_EQ(doli::qwen4::Runtime::mode_ctx("1m"), 1048576);
+  EXPECT_THROW(doli::qwen4::Runtime::mode_ctx("32k"), std::invalid_argument);
 }

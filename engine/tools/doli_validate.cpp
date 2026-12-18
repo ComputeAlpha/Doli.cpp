@@ -30,12 +30,13 @@
 // mode; budgets cap the memory the planner may use, to exercise spill).
 // The CUDA backend runs the whole model on one device; expert tensors that do
 // not fit stay in mapped host memory (plan M1.2, reduced configuration).
-// The fastcpu backend is the CPU runtime (FastCpuSession, plan H0): quantized
-// VNNI kernels on a pinned pool of one thread per physical core.
+// The fastcpu backend is the CPU runtime (FastCpuSession; Inkling plan H0:
+// quantized VNNI kernels on a pinned pool of one thread per physical core;
+// Qwen4 plan H1: the reference's arithmetic, so identical logits).
 //
 // The model's general.architecture picks the graph: inkling2_loop (every
-// backend), or qwen4exp (the CPU reference only, spec qwen4 Q1; its oracle
-// defaults to eval/oracle/llamacpp-b13415-qwen4-cpu, the -dev none capture).
+// backend), or qwen4exp (cpu, fastcpu, cuda, dual; its oracle defaults to
+// eval/oracle/llamacpp-b13415-qwen4-cpu, the -dev none capture).
 
 #include <algorithm>
 #include <chrono>
@@ -66,6 +67,7 @@
 #include "graph/inkling2_loop/model.h"
 #include "graph/inkling2_loop/session.h"
 #include "graph/qwen4/cpu_session.h"
+#include "graph/qwen4/fast_cpu_session.h"
 #ifdef DOLI_WITH_CUDA
 #include "graph/qwen4/cuda_session.h"
 #include "graph/qwen4/engine.h"
@@ -524,8 +526,8 @@ void write_json(const Args& args, const std::vector<CaseResult>& results,
 // Qwen4 (spec qwen4 14, Q1): the CPU reference against the b13415 oracle.
 int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
               const doli::tok::Tokenizer& tokenizer) {
-  if (args.backend != "cpu" && args.backend != "cuda" && args.backend != "dual") {
-    std::cerr << "qwen4exp: --backend cpu, cuda or dual\n";
+  if (args.backend != "cpu" && args.backend != "fastcpu" && args.backend != "cuda" && args.backend != "dual") {
+    std::cerr << "qwen4exp: --backend cpu, fastcpu, cuda or dual\n";
     return 2;
   }
   const auto model = doli::qwen4::Model::load(file);
@@ -541,6 +543,13 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
     if (args.ubatch > 0) so.ubatch = args.ubatch;
     so.ggml_rounding = ggml_rounding;
     return std::make_unique<doli::qwen4::CpuSession>(model, pool, so);
+  };
+  // The fast CPU session (configuration D, H1): the reference's arithmetic.
+  const auto make_fast = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
+    doli::qwen4::FastCpuSession::Options so;
+    so.max_ctx = max_ctx;
+    if (args.ubatch > 0) so.ubatch = args.ubatch;
+    return std::make_unique<doli::qwen4::FastCpuSession>(model, pool, so);
   };
 
 #ifdef DOLI_WITH_CUDA
@@ -582,26 +591,27 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
     }
     engine = std::make_unique<doli::qwen4::Engine>(model, eo);
     std::cerr << "mode " << engine->mode().name << ", ctx " << engine->session().max_ctx() << ", ubatch "
-              << ubatch << ", cold experts " << args.cold << ", prefill activations "
+              << engine->session_options().ubatch << ", cold experts " << args.cold << ", prefill activations "
               << (eo.split_activations ? "split (f32)" : "fp16") << ", load " << engine->load_seconds()
               << " s\nplan " << engine->plan().to_json() << "\n";
   };
   std::int64_t cuda_ctx = 0;  // the session size the engine was planned for
   const auto make_cuda = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
-    ensure_engine(std::max(max_ctx, cuda_ctx), args.ubatch > 0 ? args.ubatch : 512);
+    ensure_engine(std::max(max_ctx, cuda_ctx), args.ubatch);  // 0: the engine's choice
     if (engine->session().max_ctx() < max_ctx) throw std::runtime_error("qwen4: case longer than the engine's context");
     return std::make_unique<Borrowed>(engine->session());
   };
 #endif
 #ifdef DOLI_WITH_CUDA
-  const SessionFactory make_session =
-      args.backend == "cuda" || args.backend == "dual" ? SessionFactory(make_cuda) : SessionFactory(make_cpu);
+  const SessionFactory make_session = args.backend == "cuda" || args.backend == "dual" ? SessionFactory(make_cuda)
+                                      : args.backend == "fastcpu"                     ? SessionFactory(make_fast)
+                                                                                      : SessionFactory(make_cpu);
 #else
   if (args.backend == "cuda" || args.backend == "dual") {
     std::cerr << "built without CUDA\n";
     return 2;
   }
-  const SessionFactory make_session = make_cpu;
+  const SessionFactory make_session = args.backend == "fastcpu" ? SessionFactory(make_fast) : SessionFactory(make_cpu);
 #endif
 
   if (!args.dump_layers.empty()) {

@@ -32,7 +32,9 @@ class Engine {
     // Cache formats instead of the mode's: K/V rows f16 | q8 | nvfp4,
     // indexer keys f16 | fp8 (empty: the mode's).
     std::string kv, idx;
-    int ubatch = 512;
+    // Tokens per forward chunk; 0: automatic (kT2AutoUbatch with the
+    // automatic T2 share on, else 512).
+    int ubatch = 0;
     // CUDA ordinals in pipeline order; empty: sm_70 then sm_86 when both are
     // present, else the one card.
     std::vector<int> devices;
@@ -49,7 +51,9 @@ class Engine {
     // calls arrive every few tens of microseconds).
     int t3_threads = 0;
     int t3_spin_us = 200;
-    int t2_min_tokens = 0;  // CudaSession::Options::t2_min_tokens
+    // CudaSession::Options::t2_min_tokens; -1: automatic (one card whose
+    // host link delivers kT2AutoMinGbps: kT2AutoTokens; otherwise 0).
+    int t2_min_tokens = -1;
     CpuExperts::Precision t3_precision = CpuExperts::Precision::kF32;
     bool selection_stats = false;
     bool count_routing = false;
@@ -69,6 +73,17 @@ class Engine {
   // The options the session was built with (for further sessions on the
   // same weights, e.g. another mode's caches).
   const CudaSession::Options& session_options() const noexcept { return session_opt_; }
+  // Host-to-device rate measured for the automatic T2 threshold (0: not
+  // measured).
+  double link_gbps() const noexcept { return link_gbps_; }
+
+  // Here the 3080 Ti's link measures 13.3 GB/s (T2 helps), the Titan V's
+  // Gen 3 x4 3.3 (T2 hurts).
+  static constexpr double kT2AutoMinGbps = 8;
+  static constexpr int kT2AutoTokens = 96;
+  // Larger chunks spread each streamed expert over more tokens (H1: +8%
+  // prefill on the 3080 Ti alone; 2048 displaces too many experts).
+  static constexpr int kT2AutoUbatch = 1024;
 
  private:
   const Model& model_;
@@ -81,6 +96,7 @@ class Engine {
   std::unique_ptr<CudaSession> session_;
   CudaSession::Options session_opt_;
   double load_s_ = 0;
+  double link_gbps_ = 0;
 };
 
 }  // namespace doli::qwen4

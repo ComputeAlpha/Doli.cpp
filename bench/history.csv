@@ -21,3 +21,24 @@ time,build,tool,mode,kv,fill,decode_tok_s,prefill_tokens,prefill_tok_s,t2_mib,co
 2026-12-17T17:24:21,1ec80b3056-dirty,doli-bench,32k,f16,32000,43.0116,4096,650.783,6439,gpu0 NVIDIA GeForce RTX 3080 Ti
 2026-12-17T17:24:32,1ec80b3056-dirty,doli-bench,32k,f16,0,13.809,512,148.318,0,cpu
 2026-12-17T17:24:32,1ec80b3056-dirty,doli-bench,32k,f16,32000,9.81101,512,148.318,0,cpu
+2026-12-18T11:30:59,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,52.0686,4096,519.392,0,gpu0 NVIDIA TITAN V
+2026-12-18T11:30:59,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,50.182,4096,519.392,0,gpu0 NVIDIA TITAN V
+2026-12-18T11:31:26,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,61.9412,4096,624.348,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T11:31:26,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,62.4991,4096,624.348,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T11:37:39,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,64.5364,4096,773.45,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T11:37:39,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,64.8228,4096,773.45,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T11:38:07,aa974debd5-dirty,doli-bench-qwen4,64k,f16,0,18.0002,4096,214.635,0,cpu
+2026-12-18T11:38:07,aa974debd5-dirty,doli-bench-qwen4,64k,f16,65000,16.7529,4096,214.635,0,cpu
+2026-12-18T13:06:31,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,50.4762,4096,483.74,0,gpu0 NVIDIA TITAN V
+2026-12-18T13:06:31,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,48.8511,4096,483.74,0,gpu0 NVIDIA TITAN V
+2026-12-18T13:06:56,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,65.1548,4096,847.062,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T13:06:56,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,64.4454,4096,847.062,0,gpu0 NVIDIA GeForce RTX 3080 Ti
+2026-12-18T14:06:32,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,79.6613,4096,978.73,0,dual
+2026-12-18T14:06:32,aa974debd5-dirty,doli-bench-qwen4,256k,q8,131072,77.0181,4096,978.73,0,dual
+2026-12-18T14:06:32,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,75.1958,4096,978.73,0,dual
+2026-12-18T14:06:52,aa974debd5-dirty,doli-bench-qwen4,1m,nvfp4,0,82.2563,4096,1455.65,0,dual
+2026-12-18T14:06:52,aa974debd5-dirty,doli-bench-qwen4,1m,nvfp4,524288,67.6322,4096,1455.65,0,dual
+2026-12-18T14:06:52,aa974debd5-dirty,doli-bench-qwen4,1m,nvfp4,1040000,64.2977,4096,1455.65,0,dual
+2026-12-18T14:08:06,aa974debd5-dirty,doli-bench-qwen4,256k,q8,0,79.6135,4096,1514.9,0,dual
+2026-12-18T14:08:06,aa974debd5-dirty,doli-bench-qwen4,256k,q8,131072,76.9495,4096,1514.9,0,dual
+2026-12-18T14:08:06,aa974debd5-dirty,doli-bench-qwen4,256k,q8,262000,75.4383,4096,1514.9,0,dual

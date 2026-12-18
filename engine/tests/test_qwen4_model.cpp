@@ -1,8 +1,10 @@
 // Qwen4 on the real model file (spec qwen4 14, Q1): tokenizer and prompt
-// tokens against the b13415 oracle, the loaded hyperparameters, and the CPU
-// reference graph (chunking invariance, the oracle's first step).
+// tokens against the b13415 oracle, the loaded hyperparameters, the CPU
+// reference graph (chunking invariance, the oracle's first step), and the
+// fast CPU session against the reference (H1: identical logits).
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <filesystem>
 #include <memory>
@@ -14,7 +16,9 @@
 #include "common/json.h"
 #include "gguf/gguf.h"
 #include "graph/qwen4/cpu_session.h"
+#include "graph/qwen4/fast_cpu_session.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/runtime.h"
 #include "model_paths.h"
 #include "tokenizer/qwen4_chat.h"
 #include "tokenizer/tokenizer.h"
@@ -166,4 +170,86 @@ TEST_F(Qwen4Model, FirstStepMatchesOracle) {
       EXPECT_NEAR(lp[tid], want, 0.6) << id << " token " << tid;
     }
   }
+}
+
+namespace {
+
+// Prompt tokens of the oracle cases, repeated to n tokens.
+std::vector<std::int32_t> long_prompt(const json::Value& g, std::size_t n) {
+  const auto base = ids(g.at("prompt_tokens"));
+  std::vector<std::int32_t> out;
+  while (out.size() < n) out.insert(out.end(), base.begin(), base.end());
+  out.resize(n);
+  return out;
+}
+
+bool same(const std::vector<float>& a, const std::vector<float>& b) {
+  return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0;
+}
+
+}  // namespace
+
+// The fast session computes what the reference computes, value for value:
+// a prompt past the indexer's selection threshold (2,048 tokens), then
+// decode steps through the chunked parallel selection (sel_chunk lowered),
+// and step()'s top-k agrees with the logits.
+TEST_F(Qwen4Model, FastCpuSessionMatchesReferenceExactly) {
+  const auto toks = long_prompt(generation("chat_multiturn"), 2600);
+  q4::CpuSession::Options ro;
+  ro.max_ctx = 2700;
+  q4::CpuSession ref(*model_, *pool_, ro);
+  q4::FastCpuSession::Options fo;
+  fo.max_ctx = 2700;
+  fo.sel_chunk = 64;  // 2,600 tokens: 650 blocks, eleven chunks
+  q4::FastCpuSession fast(*model_, *pool_, fo);
+  ASSERT_TRUE(same(ref.decode(toks), fast.decode(toks)));
+  std::int32_t t = 1000;
+  for (int i = 0; i < 4; ++i) {
+    const auto lr = ref.decode(std::vector<std::int32_t>{t});
+    const auto top = fast.step(t, 4);
+    const auto best = static_cast<std::int32_t>(std::max_element(lr.begin(), lr.end()) - lr.begin());
+    ASSERT_EQ(top.ids[0], best) << "step " << i;
+    ASSERT_GE(top.logprobs[0], top.logprobs[1]);
+    t = best;
+  }
+  EXPECT_EQ(fast.n_past(), ref.n_past());
+}
+
+// Decode-sized chunks (three tokens: the per-dimension paths) and five
+// (the per-token paths) agree with the reference run the same way.
+TEST_F(Qwen4Model, FastCpuSessionSmallChunksMatchReference) {
+  const auto toks = long_prompt(generation("chat_arithmetic"), 64);
+  for (const int ubatch : {3, 5}) {
+    q4::CpuSession::Options ro;
+    ro.max_ctx = 128;
+    ro.ubatch = ubatch;
+    q4::CpuSession ref(*model_, *pool_, ro);
+    q4::FastCpuSession::Options fo;
+    fo.max_ctx = 128;
+    fo.ubatch = ubatch;
+    q4::FastCpuSession fast(*model_, *pool_, fo);
+    EXPECT_TRUE(same(ref.decode(toks, true), fast.decode(toks, true))) << "ubatch " << ubatch;
+  }
+}
+
+// The timing fill continues from the position given, and decode runs there.
+TEST_F(Qwen4Model, FastCpuSessionTimingFill) {
+  q4::FastCpuSession::Options fo;
+  fo.max_ctx = 20000;
+  q4::FastCpuSession fast(*model_, *pool_, fo);
+  fast.set_position_for_timing(16384);
+  EXPECT_EQ(fast.n_past(), 16384);
+  const auto top = fast.step(1000, 2);
+  EXPECT_EQ(fast.n_past(), 16385);
+  EXPECT_EQ(top.ids.size(), 2u);
+  EXPECT_TRUE(std::isfinite(top.logprobs[0]));
+  EXPECT_THROW(fast.set_position_for_timing(20000), std::length_error);
+}
+
+// Decision 2026-12-18 (H1): `1m` is not offered on the CPU.
+TEST_F(Qwen4Model, RuntimeRefusesOneMillionOnTheCpu) {
+  q4::Runtime::Options ro;
+  ro.devices = "cpu";
+  ro.mode = "1m";
+  EXPECT_THROW(q4::Runtime(*model_, ro), std::invalid_argument);
 }

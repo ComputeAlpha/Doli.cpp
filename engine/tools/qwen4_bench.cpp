@@ -1,5 +1,6 @@
-// doli-bench for Qwen4 (spec qwen4 13, Q3): the CUDA engine, both cards by
-// default.
+// doli-bench for Qwen4 (spec qwen4 13, Q3; configurations 17, H1): the
+// configuration --devices selects (auto: both cards here; cpu, N or N,M),
+// through qwen4::Runtime.
 //
 //   decode   tokens/s at each context fill in --fill (positions reached with
 //            CudaSession::set_position_for_timing), median of --tokens steps
@@ -22,12 +23,21 @@
 //              [--tokens N] [--prefill N] [--passkey N[,F,...]] [--device N]...
 //              [--cold t3|t2] [--budget-mib N]... [--vram-rows N] [--kv f16|q8|nvfp4] [--idx f16|fp8] [--usage FILE]
 //              [--ubatch N] [--t3 f32|q8x3|q8x2|q8] [--json FILE]
+//              [--devices auto|cpu|N|N,M] [--threads N] [--history]
+//
+// --decode-text: decode steps feed the repository's docs text (teacher
+// forcing) instead of the synthetic token stream, so expert routing (and
+// with it the share served from VRAM on one card) is that of real text.
+// --history appends one line per decode fill to bench/history.csv (tool
+// "doli-bench-qwen4", the configuration named as Inkling's are). On the CPU
+// the A/B and the T3 statistics do not apply.
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <thread>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -39,7 +49,9 @@
 #include "common/json.h"
 #include "gguf/gguf.h"
 #include "graph/qwen4/engine.h"
+#include "graph/qwen4/fast_cpu_session.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/runtime.h"
 #include "tokenizer/qwen4_chat.h"
 #include "tokenizer/tokenizer.h"
 
@@ -164,6 +176,9 @@ int run_qwen4_bench(int argc, char** argv) {
   fs::path json_out;
   std::vector<std::pair<std::string, std::string>> ab;
   std::int64_t ab_tokens = 16384;
+  std::string devices = "auto";
+  bool mode_set = false, history = false, decode_text = false;
+  int threads = 0, ubatch_arg = 0;
   for (int i = 1; i < argc; ++i) {
     const std::string s = argv[i];
     auto next = [&]() -> std::string {
@@ -172,6 +187,15 @@ int run_qwen4_bench(int argc, char** argv) {
     };
     if (s == "--mode") {
       eo.mode = next();
+      mode_set = true;
+    } else if (s == "--devices") {
+      devices = next();
+    } else if (s == "--threads") {
+      threads = std::stoi(next());
+    } else if (s == "--history") {
+      history = true;
+    } else if (s == "--decode-text") {
+      decode_text = true;
     } else if (s == "--ctx") {
       eo.max_ctx = std::stoll(next());
     } else if (s == "--fill") {
@@ -203,7 +227,7 @@ int run_qwen4_bench(int argc, char** argv) {
     } else if (s == "--usage") {
       eo.usage = next();
     } else if (s == "--ubatch") {
-      eo.ubatch = std::stoi(next());
+      eo.ubatch = ubatch_arg = std::stoi(next());
     } else if (s == "--split") {
       eo.split = std::stoi(next());
     } else if (s == "--t3") {  // q8x2 | q8 | f32
@@ -260,32 +284,80 @@ int run_qwen4_bench(int argc, char** argv) {
   const auto model = q4::Model::load(file);
   const auto tok = doli::tok::Tokenizer::from_gguf(file);
   const auto t_load = Clock::now();
-  q4::Engine engine(model, eo);
-  auto& s = engine.session();
-  std::printf("mode %s, max_ctx %lld, load %.1f s, %d experts on the %s, resident decode share %.3f (%s)\n",
-              engine.mode().name.c_str(), static_cast<long long>(s.max_ctx()), since(t_load),
-              engine.plan().host_experts, eo.cold == q4::ColdPath::kT3 ? "CPU (T3)" : "host (T2)",
-              engine.plan().resident_decode_share, engine.plan().usage_source.c_str());
-  std::cerr << "plan " << engine.plan().to_json() << "\n";
+  // --device N (repeatable) names the cards in pipeline order.
+  if (!eo.devices.empty() && devices == "auto") {
+    devices.clear();
+    for (const int d : eo.devices) devices += (devices.empty() ? "" : ",") + std::to_string(d);
+  }
+  q4::Runtime::Options ro;
+  ro.devices = devices;
+  if (mode_set) ro.mode = eo.mode;
+  ro.max_ctx = eo.max_ctx;
+  ro.threads = threads;
+  if (ubatch_arg > 0) ro.cpu_ubatch = ubatch_arg;
+  ro.engine = eo;
+  q4::Runtime rt(model, ro);
+  auto& s = rt.session();
+  q4::Engine* const engine = rt.engine();
+  q4::FastCpuSession* const cpu = rt.cpu_session();
+  const int ubatch = engine ? engine->session_options().ubatch : ro.cpu_ubatch;
+  auto set_position = [&](std::int64_t p) {
+    if (engine) engine->session().set_position_for_timing(p);
+    else cpu->set_position_for_timing(p);
+  };
+  auto take_stats = [&]() {
+    if (engine) return engine->session().take_stats();
+    q4::CudaSession::Stats st;
+    st.cpu_expert_evals = cpu->take_expert_evals();
+    return st;
+  };
+  auto host_blocks = [&]() -> std::int64_t { return engine ? engine->session().host_blocks_in_use() : 0; };
+  // The configuration as recorded in bench/history.csv: one card is named,
+  // since device indices change when other cards are hidden.
+  std::string config_label = rt.configuration();
+  if (engine && engine->plan().stages.size() == 1) config_label += " " + engine->plan().stages[0].device.name;
+  if (engine) {
+    std::printf("configuration %s, mode %s, max_ctx %lld, load %.1f s, %d experts on the %s, resident decode share "
+                "%.3f (%s)\n",
+                config_label.c_str(), engine->mode().name.c_str(), static_cast<long long>(s.max_ctx()), since(t_load),
+                engine->plan().host_experts, eo.cold == q4::ColdPath::kT3 ? "CPU (T3)" : "host (T2)",
+                engine->plan().resident_decode_share, engine->plan().usage_source.c_str());
+    std::printf("ubatch %d, T2 prefill threshold %d tokens%s\n", engine->session_options().ubatch,
+                engine->session_options().t2_min_tokens,
+                engine->link_gbps() > 0 ? (" (host link " + std::to_string(engine->link_gbps()).substr(0, 4) +
+                                           " GB/s)").c_str()
+                                        : "");
+  } else {
+    std::printf("configuration cpu, mode %s, max_ctx %lld, load %.1f s, %d threads, every expert on the CPU\n",
+                rt.mode().c_str(), static_cast<long long>(s.max_ctx()), since(t_load), rt.cpu_pool()->size());
+  }
+  std::cerr << "plan " << rt.plan_json() << "\n";
 
   json::Value rec{json::Object{}};
-  rec.set("mode", engine.mode().name);
+  rec.set("configuration", config_label);
+  rec.set("mode", rt.mode());
   rec.set("build", std::string(doli::build_info().git_revision));
-  rec.set("plan", json::parse(engine.plan().to_json()));
+  rec.set("plan", json::parse(rt.plan_json()));
   json::Array dec_out;
+  std::vector<std::pair<std::int64_t, double>> hist_rows;  // (fill, decode tok/s)
+  double prefill_tps = 0;
 
   // --- Cache format A/B --------------------------------------------------------
+  if (!ab.empty() && !engine) {
+    std::cerr << "--ab needs a GPU configuration\n";
+    return 2;
+  }
   if (!ab.empty()) {
     const std::size_t V = static_cast<std::size_t>(model.hp.n_vocab);
     const std::vector<std::pair<std::string, std::string>> texts{{"docs", docs_text()}, {"code", code_text()}};
     json::Array ab_out;
     for (const auto& [kvf, idxf] : ab) {
-      auto so = engine.session_options();
+      auto so = engine->session_options();
       so.mode.kv = kvf == "q8" ? doli::cuda::KvFormat::Q8
                    : kvf == "nvfp4" ? doli::cuda::KvFormat::NVFP4
                                     : doli::cuda::KvFormat::F16;
       so.mode.idx = idxf == "fp8" ? doli::cuda::IdxFormat::FP8 : doli::cuda::IdxFormat::F16;
-      q4::CudaSession test(engine.stages(), so);
+      q4::CudaSession test(engine->stages(), so);
       for (const auto& [tname, text] : texts) {
         auto ids = tok.encode(text, false);
         ids.resize(static_cast<std::size_t>(std::min<std::int64_t>(ab_tokens, static_cast<std::int64_t>(ids.size()))));
@@ -335,22 +407,30 @@ int run_qwen4_bench(int argc, char** argv) {
   }
 
   // --- Decode at each fill --------------------------------------------------
+  using graph_topk = doli::graph::TopK;
+  const auto text_ids = tok.encode(filler(), false);
   for (const auto fill : fills) {
     if (fill + tokens + 8 > s.max_ctx()) {
       std::printf("fill %lld: beyond max_ctx\n", static_cast<long long>(fill));
       continue;
     }
-    s.set_position_for_timing(fill);
+    set_position(fill);
     std::int32_t t = 198;
-    for (int i = 0; i < 4; ++i) t = s.step(t, 1).ids[0] % 1000 + 1000;  // warm-up
-    s.take_stats();
+    std::size_t text_i = 0;
+    auto next_token = [&](const graph_topk& top) {
+      if (decode_text) return text_ids[text_i++ % text_ids.size()];
+      return top.ids[0] % 1000 + 1000;
+    };
+    for (int i = 0; i < 4; ++i) t = next_token(s.step(t, 1));  // warm-up
+    take_stats();
     std::vector<double> ms;
     for (int i = 0; i < tokens; ++i) {
       const auto t0 = Clock::now();
-      t = s.step(t, 1).ids[0] % 1000 + 1000;
+      const auto top = s.step(t, 1);
       ms.push_back(1e3 * since(t0));
+      t = next_token(top);
     }
-    const auto st = s.take_stats();
+    const auto st = take_stats();
     std::vector<double> sorted = ms;
     std::sort(sorted.begin(), sorted.end());
     const double med = sorted[sorted.size() / 2];
@@ -360,12 +440,20 @@ int run_qwen4_bench(int argc, char** argv) {
     std::printf("decode @%lld: %.1f tok/s (median %.2f ms, mean %.2f ms, p90 %.2f ms)\n",
                 static_cast<long long>(fill), 1e3 / med, med, mean, sorted[sorted.size() * 9 / 10]);
     print_stats(st, double(tokens));
+    // Placement (17.6): routed evaluations served from VRAM and on the CPU.
+    const double evals = double(tokens) * model.hp.n_layer * model.hp.n_expert_used;
+    const double cpu_share = std::min(1.0, double(st.cpu_expert_evals) / evals);
+    std::printf("    experts: %.1f%% from VRAM, %.1f%% on the CPU (%s tokens)\n", 100 * (1 - cpu_share), 100 * cpu_share,
+                decode_text ? "text" : "synthetic");
+    hist_rows.emplace_back(fill, 1e3 / med);
     json::Value d{json::Object{}};
     d.set("fill", fill);
     d.set("tok_s", 1e3 / med);
     d.set("median_ms", med);
     d.set("mean_ms", mean);
     d.set("cpu_ms_per_step", 1e3 * st.cpu_expert_seconds / tokens);
+    d.set("cpu_expert_share", cpu_share);
+    d.set("decode_tokens", std::string(decode_text ? "text" : "synthetic"));
     json::Array dist;
     for (auto v : st.selected_by_distance) dist.push_back(static_cast<std::int64_t>(v));
     d.set("selected_by_distance", std::move(dist));
@@ -380,19 +468,19 @@ int run_qwen4_bench(int argc, char** argv) {
     // prompt (one chunk alone leaves one card idle half the time).
     constexpr std::int64_t kChunks = 8;
     const auto chunk_ids = tok.encode(filler(), false);
-    std::vector<std::int32_t> c(chunk_ids.begin(), chunk_ids.begin() + kChunks * eo.ubatch);
+    std::vector<std::int32_t> c(chunk_ids.begin(), chunk_ids.begin() + kChunks * ubatch);
     json::Array pa;
     for (const auto fill : prefill_at) {
       if (fill + 2 * std::int64_t(c.size()) > s.max_ctx()) continue;
-      s.set_position_for_timing(fill);
-      s.decode(std::span<const std::int32_t>(c.data(), static_cast<std::size_t>(eo.ubatch)));  // warm-up chunk
-      s.take_stats();
+      set_position(fill);
+      s.decode(std::span<const std::int32_t>(c.data(), static_cast<std::size_t>(ubatch)));  // warm-up chunk
+      take_stats();
       const auto t0 = Clock::now();
       s.decode(c);
       const double secs = since(t0);
       std::printf("prefill @%lld: %lld tokens in %.3f s, %.0f tok/s\n", static_cast<long long>(fill),
                   static_cast<long long>(c.size()), secs, double(c.size()) / secs);
-      print_stats(s.take_stats(), double(kChunks));
+      print_stats(take_stats(), double(kChunks));
       json::Value v{json::Object{}};
       v.set("fill", fill);
       v.set("tok_s", double(c.size()) / secs);
@@ -412,15 +500,16 @@ int run_qwen4_bench(int argc, char** argv) {
     const auto t0 = Clock::now();
     s.decode(ids);
     const double secs = since(t0);
-    const auto st = s.take_stats();
+    const auto st = take_stats();
     std::printf("prefill %lld tokens: %.1f s, %.0f tok/s\n", static_cast<long long>(prefill), secs,
                 double(prefill) / secs);
-    print_stats(st, double(prefill) / eo.ubatch);
+    print_stats(st, double(prefill) / ubatch);
     json::Value p{json::Object{}};
     p.set("tokens", prefill);
     p.set("seconds", secs);
     p.set("tok_s", double(prefill) / secs);
     p.set("cpu_seconds", st.cpu_expert_seconds);
+    prefill_tps = double(prefill) / secs;
     rec.set("prefill", std::move(p));
   }
 
@@ -488,7 +577,7 @@ int run_qwen4_bench(int argc, char** argv) {
       const auto t0 = Clock::now();
       auto logits = s.decode(ids);
       const double secs = since(t0);
-      const auto st = s.take_stats();
+      const auto st = take_stats();
       std::vector<std::int32_t> out;
       const auto eos = tok.find("<|im_end|>").value_or(tok.eos());
       auto id = static_cast<std::int32_t>(std::max_element(logits.begin(), logits.end()) - logits.begin());
@@ -498,7 +587,7 @@ int run_qwen4_bench(int argc, char** argv) {
         id = s.step(id, 1).ids[0];
       }
       const double dsecs = since(t1);
-      const auto st2 = s.take_stats();
+      const auto st2 = take_stats();
       const std::string answer = tok.decode(out, false);
       int found_n = 0;
       std::string where;
@@ -515,10 +604,10 @@ int run_qwen4_bench(int argc, char** argv) {
       std::printf("passkey prompt %lld tokens: prefill %.1f s (%.0f tok/s); %s; answer \"%s\" %s\n",
                   static_cast<long long>(n), secs, double(n) / secs, where.c_str(), answer.c_str(),
                   found ? "PASS" : "FAIL");
-      print_stats(st, double(n) / eo.ubatch);
+      print_stats(st, double(n) / ubatch);
       if (!out.empty()) {
         std::printf("  answer decode: %.1f tok/s, %lld K/V blocks in host memory (all QSA layers)\n", double(out.size()) / dsecs,
-                    static_cast<long long>(s.host_blocks_in_use()));
+                    static_cast<long long>(host_blocks()));
         print_stats(st2, double(out.size()));
       }
       json::Value p{json::Object{}};
@@ -530,7 +619,7 @@ int run_qwen4_bench(int argc, char** argv) {
       p.set("answer", answer);
       p.set("found", found);
       p.set("decode_tok_s", out.empty() ? 0.0 : double(out.size()) / dsecs);
-      p.set("host_blocks", s.host_blocks_in_use());
+      p.set("host_blocks", host_blocks());
       json::Array dist;
       for (auto v : st.selected_by_distance) dist.push_back(static_cast<std::int64_t>(v));
       p.set("prefill_selected_by_distance", std::move(dist));
@@ -543,5 +632,22 @@ int run_qwen4_bench(int argc, char** argv) {
     rec.set("passkey", std::move(pk_out));
   }
   if (!json_out.empty()) std::ofstream(json_out) << json::dump(rec) << "\n";
+  if (history && !hist_rows.empty()) {
+    const fs::path hist = fs::path(DOLI_SOURCE_DIR) / "bench" / "history.csv";
+    const bool fresh = !fs::exists(hist);
+    std::ofstream out(hist, std::ios::app);
+    if (fresh) out << "time,build,tool,mode,kv,fill,decode_tok_s,prefill_tokens,prefill_tok_s,t2_mib,config\n";
+    char when[32];
+    const std::time_t now = std::time(nullptr);
+    std::strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", std::localtime(&now));
+    const std::string kv = engine ? (engine->mode().kv == doli::cuda::KvFormat::F16  ? "f16"
+                                     : engine->mode().kv == doli::cuda::KvFormat::Q8 ? "q8"
+                                                                                     : "nvfp4")
+                                  : "f16";
+    for (const auto& [fill, tps] : hist_rows) {
+      out << when << ',' << doli::build_info().git_revision << ",doli-bench-qwen4," << rt.mode() << ',' << kv << ','
+          << fill << ',' << tps << ',' << prefill << ',' << prefill_tps << ",0," << config_label << '\n';
+    }
+  }
   return missing > 0 ? 1 : 0;
 }

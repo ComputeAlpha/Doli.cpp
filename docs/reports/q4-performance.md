@@ -193,7 +193,14 @@ The thread-pool and CPU-matmul changes are shared with Inkling: its unit and mod
 - **Expert placement depends on the embedder.** The planner reads free memory, so cold experts vary by run (2,189–2,332 in `256k` today). The run-to-run spread in this report includes that.
 - **Selection statistics are synthetic.** The timing fill's keys are not real text. The real-text promotion behaviour was seen only in `HostKvIsExact` (56 promotions in 6.5K tokens) and in Q3's passkey runs.
 
-## Decisions for you
+## Decisions (taken 2026-12-18)
+
+1. **Default mode per interface.** Doli's chat uses `256k` (Q8 rows); the VS Code agent and any agent or API interface (`/v1/chat/completions`) use `1m` (NVFP4 rows). This is for Q7's model profiles.
+2. The T2 share for prefill stays built and off; revisit in H1.
+3. CUDA graphs for decode come as a separate step after Q5.
+4. Chunkwise GDN and chunked QSA are not needed.
+
+## Decisions for you (as asked)
 
 1. **Default mode.**
    - Below the roll-out point, `1m` decodes slightly faster than `256k` (81.3 / 78.5 / 76.7 against 80.6 / 77.2 / 76.0 tok/s): NVFP4 rows leave room for about 530 more resident experts.
