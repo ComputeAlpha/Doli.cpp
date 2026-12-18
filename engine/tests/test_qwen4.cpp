@@ -12,6 +12,7 @@
 #include "common/json.h"
 #include "graph/qwen4/cpu_session.h"
 #include "graph/qwen4/model.h"
+#include "graph/qwen4/placement.h"
 #include "model_paths.h"
 #include "tokenizer/chat_template.h"
 #include "tokenizer/qwen4_chat.h"
@@ -121,4 +122,65 @@ TEST(Qwen4Ngram, MultipliesWrap) {
   const std::vector<std::int32_t> h{17, 248000};
   EXPECT_EQ(doli::qwen4::CpuSession::ngram_rows(hp, h),
             (std::vector<std::int32_t>{static_cast<std::int32_t>(mixed % 1000003 + 5)}));
+}
+
+// Placement (spec qwen4 6.2): synthetic sizes, 4 layers of 8 experts of
+// 10 bytes; a stage costs 100 bytes plus 10 per layer (and 50 for the head).
+namespace {
+doli::qwen4::PlanRequest plan_request(std::size_t budget0, std::size_t budget1) {
+  doli::qwen4::PlanRequest r;
+  r.n_layer = 4;
+  r.n_expert = 8;
+  r.expert_bytes = 10;
+  r.stage_bytes = [](int l0, int l1, bool head) {
+    return std::size_t{100} + std::size_t(l1 - l0) * 10 + (head ? 50 : 0);
+  };
+  r.devices = {{1, "first", budget0}, {0, "last", budget1}};
+  return r;
+}
+}  // namespace
+
+TEST(Qwen4Placement, FirstStageTakesWholeLayersThenRanksExperts) {
+  // First stage: 100 + 2 x (10 + 80) = 280 fits two whole layers, not three (370).
+  auto r = plan_request(300, 100 + 20 + 50 + 70);  // last stage: room for 7 experts
+  doli::qwen4::UsageTable u = doli::qwen4::UsageTable::uniform(4, 8);
+  u.prefill.assign(32, 0.0);
+  // Layer 2: experts 5 and 6 busiest; layer 3: expert 1 above everything.
+  u.decode[2 * 8 + 5] = 50;
+  u.decode[2 * 8 + 6] = 40;
+  u.decode[3 * 8 + 1] = 90;
+  u.prefill[3 * 8 + 4] = 1000;  // prefill only breaks ties
+  r.usage = &u;
+  const auto p = doli::qwen4::make_plan(r);
+  ASSERT_EQ(p.stages.size(), 2u);
+  EXPECT_EQ(p.stages[0].l0, 0);
+  EXPECT_EQ(p.stages[0].l1, 2);
+  EXPECT_EQ(p.stages[0].resident_experts, 16);
+  EXPECT_FALSE(p.stages[0].head);
+  EXPECT_TRUE(p.stages[1].head);
+  EXPECT_EQ(p.stages[1].resident_experts, 7);
+  EXPECT_EQ(p.host_experts, 9);
+  EXPECT_EQ(p.host_expert_bytes, 90u);
+  // The best scores across the last stage's layers, prefill as tie-break.
+  EXPECT_TRUE(p.resident[3][1]);
+  EXPECT_TRUE(p.resident[2][5]);
+  EXPECT_TRUE(p.resident[2][6]);
+  EXPECT_TRUE(p.resident[3][4]);
+  for (int l = 0; l < 2; ++l)
+    for (int e = 0; e < 8; ++e) EXPECT_TRUE(p.resident[l][e]) << l << " " << e;
+}
+
+TEST(Qwen4Placement, FixedSplitAndErrors) {
+  auto r = plan_request(1000, 1000);
+  r.split = 1;
+  const auto p = doli::qwen4::make_plan(r);
+  EXPECT_EQ(p.stages[0].l1, 1);
+  EXPECT_EQ(p.host_experts, 0);
+  EXPECT_EQ(p.resident_decode_share, 1.0);
+  // A first stage that cannot hold its layers whole is an error.
+  auto bad = plan_request(150, 1000);
+  bad.split = 2;
+  EXPECT_THROW(doli::qwen4::make_plan(bad), std::runtime_error);
+  // So is a last stage without room for its fixed part.
+  EXPECT_THROW(doli::qwen4::make_plan(plan_request(1000, 100)), std::runtime_error);
 }

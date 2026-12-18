@@ -71,7 +71,13 @@ class ThreadPool {
   std::condition_variable done_cv_;
   std::atomic<std::uint64_t> generation_{0};
   std::atomic<int> pending_workers_{0};
-  bool stop_ = false;
+  std::atomic<bool> stop_{false};
+  // Workers blocked (or about to block) on start_cv_, and whether the caller
+  // is blocked on done_cv_: notifications, and the mutex, only when someone
+  // sleeps. Both sides use sequentially consistent operations, so a waker
+  // that reads zero is seen by the sleeper's own re-check.
+  std::atomic<int> sleepers_{0};
+  std::atomic<bool> caller_sleeps_{false};
 
   const Fn* fn_ = nullptr;
   std::int64_t n_ = 0;

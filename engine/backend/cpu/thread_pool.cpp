@@ -108,8 +108,8 @@ ThreadPool::ThreadPool(int n_threads, Options options)
 ThreadPool::~ThreadPool() {
   {
     std::lock_guard lock(mu_);
-    stop_ = true;
-    generation_.fetch_add(1, std::memory_order_release);
+    stop_.store(true);
+    generation_.fetch_add(1);
   }
   start_cv_.notify_all();
   for (auto& t : workers_) t.join();
@@ -136,18 +136,17 @@ void ThreadPool::worker(int index) {
   for (;;) {
     // A new generation publishes fn_, n_, grain_ and next_ (written before
     // the release increment) or stop_.
-    auto fresh = [&] { return generation_.load(std::memory_order_acquire) != seen; };
+    auto fresh = [&] { return generation_.load() != seen; };
     if (!spin_until(opt_.spin_us, fresh)) {
       std::unique_lock lock(mu_);
+      sleepers_.fetch_add(1);
       start_cv_.wait(lock, fresh);
+      sleepers_.fetch_sub(1);
     }
     seen = generation_.load(std::memory_order_acquire);
-    {
-      std::lock_guard lock(mu_);
-      if (stop_) return;
-    }
+    if (stop_.load()) return;
     run_chunks(index);
-    if (pending_workers_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+    if (pending_workers_.fetch_sub(1) == 1 && caller_sleeps_.load()) {
       std::lock_guard lock(mu_);  // the caller checks under mu_ before waiting
       done_cv_.notify_one();
     }
@@ -161,22 +160,25 @@ void ThreadPool::parallel_for(std::int64_t n, std::int64_t grain, const Fn& fn) 
     fn(0, n, 0);
     return;
   }
-  {
-    std::lock_guard lock(mu_);
-    fn_ = &fn;
-    n_ = n;
-    grain_ = grain;
-    next_.store(0, std::memory_order_relaxed);
-    error_ = nullptr;
-    pending_workers_.store(n_threads_ - 1, std::memory_order_relaxed);
-    generation_.fetch_add(1, std::memory_order_release);
+  // Published by the generation increment (workers read them after seeing it).
+  fn_ = &fn;
+  n_ = n;
+  grain_ = grain;
+  next_.store(0, std::memory_order_relaxed);
+  error_ = nullptr;
+  pending_workers_.store(n_threads_ - 1, std::memory_order_relaxed);
+  generation_.fetch_add(1);
+  if (sleepers_.load() > 0) {
+    { std::lock_guard lock(mu_); }  // a sleeper between its check and its wait holds mu_
+    start_cv_.notify_all();
   }
-  start_cv_.notify_all();
   run_chunks(0);
-  auto done = [&] { return pending_workers_.load(std::memory_order_acquire) == 0; };
+  auto done = [&] { return pending_workers_.load() == 0; };
   if (!spin_until(opt_.spin_us, done)) {
     std::unique_lock lock(mu_);
+    caller_sleeps_.store(true);
     done_cv_.wait(lock, done);
+    caller_sleeps_.store(false);
   }
   fn_ = nullptr;
   if (error_) std::rethrow_exception(error_);

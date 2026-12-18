@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -45,29 +47,144 @@ inline void dot4(const float* r0, const float* r1, const float* r2, const float*
   out[3] = hsum(a3);
 }
 
-// Rows [r_begin, r_end) of y = w x, using `scratch` (kRowBlock * n_in floats).
+// dot4 for four tokens at once, over [k0, k1) and continuing the 16
+// accumulators in acc: each keeps dot4's lane arithmetic (the same FMAs in
+// the same order; the masked tail only where k1 is the row's end), so the
+// sums are identical. Loads are shared: 8 per 16 FMAs instead of 5 per 4.
+inline void dot4x4(const float* const* r, const float* x, std::int64_t x_stride, std::int64_t k0, std::int64_t k1,
+                   __m512* acc) {
+  __m512 a[4][4];
+#pragma GCC unroll 4
+  for (int i = 0; i < 4; ++i)
+#pragma GCC unroll 4
+    for (int t = 0; t < 4; ++t) a[i][t] = acc[i * 4 + t];
+  const float* x0 = x;
+  const float* x1 = x + x_stride;
+  const float* x2 = x + 2 * x_stride;
+  const float* x3 = x + 3 * x_stride;
+  auto step = [&](__m512 w0, __m512 w1, __m512 w2, __m512 w3, __m512 v0, __m512 v1, __m512 v2, __m512 v3) {
+    a[0][0] = _mm512_fmadd_ps(w0, v0, a[0][0]);
+    a[1][0] = _mm512_fmadd_ps(w1, v0, a[1][0]);
+    a[2][0] = _mm512_fmadd_ps(w2, v0, a[2][0]);
+    a[3][0] = _mm512_fmadd_ps(w3, v0, a[3][0]);
+    a[0][1] = _mm512_fmadd_ps(w0, v1, a[0][1]);
+    a[1][1] = _mm512_fmadd_ps(w1, v1, a[1][1]);
+    a[2][1] = _mm512_fmadd_ps(w2, v1, a[2][1]);
+    a[3][1] = _mm512_fmadd_ps(w3, v1, a[3][1]);
+    a[0][2] = _mm512_fmadd_ps(w0, v2, a[0][2]);
+    a[1][2] = _mm512_fmadd_ps(w1, v2, a[1][2]);
+    a[2][2] = _mm512_fmadd_ps(w2, v2, a[2][2]);
+    a[3][2] = _mm512_fmadd_ps(w3, v2, a[3][2]);
+    a[0][3] = _mm512_fmadd_ps(w0, v3, a[0][3]);
+    a[1][3] = _mm512_fmadd_ps(w1, v3, a[1][3]);
+    a[2][3] = _mm512_fmadd_ps(w2, v3, a[2][3]);
+    a[3][3] = _mm512_fmadd_ps(w3, v3, a[3][3]);
+  };
+  std::int64_t k = k0;
+  for (; k + 16 <= k1; k += 16) {
+    step(_mm512_loadu_ps(r[0] + k), _mm512_loadu_ps(r[1] + k), _mm512_loadu_ps(r[2] + k), _mm512_loadu_ps(r[3] + k),
+         _mm512_loadu_ps(x0 + k), _mm512_loadu_ps(x1 + k), _mm512_loadu_ps(x2 + k), _mm512_loadu_ps(x3 + k));
+  }
+  if (k < k1) {
+    const __mmask16 m = static_cast<__mmask16>((1u << (k1 - k)) - 1u);
+    step(_mm512_maskz_loadu_ps(m, r[0] + k), _mm512_maskz_loadu_ps(m, r[1] + k), _mm512_maskz_loadu_ps(m, r[2] + k),
+         _mm512_maskz_loadu_ps(m, r[3] + k), _mm512_maskz_loadu_ps(m, x0 + k), _mm512_maskz_loadu_ps(m, x1 + k),
+         _mm512_maskz_loadu_ps(m, x2 + k), _mm512_maskz_loadu_ps(m, x3 + k));
+  }
+#pragma GCC unroll 4
+  for (int i = 0; i < 4; ++i)
+#pragma GCC unroll 4
+    for (int t = 0; t < 4; ++t) acc[i * 4 + t] = a[i][t];
+}
+
+// Row groups of up to kGroupRows rows (kGroupRows / kRowBlock blocks of
+// four) against token blocks of up to kTokBlock tokens, k in chunks of
+// kKChunk: a chunk of the group's rows and of the tokens' inputs (16 KB
+// each) stays in L1 while every (row, token) accumulator advances over it.
+// The accumulators wait in acc between chunks, so each keeps dot4's lane
+// arithmetic and the results are identical to the one-token path.
+constexpr int kGroupRows = 16;
+constexpr int kTokBlock = 16;
+constexpr std::int64_t kKChunk = 256;
+
+// Rows 4 KB apart share L1 sets (a 2,048-float row is 8 KB), so the
+// dequantized rows and the packed inputs are padded by one cache line.
+inline std::int64_t padded(std::int64_t n) { return n + 16; }
+
+// Rows [r_begin, r_end) of y = w x, using `scratch` (scratch_floats(n_in)).
 void matmul_rows(const Weight& w, const float* x, std::int64_t n_tok, std::int64_t x_stride,
                  float* y, std::int64_t y_stride, std::int64_t r_begin, std::int64_t r_end,
                  float* scratch) {
-  const std::int64_t n = w.n_in;
+  const std::int64_t n = w.n_in, ns = padded(n);
   const bool direct = w.type == gguf::GgmlType::F32;
-  for (std::int64_t r = r_begin; r < r_end; r += kRowBlock) {
-    const int nr = static_cast<int>(std::min<std::int64_t>(kRowBlock, r_end - r));
-    const float* rows[kRowBlock];
-    for (int i = 0; i < kRowBlock; ++i) {
-      const int ri = std::min(i, nr - 1);  // pad with the last row; results discarded
-      if (direct) {
-        rows[i] = reinterpret_cast<const float*>(w.row(r + ri));
-      } else {
-        rows[i] = scratch + static_cast<std::size_t>(ri) * static_cast<std::size_t>(n);
-        if (i < nr) dequantize_row(w.type, w.row(r + i), scratch + i * n, n);
+  float* xp = scratch + kGroupRows * ns;  // kTokBlock inputs, stride ns
+  // Tokens through the tiled path: whole groups of four, and a last group
+  // of three padded with a zero input (one dot4x4 costs less than three
+  // dot4 passes; the padding's outputs are discarded).
+  const std::int64_t n_tok4 = n_tok % 4 == 3 ? n_tok + 1 : n_tok / 4 * 4;
+  // Packs inputs [t0, t0 + nt) into xp (once when they all fit); padding
+  // past n_tok is zero.
+  auto pack = [&](std::int64_t t0, std::int64_t nt) {
+    for (std::int64_t t = 0; t < nt; ++t) {
+      if (t0 + t < n_tok)
+        std::memcpy(xp + t * ns, x + (t0 + t) * x_stride, static_cast<std::size_t>(n) * sizeof(float));
+      else
+        std::memset(xp + t * ns, 0, static_cast<std::size_t>(n) * sizeof(float));
+    }
+  };
+  const bool pack_once = n_tok4 <= kTokBlock;
+  if (pack_once && n_tok4 > 0) pack(0, n_tok4);
+  alignas(64) static thread_local __m512 acc[kGroupRows / kRowBlock][kTokBlock / 4][16];
+  // One token: blocks of four rows (dequantized rows stay in L1).
+  const std::int64_t group_rows = n_tok4 > 0 ? kGroupRows : kRowBlock;
+  for (std::int64_t g0 = r_begin; g0 < r_end; g0 += group_rows) {
+    const std::int64_t g1 = std::min(r_end, g0 + group_rows);
+    const int n_blk = static_cast<int>((g1 - g0 + kRowBlock - 1) / kRowBlock);
+    const float* rows[kGroupRows / kRowBlock][kRowBlock];
+    for (int b = 0; b < n_blk; ++b) {
+      const std::int64_t r = g0 + b * kRowBlock;
+      const int nr = static_cast<int>(std::min<std::int64_t>(kRowBlock, g1 - r));
+      for (int i = 0; i < kRowBlock; ++i) {
+        const int ri = std::min(i, nr - 1);  // pad with the last row; results discarded
+        if (direct) {
+          rows[b][i] = reinterpret_cast<const float*>(w.row(r + ri));
+        } else {
+          rows[b][i] = scratch + static_cast<std::size_t>(b * kRowBlock + ri) * static_cast<std::size_t>(ns);
+          if (i < nr) dequantize_row(w.type, w.row(r + i), scratch + (b * kRowBlock + i) * ns, n);
+        }
       }
     }
-    for (std::int64_t t = 0; t < n_tok; ++t) {
-      float out[kRowBlock];
-      dot4(rows[0], rows[1], rows[2], rows[3], x + t * x_stride, n, out);
-      float* yt = y + t * y_stride + r;
-      for (int i = 0; i < nr; ++i) yt[i] = out[i];
+    // Token blocks of whole groups of four through the tiled path.
+    for (std::int64_t t0 = 0; t0 < n_tok4; t0 += kTokBlock) {
+      const int n_tg = static_cast<int>(std::min<std::int64_t>(kTokBlock, n_tok4 - t0) / 4);
+      if (!pack_once) pack(t0, 4 * n_tg);
+      for (int b = 0; b < n_blk; ++b)
+        for (int tg = 0; tg < n_tg; ++tg)
+          for (int i = 0; i < 16; ++i) acc[b][tg][i] = _mm512_setzero_ps();
+      for (std::int64_t k0 = 0; k0 < n; k0 += kKChunk) {
+        const std::int64_t k1 = std::min(n, k0 + kKChunk);
+        for (int b = 0; b < n_blk; ++b)
+          for (int tg = 0; tg < n_tg; ++tg)
+            dot4x4(rows[b], xp + 4 * tg * ns, ns, k0, k1, acc[b][tg]);
+      }
+      for (int b = 0; b < n_blk; ++b) {
+        const std::int64_t r = g0 + b * kRowBlock;
+        const int nr = static_cast<int>(std::min<std::int64_t>(kRowBlock, g1 - r));
+        for (int tg = 0; tg < n_tg; ++tg)
+          for (int t = 0; t < 4 && t0 + 4 * tg + t < n_tok; ++t)
+            for (int i = 0; i < nr; ++i) y[(t0 + 4 * tg + t) * y_stride + r + i] = hsum(acc[b][tg][i * 4 + t]);
+      }
+    }
+    // The remaining tokens one at a time.
+    for (int b = 0; b < n_blk; ++b) {
+      const std::int64_t r = g0 + b * kRowBlock;
+      const int nr = static_cast<int>(std::min<std::int64_t>(kRowBlock, g1 - r));
+      for (std::int64_t t = n_tok4; t < n_tok; ++t) {
+        float out[kRowBlock];
+        dot4(rows[b][0], rows[b][1], rows[b][2], rows[b][3], x + t * x_stride, n, out);
+        float* yt = y + t * y_stride + r;
+        for (int i = 0; i < nr; ++i) yt[i] = out[i];
+      }
     }
   }
 }
@@ -75,9 +192,12 @@ void matmul_rows(const Weight& w, const float* x, std::int64_t n_tok, std::int64
 thread_local std::vector<float> tls_scratch;
 
 float* scratch_for(std::int64_t n_in) {
-  const auto need = static_cast<std::size_t>(kRowBlock * n_in);
+  // 64-byte aligned: unaligned 512-bit loads split cache lines (half the
+  // FMA rate measured on Zen 5).
+  const auto need = static_cast<std::size_t>((kGroupRows + kTokBlock) * padded(n_in)) + 16;
   if (tls_scratch.size() < need) tls_scratch.resize(need);
-  return tls_scratch.data();
+  const auto at = reinterpret_cast<std::uintptr_t>(tls_scratch.data());
+  return reinterpret_cast<float*>((at + 63) & ~std::uintptr_t{63});
 }
 
 }  // namespace

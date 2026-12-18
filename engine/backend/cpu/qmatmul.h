@@ -9,6 +9,7 @@
 //   Q8_0   two blocks per chunk, signed
 //   Q5_K   two 32-value sub-blocks per chunk, unsigned with a per-sub-block
 //          minimum (applied through the activation block sums)
+//   Q4_K   as Q5_K without the high bits (Qwen4's routed experts)
 //   NVFP4  one block per chunk: E2M1 values (stored doubled, as ggml) with
 //          four UE4M3 sub-block scales
 //

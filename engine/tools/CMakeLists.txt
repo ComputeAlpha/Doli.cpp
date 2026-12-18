@@ -25,8 +25,9 @@ target_compile_definitions(doli-validate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOUR
 
 if(DOLI_ENABLE_CUDA)
   doli_add_tool(doli-calibrate
-    SOURCES doli_calibrate.cpp
-    DEPS doli::common doli::gguf doli::backend_cuda doli::graph_inkling2_loop)
+    SOURCES doli_calibrate.cpp qwen4_usage.cpp
+    DEPS doli::common doli::gguf doli::backend_cuda doli::graph_inkling2_loop doli::graph_qwen4
+         doli::tokenizer)
   target_compile_definitions(doli-calibrate PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
   doli_add_tool(doli-spec
@@ -47,6 +48,10 @@ endif()
 doli_add_tool(doli-bench
   SOURCES doli_bench.cpp
   DEPS doli::common doli::gguf doli::tokenizer doli::graph_inkling2_loop doli::telemetry)
+if(DOLI_ENABLE_CUDA)
+  target_sources(doli-bench PRIVATE qwen4_bench.cpp)
+  target_link_libraries(doli-bench PRIVATE doli::graph_qwen4)
+endif()
 target_compile_definitions(doli-bench PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 doli_add_tool(doli-aux-bench

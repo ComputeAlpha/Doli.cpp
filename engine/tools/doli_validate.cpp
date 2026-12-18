@@ -68,6 +68,7 @@
 #include "graph/qwen4/cpu_session.h"
 #ifdef DOLI_WITH_CUDA
 #include "graph/qwen4/cuda_session.h"
+#include "graph/qwen4/engine.h"
 #endif
 #include "graph/qwen4/model.h"
 #ifdef DOLI_WITH_CUDA
@@ -109,7 +110,15 @@ struct Args {
   int ubatch = 0;       // 0: backend default
   bool t3 = false;      // cuda backend: CPU-executed experts for host-resident layers
   std::string mode = "64k";
+  bool mode_set = false;
   long core_budget_mib = 0, edge_budget_mib = 0;
+  // qwen4exp (Q3)
+  std::string usage_table;  // expert usage ranking for placement
+  std::string idx;          // qwen4exp: indexer key format (f16, fp8; default the mode's)
+  std::string cold = "t3";  // cold experts: t3 (CPU) or t2 (read across PCIe)
+  int split = -1;
+  long vram_rows = -1;
+  bool selection_stats = false;
 };
 
 [[noreturn]] void usage() {
@@ -121,6 +130,9 @@ struct Args {
          "                     [--backend cpu|fastcpu|cuda|dual] [--device N] [--t3] [--kv f16|q8_0] [--ubatch "
          "N]\n"
          "                     [--mode 32k|64k|128k] [--core-budget-mib N] [--edge-budget-mib N]\n"
+         "                     qwen4exp: [--mode 64k|256k|1m] [--kv f16|q8|nvfp4] [--idx f16|fp8]\n"
+         "                               [--usage FILE] [--cold t3|t2] [--split N]\n"
+         "                               [--vram-rows N] [--selection-stats]\n"
          "       doli-validate <model.gguf> --dump-layers TEXT   (per-layer sums, slot order "
          "as llama.cpp)\n"
          "                     [--dump-dir DIR] [--dump-special] (qwen4exp: raw f32 per stage;\n"
@@ -163,6 +175,18 @@ Args parse_args(int argc, char** argv) {
       a.json_out = next();
     } else if (s == "--mode") {
       a.mode = next();
+      a.mode_set = true;
+    } else if (s == "--usage") {
+      a.usage_table = next();
+    } else if (s == "--cold") {
+      a.cold = next();
+      if (a.cold != "t2" && a.cold != "t3") usage();
+    } else if (s == "--split") {
+      a.split = std::stoi(next());
+    } else if (s == "--vram-rows") {
+      a.vram_rows = std::stol(next());
+    } else if (s == "--selection-stats") {
+      a.selection_stats = true;
     } else if (s == "--core-budget-mib") {
       a.core_budget_mib = std::stol(next());
     } else if (s == "--edge-budget-mib") {
@@ -174,6 +198,8 @@ Args parse_args(int argc, char** argv) {
     } else if (s == "--kv") {
       a.kv = next();
       a.kv_set = true;
+    } else if (s == "--idx") {
+      a.idx = next();
     } else if (s == "--t3") {
       a.t3 = true;
     } else if (s == "--ubatch") {
@@ -196,7 +222,7 @@ Args parse_args(int argc, char** argv) {
   }
   if (a.model.empty()) usage();
   if (a.backend != "cpu" && a.backend != "fastcpu" && a.backend != "cuda" && a.backend != "dual") usage();
-  if (a.kv != "f16" && a.kv != "q8_0") usage();
+  if (a.kv != "f16" && a.kv != "q8_0" && a.kv != "q8" && a.kv != "nvfp4") usage();
   return a;
 }
 
@@ -222,9 +248,9 @@ std::string read_file(const fs::path& p) {
 }
 
 // A session owned elsewhere (the dual engine's), reset for each case.
-class Borrowed final : public doli::inkling::Session {
+class Borrowed final : public doli::graph::Session {
  public:
-  explicit Borrowed(doli::inkling::Session& s) : s_(s) { s_.reset(); }
+  explicit Borrowed(doli::graph::Session& s) : s_(s) { s_.reset(); }
   std::vector<float> decode(std::span<const std::int32_t> t, bool all) override {
     return s_.decode(t, all);
   }
@@ -232,7 +258,7 @@ class Borrowed final : public doli::inkling::Session {
   std::int64_t n_past() const noexcept override { return s_.n_past(); }
 
  private:
-  doli::inkling::Session& s_;
+  doli::graph::Session& s_;
 };
 
 std::vector<std::int32_t> ids(const json::Value& arr) {
@@ -498,8 +524,8 @@ void write_json(const Args& args, const std::vector<CaseResult>& results,
 // Qwen4 (spec qwen4 14, Q1): the CPU reference against the b13415 oracle.
 int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
               const doli::tok::Tokenizer& tokenizer) {
-  if (args.backend != "cpu" && args.backend != "cuda") {
-    std::cerr << "qwen4exp: --backend cpu or cuda\n";
+  if (args.backend != "cpu" && args.backend != "cuda" && args.backend != "dual") {
+    std::cerr << "qwen4exp: --backend cpu, cuda or dual\n";
     return 2;
   }
   const auto model = doli::qwen4::Model::load(file);
@@ -518,49 +544,60 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
   };
 
 #ifdef DOLI_WITH_CUDA
-  // CUDA: the whole model on one device, experts that do not fit in its
-  // free memory in mapped pinned host memory (the reduced configuration).
-  // Sized for the longest case of the run (or the dump prompt).
-  std::unique_ptr<doli::qwen4::CudaModel> cuda_model;
-  const auto ensure_cuda_model = [&](std::int64_t max_ctx, int ubatch) {
-    if (cuda_model) return;
-    doli::cuda::pin_device_order();
-    const auto devs = doli::cuda::enumerate_devices();
-    if (args.device < 0 || args.device >= static_cast<int>(devs.size()))
-      throw std::runtime_error("no CUDA device " + std::to_string(args.device));
-    const auto& dev = devs[static_cast<std::size_t>(args.device)];
-    doli::qwen4::CudaSession::Options so;
-    so.max_ctx = max_ctx;
-    so.ubatch = ubatch;
-    const std::size_t reserve = doli::qwen4::CudaSession::device_reserve(model.hp, so);
-    std::size_t budget = dev.free_bytes > reserve ? dev.free_bytes - reserve : 0;
-    if (args.core_budget_mib > 0) budget = std::min(budget, static_cast<std::size_t>(args.core_budget_mib) << 20);
-    doli::qwen4::CudaModel::Options mo;
-    mo.device = dev.index;
-    mo.host_expert_layers = doli::qwen4::CudaModel::choose_host_experts(model, budget);
+  // CUDA (Q3): the engine plans the stages (--backend cuda: one card,
+  // --device; dual: Titan V then 3080 Ti) and the per-expert placement for
+  // the mode's cache formats, sized for the longest case of the run (or the
+  // dump prompt). Cold experts run on the CPU (--cold t3) or are read
+  // across PCIe (t2).
+  std::unique_ptr<doli::qwen4::Engine> engine;
+  const auto ensure_engine = [&](std::int64_t max_ctx, int ubatch) {
+    if (engine) return;
+    doli::qwen4::Engine::Options eo;
+    eo.mode = args.mode_set ? args.mode : "64k";
+    eo.max_ctx = max_ctx;
+    eo.vram_rows = args.vram_rows;
+    if (args.kv_set) eo.kv = args.kv;
+    eo.idx = args.idx;
+    eo.ubatch = ubatch;
+    if (args.backend == "cuda") eo.devices = {args.device};
+    eo.split = args.split;
+    // Doli's own usage table by default; "uniform" for none.
+    eo.usage = args.usage_table;
+    if (eo.usage.empty()) {
+      const auto def = fs::path(DOLI_SOURCE_DIR) / "bench" / "calibration" / "qwen4-usage-doli.json";
+      if (fs::exists(def)) eo.usage = def.string();
+    } else if (eo.usage == "uniform") {
+      eo.usage.clear();
+    }
+    eo.cold = args.cold == "t2" ? doli::qwen4::ColdPath::kT2 : doli::qwen4::ColdPath::kT3;
     // DOLI_QWEN4_FP16_ACTIVATIONS (comparison): prefill GEMMs round the
     // activations to FP16, as Inkling's do (CudaModel::Options).
-    mo.split_activations = std::getenv("DOLI_QWEN4_FP16_ACTIVATIONS") == nullptr;
-    cuda_model = std::make_unique<doli::qwen4::CudaModel>(model, mo);
-    std::cerr << "device " << dev.index << ": " << dev.name << ", weights " << (cuda_model->device_bytes >> 20)
-              << " MiB on device, " << (cuda_model->host_bytes >> 20) << " MiB in host memory ("
-              << mo.host_expert_layers.size() << " layers' experts), session "
-              << (reserve >> 20) << " MiB, ubatch " << so.ubatch << ", prefill activations "
-              << (mo.split_activations ? "split (f32)" : "fp16") << "\n";
+    eo.split_activations = std::getenv("DOLI_QWEN4_FP16_ACTIVATIONS") == nullptr;
+    eo.selection_stats = args.selection_stats;
+    if (args.backend == "cuda") {
+      eo.budgets = {static_cast<std::size_t>(args.core_budget_mib) << 20};
+    } else {
+      eo.budgets = {static_cast<std::size_t>(args.edge_budget_mib) << 20,
+                    static_cast<std::size_t>(args.core_budget_mib) << 20};
+    }
+    engine = std::make_unique<doli::qwen4::Engine>(model, eo);
+    std::cerr << "mode " << engine->mode().name << ", ctx " << engine->session().max_ctx() << ", ubatch "
+              << ubatch << ", cold experts " << args.cold << ", prefill activations "
+              << (eo.split_activations ? "split (f32)" : "fp16") << ", load " << engine->load_seconds()
+              << " s\nplan " << engine->plan().to_json() << "\n";
   };
-  std::int64_t cuda_ctx = 0;  // the session size the model was planned for
+  std::int64_t cuda_ctx = 0;  // the session size the engine was planned for
   const auto make_cuda = [&](std::int64_t max_ctx) -> std::unique_ptr<doli::graph::Session> {
-    doli::qwen4::CudaSession::Options so;
-    so.max_ctx = max_ctx;
-    if (args.ubatch > 0) so.ubatch = args.ubatch;
-    ensure_cuda_model(std::max(max_ctx, cuda_ctx), so.ubatch);
-    return std::make_unique<doli::qwen4::CudaSession>(*cuda_model, so);
+    ensure_engine(std::max(max_ctx, cuda_ctx), args.ubatch > 0 ? args.ubatch : 512);
+    if (engine->session().max_ctx() < max_ctx) throw std::runtime_error("qwen4: case longer than the engine's context");
+    return std::make_unique<Borrowed>(engine->session());
   };
 #endif
 #ifdef DOLI_WITH_CUDA
-  const SessionFactory make_session = args.backend == "cuda" ? SessionFactory(make_cuda) : SessionFactory(make_cpu);
+  const SessionFactory make_session =
+      args.backend == "cuda" || args.backend == "dual" ? SessionFactory(make_cuda) : SessionFactory(make_cpu);
 #else
-  if (args.backend == "cuda") {
+  if (args.backend == "cuda" || args.backend == "dual") {
     std::cerr << "built without CUDA\n";
     return 2;
   }
@@ -597,15 +634,11 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
     };
     const auto n = static_cast<std::int64_t>(toks.size());
 #ifdef DOLI_WITH_CUDA
-    if (args.backend == "cuda") {
+    if (args.backend == "cuda" || args.backend == "dual") {
       // One chunk, so each stage is traced once over every token.
-      ensure_cuda_model(n + 1, static_cast<int>(n));
-      doli::qwen4::CudaSession::Options so;
-      so.max_ctx = n + 1;
-      so.ubatch = static_cast<int>(n);
-      doli::qwen4::CudaSession session(*cuda_model, so);
-      session.set_trace(hook);
-      session.decode(toks);
+      ensure_engine(n + 1, static_cast<int>(n));
+      engine->session().set_trace(hook);
+      engine->session().decode(toks);
       return 0;
     }
 #endif
@@ -647,10 +680,18 @@ int run_qwen4(const Args& args, const doli::gguf::GgufFile& file,
   if (!args.json_out.empty()) {
     write_json(args, results, [&](doli::JsonWriter& w) {
       w.field("model", "qwen4exp");
-      if (cuda_model) {
-        w.field("device", args.device);
-        w.field("host_expert_layers", static_cast<std::int64_t>(cuda_model->host_expert_layers.size()));
+#ifdef DOLI_WITH_CUDA
+      if (engine) {
+        w.field("mode", engine->mode().name);
+        w.field("kv_format", std::string(engine->mode().kv == doli::cuda::KvFormat::F16  ? "f16"
+                                         : engine->mode().kv == doli::cuda::KvFormat::Q8 ? "q8"
+                                                                                         : "nvfp4"));
+        w.field("idx_format", std::string(engine->mode().idx == doli::cuda::IdxFormat::FP8 ? "fp8" : "f16"));
+        w.field("host_experts", static_cast<std::int64_t>(engine->plan().host_experts));
+        w.field("resident_decode_share", engine->plan().resident_decode_share);
+        w.field("cold", args.cold);
       }
+#endif
     });
   }
   std::cerr << (all_ok ? "ALL PASS" : "FAILURES") << "\n";

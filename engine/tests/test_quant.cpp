@@ -190,6 +190,58 @@ TEST(Ops, MatmulMatchesNaiveForF32AndQ8_0) {
   }
 }
 
+// The tiled multi-token path (groups of rows and of four tokens, k in
+// chunks, a group of three padded) must give exactly what one token at a
+// time gives, for every shape: rows not a multiple of 4 or 16, n_in with a
+// masked tail or across several k chunks, token counts around the groups.
+TEST(Ops, MatmulTokenBlocksMatchOneTokenExactly) {
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> dist(-1.0f, 1.0f);
+  for (const int n_in : {40, 512, 1000, 2048}) {
+    for (const int n_out : {3, 4, 17, 37}) {
+      std::vector<float> w(static_cast<std::size_t>(n_out * n_in));
+      for (auto& v : w) v = dist(rng);
+      cpu::Weight W;
+      W.type = GgmlType::F32;
+      W.n_in = n_in;
+      W.n_out = n_out;
+      W.row_stride = static_cast<std::size_t>(n_in) * sizeof(float);
+      W.data = reinterpret_cast<const std::byte*>(w.data());
+      // Q4_K as well where n_in allows (dequantized rows in the scratch).
+      std::vector<cpu::BlockQ4_K> q;
+      if (n_in % 256 == 0) {
+        q.resize(static_cast<std::size_t>(n_out * n_in / 256));
+        for (auto& b : q) {
+          auto* bytes = reinterpret_cast<std::uint8_t*>(&b);
+          for (std::size_t i = 0; i < sizeof(b); ++i) bytes[i] = static_cast<std::uint8_t>(rng());
+          b.d = f32_to_f16_bits(0.01f);
+          b.dmin = f32_to_f16_bits(0.002f);
+        }
+      }
+      for (int variant = 0; variant < (q.empty() ? 1 : 2); ++variant) {
+        cpu::Weight V = W;
+        if (variant == 1) {
+          V.type = GgmlType::Q4_K;
+          V.row_stride = static_cast<std::size_t>(n_in / 256) * sizeof(cpu::BlockQ4_K);
+          V.data = reinterpret_cast<const std::byte*>(q.data());
+        }
+        for (const int n_tok : {2, 3, 4, 5, 7, 11, 16, 19, 35}) {
+          // Inputs with a stride that is a multiple of 4 KB (the aliasing case).
+          const int stride = n_in <= 1024 ? 1024 : n_in;
+          std::vector<float> x(static_cast<std::size_t>(n_tok * stride));
+          for (auto& v : x) v = dist(rng);
+          std::vector<float> y(static_cast<std::size_t>(n_tok * n_out)), y1(y.size());
+          cpu::matmul_serial(V, x.data(), n_tok, stride, y.data(), n_out);
+          for (int t = 0; t < n_tok; ++t)
+            cpu::matmul_serial(V, x.data() + t * stride, 1, stride, y1.data() + t * n_out, n_out);
+          ASSERT_EQ(0, std::memcmp(y.data(), y1.data(), y.size() * sizeof(float)))
+              << "n_in " << n_in << " n_out " << n_out << " tokens " << n_tok << " variant " << variant;
+        }
+      }
+    }
+  }
+}
+
 TEST(Ops, NormsAndSoftmax) {
   std::vector<float> x = {3.0f, 4.0f};
   cpu::l2_clip(x.data(), 2, 1.0f);

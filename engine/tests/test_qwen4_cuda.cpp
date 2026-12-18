@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -30,6 +31,9 @@
 #include "gguf/gguf.h"
 #include "graph/qwen4/cpu_session.h"
 #include "graph/qwen4/cuda_session.h"
+#include "graph/qwen4/engine.h"
+#include "graph/qwen4/cpu_experts.h"
+#include "backend/cpu/thread_pool.h"
 #include "graph/qwen4/model.h"
 #include "model_paths.h"
 
@@ -301,8 +305,24 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
         pool(sz(max_blocks * I));
     const auto d_qn = upload(d.index, q_norm), d_kn = upload(d.index, k_norm),
                d_iqn = upload(d.index, iq_norm), d_ikn = upload(d.index, ik_norm);
-    auto d_kc = zeros(d.index, kc.size() * 2), d_vc = zeros(d.index, vc.size() * 2),
-         d_raw = zeros(d.index, raw.size() * 2), d_pool = zeros(d.index, pool.size() * 2);
+    // The cache in blocks of 8 positions, stored in reverse order, one of
+    // them in mapped host memory: rows are found through the block table.
+    const int shift = 3;
+    const i64 n_kv_blocks = max_ctx >> shift;
+    const std::size_t blk_bytes = (std::size_t{1} << shift) * 2 * sz(KV) * 2;
+    auto d_kvmem = zeros(d.index, blk_bytes * sz(n_kv_blocks));
+    cu::PinnedBuffer host_blk(blk_bytes);
+    void* host_blk_dev = nullptr;
+    DOLI_CUDA_CHECK(cudaHostGetDevicePointer(&host_blk_dev, host_blk.data(), 0));
+    std::vector<void*> table(sz(n_kv_blocks));
+    for (i64 b = 0; b < n_kv_blocks; ++b)
+      table[sz(b)] = static_cast<char*>(d_kvmem.data()) + sz(n_kv_blocks - 1 - b) * blk_bytes;
+    table[2] = host_blk_dev;
+    const auto d_table = upload(d.index, table);
+    const cu::KvRows kvr = cu::kv_rows(d_table.as<void* const>(), shift, cu::KvFormat::F16, HKV, D);
+    auto d_pool = zeros(d.index, pool.size() * 2);
+    auto d_counts = zeros(d.index, sz(n_kv_blocks) * 4), d_dist = zeros(d.index, 4 * 8);
+    i64 n_selected_blocks = 0;
     cu::RopeParams rp{n_rot, theta_scale};
     i64 p0 = 0;
     for (const i64 T : {i64{13}, i64{1}, i64{22}, i64{2}}) {
@@ -413,14 +433,18 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
       pr.eps = eps;
       pr.rope = rp;
       cu::qsa_prep(pr, nullptr);
-      cu::store_f16_rows(d_k.as<float>(), KV, T, KV, d_kc.as<std::uint16_t>(), p0, nullptr);
-      cu::store_f16_rows(d_v.as<float>(), KV, T, KV, d_vc.as<std::uint16_t>(), p0, nullptr);
-      cu::store_f16_rows(d_ik.as<float>(), I, T, I, d_raw.as<std::uint16_t>(), p0, nullptr);
-      cu::idx_pool(d_raw.as<std::uint16_t>(), p0 / P, (p0 + T) / P, P, I, d_ikn.as<float>(), eps, rp,
-                   d_pool.as<std::uint16_t>(), nullptr);
+      cu::kv_store(d_k.as<float>(), d_v.as<float>(), KV, T, p0, kvr, nullptr);
+      // Raw indexer keys from the start of the first incomplete block.
+      const i64 r0 = p0 / P * P;
+      std::vector<float> rawf(sz((p0 + T - r0) * I));
+      for (i64 pp = r0; pp < p0 + T; ++pp)
+        for (int i = 0; i < I; ++i) rawf[sz((pp - r0) * I + i)] = pp < p0 ? from_f16(raw[sz(pp * I + i)]) : ik[sz((pp - p0) * I + i)];
+      const auto d_rawf = upload(d.index, rawf);
+      cu::idx_pool(d_rawf.as<float>(), r0, p0 / P, (p0 + T) / P, P, I, d_ikn.as<float>(), eps, rp,
+                   cu::IdxFormat::F16, d_pool.data(), nullptr);
       cu::IdxSelect is;
       is.iq = d_iq.as<float>();
-      is.pool = d_pool.as<std::uint16_t>();
+      is.pool = d_pool.data();
       is.T = T;
       is.p0 = p0;
       is.IH = IH, is.I = I, is.P = P, is.n_top = n_top;
@@ -428,27 +452,38 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
       is.n_sel = d_nsel.as<int>();
       is.max_sel = max_sel;
       is.scores = d_scores.as<float>();
-      is.max_blocks = max_blocks;
+      is.score_cap = 2 * max_blocks;  // several launches for the longer chunks
+      is.counts = d_counts.as<int>();
+      is.count_shift = shift;
+      is.dist = d_dist.as<unsigned long long>();
       cu::idx_select(is, nullptr);
       cu::QsaAttn at;
       at.q = d_q.as<float>();
       at.qf = d_qf.as<float>();
-      at.k = d_kc.as<std::uint16_t>();
-      at.v = d_vc.as<std::uint16_t>();
+      at.kv = kvr;
       at.sel = d_sel.as<int>();
       at.n_sel = d_nsel.as<int>();
       at.T = T;
       at.max_sel = max_sel;
-      at.H = H, at.Hkv = HKV, at.D = D;
+      at.H = H;
       at.out = d_attn.as<float>();
+      // Scratch for 3 queries: several groups for the longer chunks.
+      at.part_cap = 3 * cu::qsa_part_floats(max_sel, H, D);
+      auto d_part = zeros(d.index, sz(at.part_cap) * 4);
+      at.part = d_part.as<float>();
       cu::qsa_attention(at, nullptr);
+      for (i64 t = 0; t < T; ++t) n_selected_blocks += static_cast<i64>(sel[sz(t)].size()) / P;
 
       const std::string tag = d.name + " p0 " + std::to_string(p0);
       expect_close(download<float>(d_q, q.size()), q, 1e-5, tag + " q");
-      const auto got_kc = download<std::uint16_t>(d_kc, kc.size());
+      auto d_back = zeros(d.index, sz((p0 + T) * 2 * KV) * 4);
+      cu::kv_load(kvr, 0, p0 + T, d_back.as<float>(), nullptr);
+      const auto back = download<float>(d_back, sz((p0 + T) * 2 * KV));
       const auto got_pool = download<std::uint16_t>(d_pool, pool.size());
       int k_diff = 0, pool_diff = 0;
-      for (std::size_t i = 0; i < kc.size(); ++i) k_diff += std::fabs(from_f16(got_kc[i]) - from_f16(kc[i])) > 1e-3f;
+      for (i64 pp = 0; pp < p0 + T; ++pp)
+        for (i64 i = 0; i < KV; ++i)
+          k_diff += std::fabs(back[sz(pp * 2 * KV + i)] - from_f16(kc[sz(pp * KV + i)])) > 1e-3f;
       for (std::size_t i = 0; i < pool.size(); ++i) pool_diff += std::fabs(from_f16(got_pool[i]) - from_f16(pool[i])) > 1e-3f;
       EXPECT_EQ(k_diff, 0) << tag << " K cache";
       EXPECT_EQ(pool_diff, 0) << tag << " pooled keys";
@@ -461,6 +496,510 @@ TEST(Qwen4Cuda, SparseAttentionMatchesCpu) {
       }
       expect_close(download<float>(d_attn, attn.size()), attn, 1e-4, tag + " attention");
       p0 += T;
+    }
+    // Selection statistics: one count per selected block (incomplete
+    // blocks excluded), all at distance < 4K.
+    const auto counts = download<int>(d_counts, sz(n_kv_blocks));
+    const auto dist = download<unsigned long long>(d_dist, 4);
+    EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), i64{0}), n_selected_blocks) << d.name;
+    EXPECT_EQ(static_cast<i64>(dist[0]), n_selected_blocks) << d.name;
+    EXPECT_EQ(dist[1] + dist[2] + dist[3], 0u) << d.name;
+  }
+}
+
+// The `256k` and `1m` cache formats: NVFP4 K/V rows with a per-head-row
+// scale, FP8 pooled indexer keys with a per-key scale. Quantisation error
+// within the formats' steps; attention over NVFP4 rows equals attention over
+// the rows they decode to; FP8 keys within E4M3's precision of FP16 ones.
+// Selection at depth: about 70K pooled keys drawn from 16 vectors (so
+// exact score ties are common), n_top 512, against a CPU selection with the
+// same arithmetic: the n_top best, ties to the lower block, in block order.
+TEST(Qwen4Cuda, IndexerSelectsAtScale) {
+  const int IH = 4, I = 128, P = 4, n_top = 512;
+  const i64 T = 3, p0 = 280000, max_sel = n_top * P + P - 1;
+  const i64 n_blocks = (p0 + T) / P;
+  std::mt19937 rng(11);
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+  std::vector<std::vector<std::uint16_t>> protos(16, std::vector<std::uint16_t>(I));
+  for (auto& v : protos)
+    for (auto& x : v) x = to_f16(nd(rng));
+  std::vector<std::uint16_t> pool(sz(n_blocks * I));
+  for (i64 b = 0; b < n_blocks; ++b) {
+    const auto& v = protos[rng() % 16];
+    std::copy(v.begin(), v.end(), pool.begin() + b * I);
+  }
+  std::vector<float> iq(sz(T * IH * I));
+  for (auto& x : iq) x = nd(rng);
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    const auto d_pool = upload(d.index, pool), d_iq = upload(d.index, iq);
+    auto d_sel = zeros(d.index, sz(T * max_sel) * 4), d_nsel = zeros(d.index, sz(T) * 4);
+    auto d_scores = zeros(d.index, sz(2 * n_blocks) * 4);
+    auto d_counts = zeros(d.index, sz(n_blocks) * 4);
+    auto d_dist = zeros(d.index, 4 * 8);
+    cu::IdxSelect is;
+    is.iq = d_iq.as<float>();
+    is.pool = d_pool.data();
+    is.T = T;
+    is.p0 = p0;
+    is.IH = IH, is.I = I, is.P = P, is.n_top = n_top;
+    is.sel = d_sel.as<int>();
+    is.n_sel = d_nsel.as<int>();
+    is.max_sel = max_sel;
+    is.scores = d_scores.as<float>();
+    is.score_cap = 2 * n_blocks;  // two launches
+    is.counts = d_counts.as<int>();
+    is.count_shift = 2;
+    is.dist = d_dist.as<unsigned long long>();
+    cu::idx_select(is, nullptr);
+    const auto got = download<int>(d_sel, sz(T * max_sel));
+    const auto got_n = download<int>(d_nsel, sz(T));
+    const auto counts = download<int>(d_counts, sz(n_blocks));
+    const auto dist = download<unsigned long long>(d_dist, 4);
+    long n_ties = 0;
+    for (i64 t = 0; t < T; ++t) {
+      const i64 pos = p0 + t, n_vis = (pos + 1) / P;
+      const float w = 1.0f / std::sqrt(static_cast<float>(I));
+      std::vector<float> sc(sz(n_vis));
+      for (i64 b = 0; b < n_vis; ++b) {
+        float s = 0.0f;
+        for (int h = 0; h < IH; ++h) {
+          float dd = 0.0f;
+          for (int i = 0; i < I; ++i)
+            dd = std::fma(iq[sz((t * IH + h) * I + i)], from_f16(pool[sz(b * I + i)]), dd);
+          s += w * std::max(dd * 1.0f, 0.0f);
+        }
+        sc[sz(b)] = s;
+      }
+      std::vector<i64> order(sz(n_vis));
+      std::iota(order.begin(), order.end(), 0);
+      std::stable_sort(order.begin(), order.end(), [&](i64 a, i64 b) { return sc[sz(a)] > sc[sz(b)]; });
+      const float thr = sc[sz(order[n_top - 1])];
+      n_ties += std::count(sc.begin(), sc.end(), thr);
+      std::vector<i64> take(order.begin(), order.begin() + n_top);
+      std::sort(take.begin(), take.end());
+      std::vector<int> want;
+      for (i64 b : take)
+        for (int j = 0; j < P; ++j) want.push_back(static_cast<int>(b * P + j));
+      for (i64 pp = n_vis * P; pp <= pos; ++pp) want.push_back(static_cast<int>(pp));
+      ASSERT_EQ(got_n[sz(t)], static_cast<int>(want.size())) << d.name << " query " << t;
+      const std::vector<int> g_t(got.begin() + t * max_sel, got.begin() + t * max_sel + got_n[sz(t)]);
+      EXPECT_EQ(g_t, want) << d.name << " query " << t;
+    }
+    EXPECT_GT(n_ties, 3 * 16) << "the threshold should fall in a tie";
+    EXPECT_EQ(std::accumulate(counts.begin(), counts.end(), 0L), T * n_top);
+    EXPECT_EQ(dist[0] + dist[1] + dist[2] + dist[3], static_cast<unsigned long long>(T * n_top));
+  }
+}
+
+// Prefill-sized selection over FP8 keys (tensor-core scores): the scores
+// match an exact CPU computation to 1e-5 of the row's maximum, and every
+// selected block scores at least as well as every block left out, up to
+// that tolerance.
+TEST(Qwen4Cuda, IndexerTensorCoreScores) {
+  for (const i64 p0 : {i64{20000}, i64{300000}}) {
+  const int IH = 4, I = 128, P = 4, n_top = 512;
+  const i64 T = 40, max_sel = n_top * P + P - 1;
+  const i64 n_blocks = (p0 + T) / P;
+  auto e4m3 = [](std::uint8_t x) {
+    const int sgn = x >> 7, e = (x >> 3) & 15, m = x & 7;
+    const double v = e == 0 ? std::ldexp(double(m), -9) : std::ldexp(1.0 + double(m) / 8.0, e - 7);
+    return sgn ? -v : v;
+  };
+  std::mt19937 rng(17);
+  std::vector<std::uint8_t> pool(sz(n_blocks) * 132);
+  for (i64 b = 0; b < n_blocks; ++b) {
+    for (int i = 0; i < I; ++i) {
+      auto v = static_cast<std::uint8_t>(rng() & 0xF7u);  // exponents up to 14: no NaN
+      pool[sz(b * 132 + i)] = v;
+    }
+    const float scale = 0.01f * (1.0f + static_cast<float>(rng() % 100) / 100.0f);
+    std::memcpy(&pool[sz(b * 132 + I)], &scale, 4);
+  }
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+  std::vector<float> iq(sz(T * IH * I));
+  for (auto& x : iq) x = nd(rng);
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    const auto d_pool = upload(d.index, pool), d_iq = upload(d.index, iq);
+    auto d_sel = zeros(d.index, sz(T * max_sel) * 4), d_nsel = zeros(d.index, sz(T) * 4);
+    auto d_scores = zeros(d.index, sz(T * n_blocks) * 4);
+    cu::IdxSelect is;
+    is.iq = d_iq.as<float>();
+    is.pool = d_pool.data();
+    is.fmt = cu::IdxFormat::FP8;
+    is.T = T;
+    is.p0 = p0;
+    is.IH = IH, is.I = I, is.P = P, is.n_top = n_top;
+    is.sel = d_sel.as<int>();
+    is.n_sel = d_nsel.as<int>();
+    is.max_sel = max_sel;
+    is.scores = d_scores.as<float>();
+    is.score_cap = T * n_blocks;  // one group of 40: the tensor-core path
+    cu::idx_select(is, nullptr);
+    const auto sc = download<float>(d_scores, sz(T * n_blocks));
+    const auto got = download<int>(d_sel, sz(T * max_sel));
+    const auto got_n = download<int>(d_nsel, sz(T));
+    double worst = 0;
+    for (i64 t = 0; t < T; ++t) {
+      const i64 pos = p0 + t, n_vis = (pos + 1) / P;
+      std::vector<double> ref(sz(n_vis));
+      double mx = 0;
+      for (i64 b = 0; b < n_vis; ++b) {
+        float ks;
+        std::memcpy(&ks, &pool[sz(b * 132 + I)], 4);
+        double s = 0;
+        for (int h = 0; h < IH; ++h) {
+          double dd = 0;
+          for (int i = 0; i < I; ++i) dd += double{iq[sz((t * IH + h) * I + i)]} * e4m3(pool[sz(b * 132 + i)]);
+          s += std::max(dd * ks, 0.0) / std::sqrt(double{I});
+        }
+        ref[sz(b)] = s;
+        mx = std::max(mx, s);
+      }
+      for (i64 b = 0; b < n_vis; ++b)
+        worst = std::max(worst, std::fabs(sc[sz(t * n_blocks + b)] - ref[sz(b)]) / mx);
+      ASSERT_EQ(got_n[sz(t)], n_top * P + static_cast<int>(pos + 1 - n_vis * P));
+      std::vector<char> taken(sz(n_vis), 0);
+      for (int j = 0; j < n_top; ++j) taken[sz(got[sz(t * max_sel + j * P)] / P)] = 1;
+      double min_in = 1e300, max_out = -1e300;
+      for (i64 b = 0; b < n_vis; ++b) (taken[sz(b)] ? min_in : max_out) = taken[sz(b)] ? std::min(min_in, ref[sz(b)]) : std::max(max_out, ref[sz(b)]);
+      EXPECT_GE(min_in, max_out - 1e-5 * mx) << d.name << " query " << t;
+    }
+    std::printf("%s: tensor-core scores, max error / row max %.2e\n", d.name.c_str(), worst);
+    EXPECT_LT(worst, 1e-5);
+
+    // Decode-sized groups (up to 8 queries): coalesced scores with the
+    // histogram selection; the same selection property, and the histogram
+    // left zeroed for the next call.
+    const std::size_t hist_bytes = 8 * cu::idx_hist_bytes(n_blocks);
+    auto d_hist = zeros(d.index, hist_bytes);
+    for (const i64 nq : {i64{1}, i64{8}}) {
+      cu::IdxSelect ds = is;
+      ds.T = nq;
+      ds.p0 = p0 + T - nq;
+      ds.iq = d_iq.as<float>() + (T - nq) * IH * I;
+      ds.hist = static_cast<unsigned*>(d_hist.data());
+      ds.hist_queries = 8;
+      ds.hist_max_blocks = n_blocks;
+      cu::idx_select(ds, nullptr);
+      const auto sel = download<int>(d_sel, sz(nq * max_sel));
+      const auto nsel2 = download<int>(d_nsel, sz(nq));
+      const auto sc2 = download<float>(d_scores, sz(nq * n_blocks));
+      double worst2 = 0;
+      for (i64 tq = 0; tq < nq; ++tq) {
+        const i64 t = T - nq + tq, pos = p0 + t, n_vis = (pos + 1) / P;
+        std::vector<double> ref(sz(n_vis));
+        double mx = 0;
+        for (i64 b = 0; b < n_vis; ++b) {
+          float ks;
+          std::memcpy(&ks, &pool[sz(b * 132 + I)], 4);
+          double sum = 0;
+          for (int h = 0; h < IH; ++h) {
+            double dd = 0;
+            for (int i = 0; i < I; ++i) dd += double{iq[sz((t * IH + h) * I + i)]} * e4m3(pool[sz(b * 132 + i)]);
+            sum += std::max(dd * ks, 0.0) / std::sqrt(double{I});
+          }
+          ref[sz(b)] = sum;
+          mx = std::max(mx, sum);
+        }
+        // The stride of this call: blocks visible to its last query.
+        const i64 stride2 = (p0 + T) / P;
+        for (i64 b = 0; b < n_vis; ++b)
+          worst2 = std::max(worst2, std::fabs(sc2[sz(tq * stride2 + b)] - ref[sz(b)]) / mx);
+        const i64 tail = pos + 1 - n_vis * P;
+        ASSERT_EQ(nsel2[sz(tq)], n_top * P + static_cast<int>(tail));
+        for (i64 j = 0; j < tail; ++j) ASSERT_EQ(sel[sz(tq * max_sel + n_top * P + j)], static_cast<int>(n_vis * P + j));
+        std::vector<char> taken(sz(n_vis), 0);
+        int prev = -1;
+        for (int j = 0; j < n_top; ++j) {
+          const int r = sel[sz(tq * max_sel + j * P)];
+          ASSERT_GT(r, prev) << "blocks out of order";
+          prev = r;
+          for (int jj = 1; jj < P; ++jj) ASSERT_EQ(sel[sz(tq * max_sel + j * P + jj)], r + jj);
+          ASSERT_EQ(r % P, 0);
+          ASSERT_FALSE(taken[sz(r / P)]) << "block selected twice";
+          taken[sz(r / P)] = 1;
+        }
+        double min_in = 1e300, max_out = -1e300;
+        for (i64 b = 0; b < n_vis; ++b)
+          (taken[sz(b)] ? min_in : max_out) = taken[sz(b)] ? std::min(min_in, ref[sz(b)]) : std::max(max_out, ref[sz(b)]);
+        EXPECT_GE(min_in, max_out - 1e-5 * mx) << d.name << " decode query " << t;
+      }
+      EXPECT_LT(worst2, 1e-5);
+      for (int qq = 0; qq < 8; ++qq) {
+        const auto h = download<unsigned>(d_hist, hist_bytes / 4);
+        const auto* hq = h.data() + sz(qq) * (cu::idx_hist_bytes(n_blocks) / 4);
+        EXPECT_TRUE(std::all_of(hq, hq + cu::idx_hist_bins, [](unsigned x) { return x == 0; })) << "histogram not cleared";
+      }
+      std::printf("%s: %lld decode queries, scores max error / row max %.2e\n", d.name.c_str(),
+                  static_cast<long long>(nq), worst2);
+    }
+    // All keys equal: the threshold bin overflows the candidate buffer and
+    // the selection falls back to the full radix; ties go to earlier blocks.
+    {
+      std::vector<std::uint8_t> flat(pool.size());
+      for (i64 b = 0; b < n_blocks; ++b) std::memcpy(&flat[sz(b * 132)], &pool[0], 132);
+      const auto d_flat = upload(d.index, flat);
+      cu::IdxSelect ds = is;
+      ds.pool = d_flat.data();
+      ds.T = 1;
+      ds.p0 = p0 + T - 1;
+      ds.iq = d_iq.as<float>() + (T - 1) * IH * I;
+      ds.hist = static_cast<unsigned*>(d_hist.data());
+      ds.hist_queries = 8;
+      ds.hist_max_blocks = n_blocks;
+      cu::idx_select(ds, nullptr);
+      const auto sel = download<int>(d_sel, sz(max_sel));
+      for (int j = 0; j < n_top; ++j) ASSERT_EQ(sel[sz(j * P)], j * P) << d.name << " tie order";
+      const auto h = download<unsigned>(d_hist, cu::idx_hist_bytes(n_blocks) / 4);
+      EXPECT_TRUE(std::all_of(h.begin(), h.begin() + cu::idx_hist_bins, [](unsigned x) { return x == 0; }));
+    }
+  }
+  }
+}
+
+// Prefill attention on tensor cores (Qwen4's 8 query heads per KV head,
+// head size 256) against the scalar kernel, query by query, for each row
+// format: equal to 1e-5 of the output's scale. Selections of 2,051 rows,
+// short ones (empty splits) and rows of very different magnitudes.
+TEST(Qwen4Cuda, QsaTensorCoreMatchesScalar) {
+  const int HKV = 2, D = 256, H = 16, shift = 8;
+  const i64 KV = HKV * D, n_rows = 12 * 256, T = 32, max_sel = 2051;
+  std::mt19937 rng(41);
+  std::vector<float> k(sz(n_rows * KV)), v(sz(n_rows * KV));
+  std::uniform_real_distribution<float> lg(-2.0f, 1.0f);
+  for (i64 r = 0; r < n_rows; ++r) {
+    const float mk = std::pow(10.0f, lg(rng)), mv = std::pow(10.0f, lg(rng));
+    for (i64 i = 0; i < KV; ++i) {
+      k[sz(r * KV + i)] = randn(rng, 1, mk)[0];
+      v[sz(r * KV + i)] = randn(rng, 1, mv)[0];
+    }
+  }
+  k[sz(100 * KV + 7)] = 300.0f;
+  std::fill(v.begin() + 200 * KV, v.begin() + 201 * KV, 0.0f);
+  std::vector<int> sel(sz(T * max_sel), 0), nsel(sz(T));
+  for (i64 t = 0; t < T; ++t) {
+    const int n = t == 3 ? 5 : t == 4 ? 64 : t == 5 ? 65 : static_cast<int>(max_sel - (t % 3) * 700);
+    nsel[sz(t)] = n;
+    std::vector<int> all(sz(n_rows));
+    std::iota(all.begin(), all.end(), 0);
+    std::shuffle(all.begin(), all.end(), rng);
+    std::sort(all.begin(), all.begin() + n);
+    for (int j = 0; j < n; ++j) sel[sz(t * max_sel + j)] = all[sz(j)];
+  }
+  const auto qf = randn(rng, sz(T * H * 2 * D));
+  std::vector<float> q(sz(T * H * D));
+  for (i64 t = 0; t < T; ++t)
+    for (int h = 0; h < H; ++h)
+      for (int i = 0; i < D; ++i) q[sz((t * H + h) * D + i)] = qf[sz((t * H + h) * 2 * D + i)] * 0.1f;
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    for (const auto fmt : {cu::KvFormat::F16, cu::KvFormat::Q8, cu::KvFormat::NVFP4}) {
+      const std::string fname = fmt == cu::KvFormat::F16 ? "F16" : fmt == cu::KvFormat::Q8 ? "Q8" : "NVFP4";
+      cu::KvRows kvr = cu::kv_rows(nullptr, shift, fmt, HKV, D);
+      const i64 n_blocks = n_rows >> shift;
+      auto mem = zeros(d.index, sz(n_blocks) * (kvr.row_bytes() << shift));
+      std::vector<void*> table;
+      for (i64 b = 0; b < n_blocks; ++b) table.push_back(static_cast<std::byte*>(mem.data()) + sz(b) * (kvr.row_bytes() << shift));
+      std::reverse(table.begin(), table.end());  // blocks need not be contiguous in order
+      const auto d_table = upload(d.index, table);
+      kvr.blocks = d_table.as<void* const>();
+      const auto d_k = upload(d.index, k), d_v = upload(d.index, v);
+      cu::kv_store(d_k.as<float>(), d_v.as<float>(), KV, n_rows, 0, kvr, nullptr);
+      const auto d_q = upload(d.index, q), d_qf = upload(d.index, qf), d_sel = upload(d.index, sel),
+                 d_nsel = upload(d.index, nsel);
+      auto d_out = zeros(d.index, sz(T * H * D) * 4), d_ref = zeros(d.index, sz(T * H * D) * 4);
+      cu::QsaAttn at;
+      at.kv = kvr;
+      at.max_sel = max_sel;
+      at.H = H;
+      at.part_cap = T * cu::qsa_part_floats(max_sel, H, D);
+      auto d_part = zeros(d.index, sz(at.part_cap) * 4);
+      at.part = d_part.as<float>();
+      // Tensor cores: all 32 queries.
+      at.q = d_q.as<float>();
+      at.qf = d_qf.as<float>();
+      at.sel = d_sel.as<int>();
+      at.n_sel = d_nsel.as<int>();
+      at.T = T;
+      at.out = d_out.as<float>();
+      cu::qsa_attention(at, nullptr);
+      // Scalar: one query at a time.
+      for (i64 t = 0; t < T; ++t) {
+        cu::QsaAttn a1 = at;
+        a1.q = d_q.as<float>() + t * H * D;
+        a1.qf = d_qf.as<float>() + t * H * 2 * D;
+        a1.sel = d_sel.as<int>() + t * max_sel;
+        a1.n_sel = d_nsel.as<int>() + t;
+        a1.T = 1;
+        a1.out = d_ref.as<float>() + t * H * D;
+        cu::qsa_attention(a1, nullptr);
+      }
+      const auto got = download<float>(d_out, sz(T * H * D)), ref = download<float>(d_ref, sz(T * H * D));
+      double worst = 0;
+      for (i64 t = 0; t < T; ++t) {
+        for (int h = 0; h < H; ++h) {
+          double mx = 0, err = 0;
+          for (int i = 0; i < D; ++i) {
+            const auto o = sz((t * H + h) * D + i);
+            mx = std::max(mx, std::fabs(double{ref[o]}));
+            err = std::max(err, std::fabs(double{got[o]} - ref[o]));
+          }
+          if (mx > 0) worst = std::max(worst, err / mx);
+        }
+      }
+      std::printf("%s: %s tensor-core attention, max error / head max %.2e\n", d.name.c_str(), fname.c_str(), worst);
+      EXPECT_LT(worst, 1e-5) << d.name << " " << fname;
+    }
+  }
+}
+
+TEST(Qwen4Cuda, QsaCacheFormats) {
+  auto e4m3 = [](std::uint8_t x) {
+    const int sgn = x >> 7, e = (x >> 3) & 15, m = x & 7;
+    const float v = e == 0 ? std::ldexp(static_cast<float>(m), -9) : std::ldexp(1.0f + static_cast<float>(m) / 8.0f, e - 7);
+    return sgn ? -v : v;
+  };
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    std::mt19937 rng(29);
+    const int HKV = 2, D = 256, H = 4, P = 4, I = 128;
+    const i64 KV = HKV * D, T = 37;
+    // Rows of very different magnitudes, one all zero, one with an outlier.
+    std::vector<float> k(sz(T * KV)), v(sz(T * KV));
+    std::uniform_real_distribution<float> lg(-3.0f, 2.0f);
+    for (i64 t = 0; t < T; ++t) {
+      const float mk = std::pow(10.0f, lg(rng)), mv = std::pow(10.0f, lg(rng));
+      for (i64 i = 0; i < KV; ++i) {
+        k[sz(t * KV + i)] = randn(rng, 1, mk)[0];
+        v[sz(t * KV + i)] = randn(rng, 1, mv)[0];
+      }
+    }
+    std::fill(v.begin() + 5 * KV, v.begin() + 6 * KV, 0.0f);
+    k[sz(7 * KV + 3)] = 1e4f;
+    for (const auto fmt : {cu::KvFormat::NVFP4, cu::KvFormat::Q8}) {
+      const bool fp4 = fmt == cu::KvFormat::NVFP4;
+      const std::string fname = fp4 ? "NVFP4" : "Q8";
+      cu::KvRows kvr = cu::kv_rows(nullptr, 6, fmt, HKV, D);
+      // 2 x 2 heads x (4 + 4 x 36), or x (8 x 2 + 256)
+      EXPECT_EQ(kvr.row_bytes(), fp4 ? 592u : 1088u);
+      auto mem = zeros(d.index, kvr.row_bytes() << kvr.block_shift);
+      const std::vector<void*> table{mem.data()};
+      const auto d_table = upload(d.index, table);
+      kvr.blocks = d_table.as<void* const>();
+      const auto d_k = upload(d.index, k), d_v = upload(d.index, v);
+      cu::kv_store(d_k.as<float>(), d_v.as<float>(), KV, T, 0, kvr, nullptr);
+      auto d_back = zeros(d.index, sz(T * 2 * KV) * 4);
+      cu::kv_load(kvr, 0, T, d_back.as<float>(), nullptr);
+      const auto back = download<float>(d_back, sz(T * 2 * KV));
+      double worst_rel = 0;
+      for (i64 t = 0; t < T; ++t) {
+        for (int kvi = 0; kvi < 2; ++kvi) {
+          const auto& src = kvi ? v : k;
+          for (int h = 0; h < HKV; ++h) {
+            double err2 = 0, ref2 = 0;
+            const int SB = fp4 ? 16 : 32;
+            for (int sb = 0; sb < D / SB; ++sb) {
+              float amax = 0;
+              for (int j = 0; j < SB; ++j) amax = std::max(amax, std::fabs(src[sz(t * KV + h * D + sb * SB + j)]));
+              for (int j = 0; j < SB; ++j) {
+                const i64 i = h * D + sb * SB + j;
+                const float x = src[sz(t * KV + i)], y = back[sz((t * 2 + kvi) * KV + i)];
+                // NVFP4: half the largest E2M1 gap (4 to 6) at a scale within
+                // 1/16 of amax / 6. Q8: half a step of amax / 127 (FP16 scale).
+                const float bound = fp4 ? amax / 6.0f * 1.07f : amax / 127.0f * 0.5f * 1.002f;
+                ASSERT_LE(std::fabs(x - y), bound + 1e-30f) << d.name << " " << fname << " t " << t << " i " << i;
+                err2 += double{x - y} * (x - y);
+                ref2 += double{x} * x;
+              }
+            }
+            if (ref2 > 0) worst_rel = std::max(worst_rel, std::sqrt(err2 / ref2));
+            if (ref2 == 0) {
+              EXPECT_EQ(err2, 0.0);
+            }
+          }
+        }
+      }
+      std::printf("%s: %s worst relative row error %.4f\n", d.name.c_str(), fname.c_str(), worst_rel);
+        EXPECT_LT(worst_rel, fp4 ? 0.2 : 0.01);
+
+      // Attention over every row (n_top covers all blocks) against the decoded rows.
+      const auto qf = randn(rng, sz(T * H * 2 * D));
+      std::vector<float> q(sz(T * H * D));
+      for (i64 t = 0; t < T; ++t)
+        for (int h = 0; h < H; ++h)
+          for (int i = 0; i < D; ++i) q[sz((t * H + h) * D + i)] = qf[sz((t * H + h) * 2 * D + i)] * 0.05f;
+      const i64 max_sel = T + P;
+      std::vector<int> sel(sz(T * max_sel)), nsel(sz(T));
+      for (i64 t = 0; t < T; ++t) {
+        nsel[sz(t)] = static_cast<int>(t + 1);
+        for (i64 j = 0; j <= t; ++j) sel[sz(t * max_sel + j)] = static_cast<int>(j);
+      }
+      const auto d_q = upload(d.index, q), d_qf = upload(d.index, qf), d_sel = upload(d.index, sel),
+                 d_nsel = upload(d.index, nsel);
+      auto d_out = zeros(d.index, sz(T * H * D) * 4);
+      cu::QsaAttn at;
+      at.q = d_q.as<float>();
+      at.qf = d_qf.as<float>();
+      at.kv = kvr;
+      at.sel = d_sel.as<int>();
+      at.n_sel = d_nsel.as<int>();
+      at.T = T;
+      at.max_sel = max_sel;
+      at.H = H;
+      at.out = d_out.as<float>();
+      at.part_cap = T * cu::qsa_part_floats(max_sel, H, D);
+      auto d_part = zeros(d.index, sz(at.part_cap) * 4);
+      at.part = d_part.as<float>();
+      cu::qsa_attention(at, nullptr);
+      std::vector<float> ref(sz(T * H * D));
+      for (i64 t = 0; t < T; ++t) {
+        for (int h = 0; h < H; ++h) {
+          const int gk = h / (H / HKV);
+          std::vector<double> w(sz(t + 1));
+          double mx = -1e300;
+          for (i64 j = 0; j <= t; ++j) {
+            double dd = 0;
+            for (int i = 0; i < D; ++i) dd += double{q[sz((t * H + h) * D + i)]} * back[sz(j * 2 * KV + gk * D + i)];
+            w[sz(j)] = dd / std::sqrt(double{D});
+            mx = std::max(mx, w[sz(j)]);
+          }
+          double sum = 0;
+          for (auto& x : w) sum += (x = std::exp(x - mx));
+          for (int i = 0; i < D; ++i) {
+            double acc = 0;
+            for (i64 j = 0; j <= t; ++j) acc += back[sz((j * 2 + 1) * KV + gk * D + i)] * w[sz(j)] / sum;
+            ref[sz((t * H + h) * D + i)] = static_cast<float>(acc * sigmoid(qf[sz((t * H + h) * 2 * D + D + i)]));
+          }
+        }
+      }
+      expect_close(download<float>(d_out, ref.size()), ref, 1e-4, d.name + " " + fname + " attention");
+    }
+
+    // FP8 pooled keys against FP16 ones.
+    const i64 NB = 9;
+    const auto raw = randn(rng, sz(NB * P * I));
+    const auto kn = randn(rng, sz(I), 0.2f, 1.0f);
+    const auto d_raw = upload(d.index, raw), d_kn = upload(d.index, kn);
+    auto p16 = zeros(d.index, sz(NB) * cu::idx_key_bytes(cu::IdxFormat::F16, I));
+    auto p8 = zeros(d.index, sz(NB) * cu::idx_key_bytes(cu::IdxFormat::FP8, I));
+    EXPECT_EQ(cu::idx_key_bytes(cu::IdxFormat::FP8, I), 132u);
+    const cu::RopeParams rp{64, std::pow(1e7f, -2.0f / 64)};
+    cu::idx_pool(d_raw.as<float>(), 0, 0, NB, P, I, d_kn.as<float>(), 1e-6f, rp, cu::IdxFormat::F16, p16.data(), nullptr);
+    cu::idx_pool(d_raw.as<float>(), 0, 0, NB, P, I, d_kn.as<float>(), 1e-6f, rp, cu::IdxFormat::FP8, p8.data(), nullptr);
+    const auto h16 = download<std::uint16_t>(p16, sz(NB * I));
+    const auto h8 = download<std::uint8_t>(p8, sz(NB) * 132);
+    for (i64 b = 0; b < NB; ++b) {
+      float ks;
+      std::memcpy(&ks, h8.data() + b * 132 + I, 4);
+      float amax = 0;
+      for (int i = 0; i < I; ++i) amax = std::max(amax, std::fabs(from_f16(h16[sz(b * I + i)])));
+      for (int i = 0; i < I; ++i) {
+        const float a = from_f16(h16[sz(b * I + i)]), c = e4m3(h8[sz(b * 132 + i)]) * ks;
+        ASSERT_LE(std::fabs(a - c), std::max(std::fabs(a) / 16.0f, amax * 0.002f) + 1e-3f * std::fabs(a))
+            << d.name << " block " << b << " i " << i;
+      }
     }
   }
 }
@@ -655,6 +1194,95 @@ TEST(Qwen4Cuda, SplitActivationsReachF32) {
   }
 }
 
+// Per-expert placement (Q3): an expert pointer table addresses each expert
+// wherever it lives (another device buffer, mapped host memory); a null entry
+// gives zero rows. Every expert kernel (mat-vec, grouped mat-vec, tiled and
+// tensor-core GEMM) matches the stacked call bit for bit.
+TEST(Qwen4Cuda, ExpertPointerTables) {
+  for (const auto& d : devices()) {
+    cu::DeviceGuard g(d.index);
+    for (const GgmlType t : {GgmlType::Q4_K, GgmlType::F32}) {
+      std::mt19937 rng(23);
+      const i64 K = 512, N = 96, NE = 16, KU = 8;
+      const std::size_t rb = cpu::row_bytes(t, K), eb = rb * sz(N);
+      std::vector<std::uint8_t> wb(eb * sz(NE));
+      std::uniform_int_distribution<int> byte(0, 255);
+      for (auto& b : wb) b = static_cast<std::uint8_t>(byte(rng));
+      if (t == GgmlType::Q4_K) {
+        auto* b = reinterpret_cast<cpu::BlockQ4_K*>(wb.data());
+        for (std::size_t i = 0; i < wb.size() / sizeof(cpu::BlockQ4_K); ++i) {
+          b[i].d = to_f16(0.001f);
+          b[i].dmin = to_f16(0.0005f);
+        }
+      } else {
+        auto v = randn(rng, wb.size() / 4, 0.05f);
+        std::memcpy(wb.data(), v.data(), wb.size());
+      }
+      // Expert e's copy sits at slot (NE - 1 - e) of a second buffer; experts
+      // 3 and 11 are null; expert 5 is read from mapped host memory.
+      std::vector<std::uint8_t> perm(wb.size());
+      for (i64 e = 0; e < NE; ++e)
+        std::memcpy(perm.data() + sz(NE - 1 - e) * eb, wb.data() + sz(e) * eb, eb);
+      const auto d_w = upload(d.index, wb), d_perm = upload(d.index, perm);
+      cu::PinnedBuffer host(eb);
+      std::memcpy(host.data(), wb.data() + 5 * eb, eb);
+      void* host_dev = nullptr;
+      DOLI_CUDA_CHECK(cudaHostGetDevicePointer(&host_dev, host.data(), 0));
+      std::vector<const void*> table(sz(NE));
+      for (i64 e = 0; e < NE; ++e) table[sz(e)] = static_cast<const char*>(d_perm.data()) + sz(NE - 1 - e) * eb;
+      table[3] = table[11] = nullptr;
+      table[5] = host_dev;
+      const auto d_table = upload(d.index, table);
+      cu::Weight w;
+      w.type = t;
+      w.n_in = K;
+      w.n_out = N;
+      w.row_stride = rb;
+      w.data = d_w.data();
+      w.expert_stride = eb;
+      w.split_x = true;
+      cu::Weight wt = w;
+      wt.data = nullptr;
+      wt.expert_ptr = d_table.as<const void*>();
+      // 1 token: mat-vec; 8: grouped; 40 (320 rows): tiled / tensor cores.
+      for (const i64 T : {i64{1}, i64{8}, i64{40}}) {
+        const auto x = randn(rng, sz(T * K));
+        std::vector<int> sel(sz(T * KU));
+        for (i64 tt = 0; tt < T; ++tt)
+          for (i64 k = 0; k < KU; ++k) sel[sz(tt * KU + k)] = static_cast<int>((tt * 5 + 2 * k) % NE);
+        const auto d_x = upload(d.index, x);
+        const auto d_sel = upload(d.index, sel);
+        const int tiles = cu::moe_max_tiles(static_cast<int>(T * KU), static_cast<int>(NE));
+        auto i32 = [&](i64 n) { return zeros(d.index, sz(n) * 4); };
+        auto b_se = i32(T * KU), b_xr = i32(T * KU), b_pp = i32(T * KU), b_off = i32(NE),
+             b_cnt = i32(NE), b_te = i32(tiles), b_tr = i32(tiles), b_nt = i32(1);
+        cu::MoeSortOut so{b_se.as<int>(),  b_xr.as<int>(), b_pp.as<int>(), b_off.as<int>(),
+                          b_cnt.as<int>(), b_te.as<int>(), b_tr.as<int>(), b_nt.as<int>()};
+        cu::moe_sort(d_sel.as<int>(), T, static_cast<int>(KU), static_cast<int>(NE), so, nullptr);
+        const auto rows = cu::moe_rows(so, T, static_cast<int>(KU), static_cast<int>(NE));
+        auto y0 = zeros(d.index, sz(T * KU * N) * 4);
+        cu::DeviceBuffer y1(d.index, sz(T * KU * N) * 4);
+        DOLI_CUDA_CHECK(cudaMemset(y1.data(), 0x7f, y1.size()));  // poison: null rows must be written
+        cu::mat_mul_experts(w, d_x.as<float>(), K, rows, y0.as<float>(), N, nullptr);
+        cu::mat_mul_experts(wt, d_x.as<float>(), K, rows, y1.as<float>(), N, nullptr);
+        const auto a = download<float>(y0, sz(T * KU * N));
+        const auto b = download<float>(y1, sz(T * KU * N));
+        const auto se = download<int>(b_se, sz(T * KU));
+        int bad = 0;
+        for (i64 i = 0; i < T * KU; ++i) {
+          const int e = se[sz(i)];
+          for (i64 n = 0; n < N; ++n) {
+            const float want = (e == 3 || e == 11) ? 0.0f : a[sz(i * N + n)];
+            if (std::memcmp(&want, &b[sz(i * N + n)], 4) != 0 && ++bad <= 3)
+              ADD_FAILURE() << d.name << " T " << T << " row " << i << " expert " << e << ": "
+                            << b[sz(i * N + n)] << " vs " << want;
+          }
+        }
+      }
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // The whole model
 // ---------------------------------------------------------------------------
@@ -703,6 +1331,8 @@ struct Bands {
     ++steps;
   }
   void expect_within(const std::string& what) const {
+    std::printf("%s: worst likely %.3f, worst plausible %.3f, mean plausible %.3f, flips %d\n", what.c_str(),
+                worst_likely, worst_plausible, sum_plausible / std::max(steps, 1), flips);
     EXPECT_LE(worst_likely, 0.6) << what;
     EXPECT_LE(worst_plausible, 1.2) << what;
     EXPECT_LE(sum_plausible / std::max(steps, 1), 0.3) << what;
@@ -756,21 +1386,28 @@ class Qwen4CudaModel : public ::testing::Test {
     return out;
   }
 
-  // The weights on device d, experts that do not fit spilled; extra_host:
-  // more layers to spill.
-  static std::unique_ptr<q4::CudaModel> load(const cu::DeviceInfo& d, const q4::CudaSession::Options& so,
-                                             const std::vector<int>& extra_host = {}) {
-    cu::pin_device_order();
-    std::size_t free_bytes = 0;
-    for (const auto& e : cu::enumerate_devices())
-      if (e.index == d.index) free_bytes = e.free_bytes;
-    const std::size_t reserve = q4::CudaSession::device_reserve(model_->hp, so);
-    q4::CudaModel::Options mo;
-    mo.device = d.index;
-    mo.host_expert_layers =
-        q4::CudaModel::choose_host_experts(*model_, free_bytes > reserve ? free_bytes - reserve : 0);
-    mo.host_expert_layers.insert(mo.host_expert_layers.end(), extra_host.begin(), extra_host.end());
-    return std::make_unique<q4::CudaModel>(*model_, mo);
+  // An engine on the given cards (pipeline order), `64k` mode sized for the
+  // test, cold experts on the CPU unless `cold` says otherwise; budget_mib
+  // caps each card (0: measured).
+  static std::unique_ptr<q4::Engine> engine(std::vector<int> devs, q4::ColdPath cold = q4::ColdPath::kT3,
+                                            std::vector<std::size_t> budget_mib = {}, int ubatch = 512,
+                                            q4::CpuExperts::Precision t3 = q4::CpuExperts::Precision::kF32) {
+    q4::Engine::Options eo;
+    eo.mode = "64k";
+    eo.max_ctx = kCtx;
+    eo.ubatch = ubatch;
+    eo.devices = std::move(devs);
+    eo.cold = cold;
+    eo.t3_precision = t3;
+    if (const char* v = std::getenv("DOLI_TEST_T3")) {  // f32 (default) | q8x3 | q8x2 | q8
+      const std::string p = v;
+      eo.t3_precision = p == "q8x3"   ? q4::CpuExperts::Precision::kQ8x3
+                        : p == "q8"   ? q4::CpuExperts::Precision::kQ8
+                        : p == "q8x2" ? q4::CpuExperts::Precision::kQ8x2
+                                      : q4::CpuExperts::Precision::kF32;
+    }
+    for (auto b : budget_mib) eo.budgets.push_back(b << 20);
+    return std::make_unique<q4::Engine>(*model_, eo);
   }
 
   static inline doli::gguf::GgufFile* file_ = nullptr;
@@ -782,14 +1419,62 @@ class Qwen4CudaModel : public ::testing::Test {
 
 }  // namespace
 
-// Prompt and teacher-forced steps on each card against the CPU reference.
+// Prompt and teacher-forced steps on each card against the CPU reference:
+// the reduced configuration, cold experts on the CPU (T3).
+// T3 precision on real experts: the quantized multi-level paths against
+// the f32 path (weights decoded to f32 rows), per layer type.
+TEST_F(Qwen4CudaModel, CpuExpertPrecision) {
+  const auto& hp = model_->hp;
+  cpu::ThreadPool pool(8);
+  const i64 E = hp.n_embd, T = 4, KU = hp.n_expert_used;
+  std::mt19937 rng(5);
+  std::normal_distribution<float> nd(0.0f, 1.0f);
+  std::vector<float> h(sz(T * E));
+  for (auto& v : h) v = nd(rng);
+  std::vector<int> sel(sz(T * KU));
+  std::vector<float> wsel(sz(T * KU), 1.0f / static_cast<float>(KU));
+  for (i64 i = 0; i < T * KU; ++i) sel[sz(i)] = static_cast<int>((i * 37 + 11) % hp.n_expert);
+  for (int il : {0, 20, 39}) {
+    const auto& L = model_->layers[sz(il)];
+    q4::HostExperts x;
+    x.gate = L.gate_exps, x.up = L.up_exps, x.down = L.down_exps;
+    auto ptrs = [&](const cpu::Weight& w, std::vector<const std::byte*>& p) {
+      p.resize(sz(hp.n_expert));
+      for (int e = 0; e < hp.n_expert; ++e) p[sz(e)] = w.data + sz(e) * sz(w.n_out) * w.row_stride;
+    };
+    ptrs(L.gate_exps, x.gate_p);
+    ptrs(L.up_exps, x.up_p);
+    ptrs(L.down_exps, x.down_p);
+    std::vector<float> ref(sz(T * E));
+    {
+      q4::CpuExperts c;
+      c.precision = q4::CpuExperts::Precision::kF32;
+      c.apply(pool, hp, x, h.data(), T, sel.data(), wsel.data(), ref.data());
+    }
+    for (auto pr : {q4::CpuExperts::Precision::kQ8, q4::CpuExperts::Precision::kQ8x2,
+                    q4::CpuExperts::Precision::kQ8x3}) {
+      q4::CpuExperts c;
+      c.precision = pr;
+      std::vector<float> got(sz(T * E));
+      c.apply(pool, hp, x, h.data(), T, sel.data(), wsel.data(), got.data());
+      double err = 0, mag = 0;
+      for (std::size_t i = 0; i < got.size(); ++i) {
+        err = std::max(err, static_cast<double>(std::fabs(got[i] - ref[i])));
+        mag = std::max(mag, static_cast<double>(std::fabs(ref[i])));
+      }
+      std::printf("layer %d precision %d: max error / max %.3e\n", il, static_cast<int>(pr), err / mag);
+      if (pr == q4::CpuExperts::Precision::kQ8x3) {
+        EXPECT_LT(err / mag, 1e-5) << "layer " << il;
+      }
+    }
+  }
+}
+
 TEST_F(Qwen4CudaModel, MatchesCpuReferenceOnEachCard) {
   for (const auto& d : devices()) {
-    q4::CudaSession::Options so;
-    so.max_ctx = kCtx;
-    const auto cm = load(d, so);
-    EXPECT_FALSE(cm->host_expert_layers.empty()) << d.name << ": expected a reduced configuration";
-    q4::CudaSession s(*cm, so);
+    const auto en = engine({d.index});
+    EXPECT_GT(en->plan().host_experts, 0) << d.name << ": expected a reduced configuration";
+    auto& s = en->session();
     const auto got = run(s);
     Bands b;
     for (std::size_t i = 0; i < got.size(); ++i) b.add(ref_[i], got[i]);
@@ -801,43 +1486,124 @@ TEST_F(Qwen4CudaModel, MatchesCpuReferenceOnEachCard) {
   }
 }
 
+// Both cards as a pipeline (Titan V first, 3080 Ti with the head), against
+// the CPU reference; steps through step() agree with decode().
+TEST_F(Qwen4CudaModel, DualMatchesCpuReference) {
+  if (devices().size() < 2) GTEST_SKIP() << "needs two cards";
+  const auto en = engine({});
+  ASSERT_EQ(en->n_stages(), 2u);
+  std::printf("plan %s\n", en->plan().to_json().c_str());
+  auto& s = en->session();
+  const auto got = run(s);
+  Bands b;
+  for (std::size_t i = 0; i < got.size(); ++i) b.add(ref_[i], got[i]);
+  b.expect_within("dual");
+  // step(): the top-k of the same distributions.
+  s.reset();
+  s.decode(std::span<const std::int32_t>(prompt_.data(), prompt_.size() - 1));
+  auto top = s.step(prompt_.back(), 8);
+  for (std::size_t i = 0; i < 4; ++i) {
+    const auto& ref = got[i];
+    const auto best = static_cast<std::size_t>(std::max_element(ref.begin(), ref.end()) - ref.begin());
+    EXPECT_EQ(static_cast<std::size_t>(top.ids[0]), best) << "step " << i;
+    EXPECT_NEAR(top.logprobs[0], ref[best], 1e-4) << "step " << i;
+    top = s.step(forced_[i], 8);
+  }
+}
+
 // Prefill in chunks of 5 (the mat-vec path) agrees with one chunk (the
 // tensor-core path) within the bands.
 TEST_F(Qwen4CudaModel, ChunkingAgrees) {
   const auto d = devices().front();
-  q4::CudaSession::Options so;
-  so.max_ctx = kCtx;
-  const auto cm = load(d, so);
-  q4::CudaSession one(*cm, so);
-  so.ubatch = 5;
-  q4::CudaSession chunked(*cm, so);
-  const auto a = run(one), b = run(chunked);
+  std::vector<std::vector<double>> a, b;
+  {
+    const auto en = engine({d.index});
+    a = run(en->session());
+  }
+  {
+    const auto en = engine({d.index}, q4::ColdPath::kT3, {}, 5);
+    b = run(en->session());
+  }
   Bands bands;
   for (std::size_t i = 0; i < a.size(); ++i) bands.add(a[i], b[i]);
   bands.expect_within(d.name);
 }
 
-// Experts read from mapped host memory give the same bits as from the device.
+// Experts read across PCIe (T2) give the same bits wherever they live: a
+// smaller budget moves more experts to host memory.
 TEST_F(Qwen4CudaModel, ExpertSpillIsExact) {
   const auto d = devices().front();
-  q4::CudaSession::Options so;
-  so.max_ctx = kCtx;
   std::vector<std::vector<double>> a, b;
-  std::vector<int> spilled;
+  int host_a = 0, host_b = 0;
   {
-    const auto cm = load(d, so);
-    spilled = cm->host_expert_layers;
-    q4::CudaSession s(*cm, so);
-    a = run(s);
+    const auto en = engine({d.index}, q4::ColdPath::kT2);
+    host_a = en->plan().host_experts;
+    a = run(en->session());
   }
-  std::vector<int> extra;
-  for (int il = 0; il < model_->hp.n_layer && extra.size() < 4; ++il)
-    if (std::find(spilled.begin(), spilled.end(), il) == spilled.end()) extra.push_back(il);
-  ASSERT_FALSE(extra.empty());
   {
-    const auto cm = load(d, so, extra);
-    q4::CudaSession s(*cm, so);
-    b = run(s);
+    const auto en = engine({d.index}, q4::ColdPath::kT2, {6144});
+    host_b = en->plan().host_experts;
+    b = run(en->session());
   }
+  EXPECT_GT(host_b, host_a);
   EXPECT_EQ(a, b);
+}
+
+// Spill under a reduced budget (Q3 exit criterion): with 6 GiB, about two
+// thirds of the experts run on the CPU (T3), still within the bands of the
+// CPU reference.
+TEST_F(Qwen4CudaModel, ReducedBudgetWithinBands) {
+  const auto d = devices().front();
+  const auto en = engine({d.index}, q4::ColdPath::kT3, {6144});
+  std::printf("%s: %d experts on the CPU\n", d.name.c_str(), en->plan().host_experts);
+  EXPECT_GT(en->plan().host_experts, 5000);
+  const auto got = run(en->session());
+  Bands b;
+  for (std::size_t i = 0; i < got.size(); ++i) b.add(ref_[i], got[i]);
+  b.expect_within(d.name + " 6 GiB");
+}
+
+// `1m` mode's host-side rows (6.4): with the VRAM row budget cut to a few
+// blocks per layer, blocks roll out to host memory, are read from there and
+// promoted back; the output is bit-identical to the all-VRAM run.
+TEST_F(Qwen4CudaModel, HostKvIsExact) {
+  const auto d = devices().front();
+  q4::Engine::Options eo;
+  eo.mode = "1m";
+  eo.max_ctx = 8192;
+  eo.ubatch = 256;
+  eo.devices = {d.index};
+  // A copy whose indexer keeps 16 blocks (64 rows) instead of 512: with
+  // the real 512, every one of the 26 storage blocks is selected on every
+  // pass and nothing could be promoted. Both runs use the same copy.
+  q4::Model narrow = *model_;
+  narrow.hp.idx_top_k = 64;
+  q4::Engine en(narrow, eo);
+  std::vector<std::int32_t> prompt;
+  while (prompt.size() < 6500) prompt.insert(prompt.end(), prompt_.begin(), prompt_.end());
+  auto run_long = [&](q4::CudaSession& s) {
+    std::vector<std::vector<float>> out;
+    out.push_back(s.decode(prompt));
+    for (std::size_t i = 0; i < 12; ++i)
+      out.push_back(s.decode(std::span<const std::int32_t>(&forced_[i % forced_.size()], 1)));
+    return out;
+  };
+  ASSERT_EQ(en.session().host_blocks_in_use(), 0);
+  const auto all_vram = run_long(en.session());
+  EXPECT_EQ(en.session().host_blocks_in_use(), 0);
+  auto so = en.session_options();
+  so.mode.vram_rows = 1536;  // 6 blocks of 256 per layer, of 26
+  q4::CudaSession small(en.stages(), so);
+  EXPECT_EQ(small.vram_blocks(), 6);
+  const auto rolled = run_long(small);
+  const auto st = small.take_stats();
+  std::printf("%s: %lld host blocks, %llu rolled out, %llu promoted, %llu host rows read, %llu staged\n",
+              d.name.c_str(), static_cast<long long>(small.host_blocks_in_use()), st.rolled_out, st.promoted,
+              st.host_rows_read, st.staged_rows);
+  EXPECT_GT(small.host_blocks_in_use(), 0);
+  EXPECT_GT(st.host_rows_read, 0u);
+  EXPECT_GT(st.promoted, 0u);
+  EXPECT_GT(st.staged_rows, 0u);
+  ASSERT_EQ(rolled.size(), all_vram.size());
+  for (std::size_t i = 0; i < rolled.size(); ++i) EXPECT_TRUE(rolled[i] == all_vram[i]) << "pass " << i;
 }
