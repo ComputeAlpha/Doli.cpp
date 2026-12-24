@@ -33,24 +33,17 @@ std::optional<std::string> opt(const std::optional<std::int64_t>& v) {
   return v ? std::optional<std::string>(std::to_string(*v)) : std::nullopt;
 }
 
-bool valid_effort(const json::Value& v) {
-  try {
-    json::Value patch = json::Object{};
-    json::Value e = json::Object{};
-    e.set("adhoc", v);
-    patch.set("reasoning_effort", e);
-    settings::merge(settings::defaults(), patch);
-    return true;
-  } catch (const SettingsError&) {
-    return false;
-  }
+std::string joined(const std::vector<std::string>& v) {
+  std::string out;
+  for (const auto& x : v) out += (out.empty() ? "" : ", ") + x;
+  return out;
 }
 
 std::string effort_text(const json::Value& v) { return v.is_string() ? v.as_string() : json::dump(v); }
 
 // Chat fields shared by POST and PATCH: column -> value (null = SQL NULL).
 // Responds 400 and returns nullopt on a bad field.
-std::optional<std::vector<std::pair<std::string, std::optional<std::string>>>> chat_fields(const json::Value& b,
+std::optional<std::vector<std::pair<std::string, std::optional<std::string>>>> chat_fields(const json::Value& b, const ModelProfile& prof,
                                                                                          const Callback& cb) {
   std::vector<std::pair<std::string, std::optional<std::string>>> out;
   auto bad = [&](const std::string& m) {
@@ -65,12 +58,13 @@ std::optional<std::vector<std::pair<std::string, std::optional<std::string>>>> c
       if (!v.is_null() && !v.is_int()) return bad("project_id: an integer or null");
       out.emplace_back("project_id", v.is_null() ? std::nullopt : std::optional<std::string>(std::to_string(v.as_int())));
     } else if (k == "context_mode") {
-      if (!v.is_string() || (v.as_string() != "32k" && v.as_string() != "64k" && v.as_string() != "128k"))
-        return bad("context_mode: 32k, 64k or 128k");
+      if (!v.is_string() || !prof.has_mode(v.as_string()))
+        return bad("context_mode: one of " + joined(prof.modes) + " (" + prof.id + ")");
       out.emplace_back("context_mode", v.as_string());
     } else if (k == "reasoning_effort") {
-      if (!v.is_null() && !valid_effort(v))
-        return bad("reasoning_effort: none, minimal, low, medium, high, xhigh, max, a number in [0, 0.99] or null");
+      if (!v.is_null() && !settings::valid_effort(v, prof))
+        return bad("reasoning_effort: one of " + joined(prof.efforts) +
+                   (prof.numeric_effort ? ", a number in [0, 0.99]" : "") + " or null");
       out.emplace_back("reasoning_effort", v.is_null() ? std::nullopt : std::optional<std::string>(effort_text(v)));
     } else if (k == "web_search_enabled") {
       if (!v.is_bool()) return bad("web_search_enabled: true or false");
@@ -171,7 +165,8 @@ std::optional<NewMessage> parse_new_message(AppContext& ctx, const HttpRequestPt
         }
       }
     } else if (k == "reasoning_effort") {
-      if (!v.is_null() && !valid_effort(v)) return bad("reasoning_effort: not a valid effort");
+      if (!v.is_null() && !settings::valid_effort(v, ctx.settings->profile()))
+        return bad("reasoning_effort: not a valid effort for " + ctx.settings->profile().id);
       m.turn.reasoning_effort = v;
     } else if (k == "think_harder") {
       if (!v.is_bool()) return bad("think_harder: true or false");
@@ -208,6 +203,7 @@ void post_message(AppContext& ctx, const HttpRequestPtr& req, Callback cb, std::
     try {
       // Images: decode, then size them to the token cap.
       const int cap = static_cast<int>(ctx.settings->get().at("vision").at("max_image_tokens").as_int());
+      const ImageGeometry geometry = current_model(s).geometry;  // the served model's tiles
       std::vector<Upload> ups;
       for (auto& bytes : msg.images) {
         Upload u;
@@ -215,10 +211,10 @@ void post_message(AppContext& ctx, const HttpRequestPtr& req, Callback cb, std::
         try {
           const RgbImage full = decode_image(bytes);
           int w = 0, h = 0;
-          fit_image_size(full.width, full.height, std::min(cap, kEngineMaxImageTokens), w, h);
+          fit_image_size(full.width, full.height, std::min(cap, geometry.max_tokens), w, h, geometry);
           u.prepared.width = w;
           u.prepared.height = h;
-          u.tokens = image_tokens(w, h);
+          u.tokens = geometry.tokens(w, h);
         } catch (const ImageError& e) {
           s.busy.release(chat_id);
           cb(json_error(drogon::k400BadRequest, "bad_image", e.what()));
@@ -330,7 +326,7 @@ void register_chat_routes(AppContext& ctx) {
       [&ctx](const HttpRequestPtr& req, Callback&& cb) {
         auto body = json_body(req, cb);
         if (!body) return;
-        auto fields = chat_fields(*body, cb);
+        auto fields = chat_fields(*body, ctx.settings->profile(), cb);
         if (!fields) return;
         std::string cols, vals;
         SqlArgs args;
@@ -372,7 +368,7 @@ void register_chat_routes(AppContext& ctx) {
         if (!id) return;
         auto body = json_body(req, cb);
         if (!body) return;
-        auto fields = chat_fields(*body, cb);
+        auto fields = chat_fields(*body, ctx.settings->profile(), cb);
         if (!fields) return;
         SqlArgs args{std::to_string(*id)};
         std::string sets = "updated_at = now()";
@@ -440,7 +436,7 @@ void register_chat_routes(AppContext& ctx) {
                  "SELECT CASE WHEN EXISTS (SELECT 1 FROM chats WHERE id = $1::bigint) THEN json_build_object("
                  "'messages', coalesce((SELECT json_agg(x ORDER BY x.id) FROM (SELECT m.id, m.role, m.content, "
                  "m.reasoning, m.tool_calls, m.citations, m.status, m.error, m.pinned, m.run_id, m.created_at, "
-                 "m.turn_of, m.round, m.tool_call_id, m.tool_name, m.tool_result, m.summary_through, "
+                 "m.turn_of, m.round, m.tool_call_id, m.tool_name, m.tool_result, m.summary_through, m.model_id, "
                  "(SELECT coalesce(json_agg(json_build_object('id', i.id, 'mime', i.mime, 'width', i.width, "
                  "'height', i.height, 'tokens', i.tokens, 'bytes', i.bytes, 'url', '/api/images/' || i.id) "
                  "ORDER BY i.ordinal), '[]'::json) FROM images i WHERE i.message_id = m.id) AS images "

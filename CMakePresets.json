@@ -131,6 +131,45 @@
       }
     },
     {
+      "name": "cpu",
+      "displayName": "Configuration D: tests that run a model on the CPU alone (qwen4 spec 17.6)",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^cpu$"
+        }
+      }
+    },
+    {
+      "name": "gpu1",
+      "displayName": "Configurations B and C: GPU tests that run on one card (two-card cases skip; qwen4 spec 17.6)",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^gpu1$"
+        }
+      }
+    },
+    {
+      "name": "gpu2",
+      "displayName": "Configuration A: GPU tests on both cards (qwen4 spec 17.6)",
+      "configurePreset": "release",
+      "output": {
+        "outputOnFailure": true
+      },
+      "filter": {
+        "include": {
+          "label": "^gpu2$"
+        }
+      }
+    },
+    {
       "name": "db",
       "displayName": "Tests that use a throw-away PostgreSQL database",
       "configurePreset": "release",

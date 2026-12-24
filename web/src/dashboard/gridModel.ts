@@ -1,35 +1,43 @@
-// The routing grid's data: 48 layer visits × 128 experts. `live` holds a
+// The routing grid's data: layer visits × experts (Inkling 48 × 128, Qwen4
+// 40 × 256; the model's layout says). `live` holds a
 // decaying intensity per cell, bumped by each token's routed experts and
 // gate weights; `heat` counts every routing seen, for the history view.
-// Packed for a texture: row = expert (128), column = visit (48), one byte.
+// Packed for a texture: row = expert, column = visit, one byte.
 
 export const VISITS = 48;
 export const EXPERTS = 128;
 export const TOPK = 8;
 
 export interface TokenRouting {
-  /** visits × top-k expert ids, flattened (48 × 8). */
+  /** visits × top-k expert ids, flattened. */
   experts: ArrayLike<number>;
-  /** matching gate weights (48 × 8). */
+  /** matching gate weights. */
   gates: ArrayLike<number>;
 }
 
 export class GridModel {
-  readonly live = new Float32Array(VISITS * EXPERTS);
-  readonly heat = new Float32Array(VISITS * EXPERTS);
-  readonly bytes = new Uint8Array(VISITS * EXPERTS);
+  readonly live: Float32Array;
+  readonly heat: Float32Array;
+  readonly bytes: Uint8Array;
   tokens = 0;
+
+  constructor(readonly visits = VISITS, readonly experts = EXPERTS, readonly topk = TOPK) {
+    this.live = new Float32Array(visits * experts);
+    this.heat = new Float32Array(visits * experts);
+    this.bytes = new Uint8Array(visits * experts);
+  }
 
   /** Add one token. Gates are scaled to the token's largest so every token lights fully. */
   push(t: TokenRouting) {
+    const { visits: V, experts: E, topk: K } = this;
     let max = 0;
-    for (let k = 0; k < VISITS * TOPK; k++) max = Math.max(max, t.gates[k]!);
-    for (let v = 0; v < VISITS; v++) {
-      for (let k = 0; k < TOPK; k++) {
-        const e = t.experts[v * TOPK + k]!;
-        if (e < 0 || e >= EXPERTS) continue;
-        const i = e * VISITS + v;
-        const g = max ? t.gates[v * TOPK + k]! / max : 1;
+    for (let k = 0; k < V * K; k++) max = Math.max(max, t.gates[k] ?? 0);
+    for (let v = 0; v < V; v++) {
+      for (let k = 0; k < K; k++) {
+        const e = t.experts[v * K + k];
+        if (e === undefined || e < 0 || e >= E) continue;
+        const i = e * V + v;
+        const g = max ? t.gates[v * K + k]! / max : 1;
         this.live[i] = Math.max(this.live[i]!, 0.35 + 0.65 * g);
         this.heat[i]! += 1;
       }
@@ -68,7 +76,7 @@ export function visitGroup(v: number): number {
 }
 
 /** A token with random routing, for benchmarks and demos (deterministic from `seed`). */
-export function syntheticToken(seed: number): TokenRouting {
+export function syntheticToken(seed: number, VISITS = 48, EXPERTS = 128): TokenRouting {
   let s = seed * 2654435761 >>> 0;
   const rnd = () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296);
   const experts = new Int16Array(VISITS * TOPK);

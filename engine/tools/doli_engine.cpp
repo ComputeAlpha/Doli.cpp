@@ -330,7 +330,14 @@ class LlmRole final : public Role {
     build(a.mode, a.use_drafter);
     const auto& tok = be_->tokenizer();
     if (a.vision && fs::exists(a.mmproj)) {
-      vision_ = doli::vision::Encoder::load(a.mmproj);
+      // Qwen4's tower runs on the configuration's first card (the 3080 Ti in
+      // dual and gpu0, the Titan V in gpu1), falling back to the CPU when
+      // the card cannot take it; the CPU configuration encodes on the CPU.
+      doli::vision::Encoder::Options vo;
+      if (const auto devs = be_->devices(); !devs.empty()) vo.gpu_device = devs.front();
+      vision_ = doli::vision::Encoder::load(a.mmproj, vo);
+      if (vision_->gpu_device() >= 0)
+        std::cerr << "doli-engine: vision encoder on CUDA device " << vision_->gpu_device() << "\n";
       // Qwen4 places image rows on M-RoPE positions from their grid.
       mrope_images_ = vision_->config().projector == doli::vision::Projector::kQwen3vl;
       if (vision_->config().n_out != be_->n_embd()) {
@@ -433,6 +440,11 @@ class LlmRole final : public Role {
     h.set("model", be_->model_info());
     h.set("modes", be_->modes());
     h.set("chat_format", std::string(be_->format().name()));
+    {
+      json::Value tc = json::Array{};
+      for (const auto t : be_->format().turn_close()) tc.push_back(static_cast<std::int64_t>(t));
+      h.set("turn_close", tc);
+    }
     auto caps = be_->capabilities();
     caps.set("vision", vision_ != nullptr);
     h.set("capabilities", caps);
@@ -447,6 +459,9 @@ class LlmRole final : public Role {
       if (vc.min_tokens > 0) im.set("min_tokens", vc.min_tokens);
       // Larger images: Qwen4 resizes them down, Inkling rejects them.
       im.set("oversize", mrope_images_ ? "resized" : "rejected");
+      // How a side becomes tokens: "pad" (up to a multiple of
+      // pixels_per_token) or "nearest" (to the nearest multiple, at least one).
+      im.set("resize", mrope_images_ ? "nearest" : "pad");
       h.set("image", im);
     }
     json::Value st = h;
@@ -746,6 +761,15 @@ class LlmRole final : public Role {
       parser->finish(tail, deltas);
       send_deltas();
       d.set("message", parser->message());
+      // One letter per output token: c control, r reasoning, t text, k tool
+      // call (the server's per-class telemetry).
+      std::string ch;
+      ch.reserve(parser->channels().size());
+      for (const int c : parser->channels())
+        ch.push_back(c < 0 ? 'c' : c == static_cast<int>(doli::chat::Channel::kReasoning) ? 'r'
+                               : c == static_cast<int>(doli::chat::Channel::kToolCall)    ? 'k'
+                                                                                    : 't');
+      d.set("token_channels", ch);
     }
     d.set("prompt_tokens", static_cast<std::int64_t>(prompt.size()));
     d.set("reused_tokens", rec.reused);

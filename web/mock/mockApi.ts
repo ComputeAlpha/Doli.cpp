@@ -9,7 +9,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
 import { createControl } from "./control.ts";
+import { v2LiveFrames } from "./frames2.ts";
 import { createLibrary } from "./library.ts";
+import { PROFILES, profileId, QWEN4, qwen4Experts, qwen4Loop, qwen4Throughput, type ProfileId } from "./profiles.ts";
 
 type Json = Record<string, unknown>;
 type Handler = (req: IncomingMessage, res: ServerResponse, m: RegExpMatchArray, url: URL) => void | Promise<void>;
@@ -20,6 +22,28 @@ export interface MockOptions {
   referenceDir?: string;
   /** Multiplies every delay; 0 replays as fast as possible (tests). */
   speed?: number;
+  /**
+   * The model profile served by default (`inkling-2-mini` or `qwen4-35b-a3b`;
+   * DOLI_MOCK_MODEL). A request's `doli_mock_model` cookie picks the other;
+   * each profile keeps its own state.
+   */
+  model?: string | undefined;
+}
+
+/** The profile a request asks for: its `doli_mock_model` cookie, else the default. */
+export function requestProfile(req: IncomingMessage, fallback: string | undefined): ProfileId {
+  const c = /(?:^|;\s*)doli_mock_model=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
+  return profileId(c ? decodeURIComponent(c) : fallback);
+}
+
+export function createMockHandler(opts: MockOptions) {
+  const handlers = new Map<ProfileId, ReturnType<typeof createProfileHandler>>();
+  return (req: IncomingMessage, res: ServerResponse, next: () => void) => {
+    const id = requestProfile(req, opts.model);
+    let h = handlers.get(id);
+    if (!h) handlers.set(id, (h = createProfileHandler(opts, id)));
+    return h(req, res, next);
+  };
 }
 
 interface SseBlock {
@@ -61,10 +85,19 @@ function delayFor(b: SseBlock): number {
   }
 }
 
-export function createMockHandler(opts: MockOptions) {
+function createProfileHandler(opts: MockOptions, id: ProfileId) {
   const dir = opts.fixturesDir;
   const speed = opts.speed ?? 1;
-  const rest = (name: string): Json => JSON.parse(readFileSync(path.join(dir, "rest", name), "utf8")) as Json;
+  const profile = PROFILES[id];
+  const q4 = id === QWEN4;
+  const rest = (name: string): Json => {
+    const j = JSON.parse(readFileSync(path.join(dir, "rest", name), "utf8")) as Json;
+    // The fixtures predate openapi 1.1.0: assistant messages record their model (the recorded ones are Inkling's).
+    if (Array.isArray(j.messages)) for (const m of j.messages as Json[]) m.model_id = m.role === "assistant" ? "inkling-2-mini" : null;
+    if (name === "analytics-loop.json") j.frame_version = 1;
+    if (name.startsWith("analytics-") && j.filter) (j.filter as Json).model_id = id;
+    return j;
+  };
   const sse = (name: string) => parseSse(readFileSync(path.join(dir, "sse", name), "utf8"));
   const started = Date.now();
 
@@ -120,7 +153,7 @@ export function createMockHandler(opts: MockOptions) {
     const s = await readBody(req);
     return s ? (JSON.parse(s) as Json) : {};
   };
-  const control = createControl({ rest, fixturesDir: dir, speed, jsonBody, send, error });
+  const control = createControl({ rest, fixturesDir: dir, speed, jsonBody, send, error, profile });
   const findChat = (id: string) => chats.find((c) => c.id === Number(id));
 
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms * speed));
@@ -188,11 +221,11 @@ export function createMockHandler(opts: MockOptions) {
       if (cancelled || closed) {
         stored.push({
           ...structuredClone(adhocMsgs.find((x) => x.role === "assistant")!),
-          id: nextMessageId++, turn_of: userId, content: streamed, reasoning: null, status: "cancelled", citations: null, run_id: null, created_at: now,
+          id: nextMessageId++, turn_of: userId, content: streamed, reasoning: null, status: "cancelled", citations: null, run_id: null, created_at: now, model_id: id,
         });
       } else {
         const turn = recordedTurn(chat.project_id ? projectMsgs : adhocMsgs, chat.project_id ? n : 0).slice(1);
-        for (const x of turn) stored.push({ ...structuredClone(x), id: nextMessageId++, turn_of: userId, created_at: now });
+        for (const x of turn) stored.push({ ...structuredClone(x), id: nextMessageId++, turn_of: userId, created_at: now, ...(x.role === "assistant" ? { model_id: id } : {}) });
       }
       history.set(chat.id as number, stored);
       chat.updated_at = new Date().toISOString();
@@ -208,7 +241,9 @@ export function createMockHandler(opts: MockOptions) {
   const live: Handler = (req, res) => {
     const blocks = sse("live.sse");
     const stats = blocks.filter((b) => b.event === "stats");
-    const frames = blocks.filter((b) => b.event === "frame");
+    const frames = q4
+      ? v2LiveFrames(240, { seed: 3 }).map((f) => ({ raw: `event: frame\ndata: ${JSON.stringify(f)}\n\n` }))
+      : blocks.filter((b) => b.event === "frame").map((b) => ({ raw: b.raw.replace('data: {', 'data: {"version":1,') }));
     openSse(res);
     let i = 0;
     let f = 0;
@@ -228,13 +263,21 @@ export function createMockHandler(opts: MockOptions) {
     ["GET", /^\/api\/health$/, (_q, res) => {
       const h = rest("health.json");
       (h.server as Json).uptime_s = (Date.now() - started) / 1000;
+      const hello = ((h.engines as Record<string, Json>).llm!.hello ?? {}) as Json;
+      hello.mode = control.settings().context_mode;
+      if (q4) Object.assign(hello, { models: ["Qwen4-35B-A3B-Q4_K_M.gguf"], max_ctx: 262144, drafter: true });
       send(res, 200, h);
     }],
     ["GET", /^\/api\/queue$/, (_q, res) => {
       const q = rest("queue.json");
       send(res, 200, q);
     }],
-    ["GET", /^\/api\/analytics\/(experts|loop|throughput)$/, (q, res, m, u) => fixture(`analytics-${m[1]}.json`)(q, res, m, u)],
+    ["GET", /^\/api\/analytics\/(experts|loop|throughput)$/, (q, res, m, u) => {
+      if (!q4) return fixture(`analytics-${m[1]}.json`)(q, res, m, u);
+      if (m[1] === "experts") return send(res, 200, qwen4Experts());
+      if (m[1] === "loop") return send(res, 200, qwen4Loop());
+      send(res, 200, qwen4Throughput(rest("analytics-throughput.json")));
+    }],
 
     ["GET", /^\/api\/chats$/, (_q, res, _m, url) => {
       const pid = url.searchParams.get("project_id");
@@ -252,7 +295,7 @@ export function createMockHandler(opts: MockOptions) {
         id: nextChatId++,
         project_id: (b.project_id as number | null | undefined) ?? null,
         title: (b.title as string | undefined) ?? "",
-        context_mode: (b.context_mode as string | undefined) ?? "64k",
+        context_mode: (b.context_mode as string | undefined) ?? control.settings().context_mode,
         reasoning_effort: (b.reasoning_effort as unknown) ?? null,
         web_search_enabled: (b.web_search_enabled as boolean | undefined) ?? false,
         created_at: now,

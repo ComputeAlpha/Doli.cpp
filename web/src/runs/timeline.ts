@@ -5,6 +5,16 @@ import type { Frames } from "../telemetry/frames";
 
 export const STAGE_COLORS = ["#3a3a3a", "#00e5ff", "#00b8d4", "#008ba3", "#3d5afe", "#d500f9", "#ffe600"];
 export const STAGE_NAMES = ["prefix", "pass 1", "pass 2", "pass 3", "suffix", "head", "sampling"];
+/** Frame version 2 (Qwen4): stage 1, stage 2, head, CPU experts, MTP drafts, reserved, sampling. */
+export const STAGE_COLORS_V2 = ["#00e5ff", "#00ff9c", "#d500f9", "#7c4dff", "#00b8d4", "#3a3a3a", "#ffe600"];
+export const STAGE_NAMES_V2 = ["stage 1", "stage 2", "head", "cpu experts", "mtp draft", "reserved", "sampling"];
+
+export function stageColors(version: number): string[] {
+  return version === 2 ? STAGE_COLORS_V2 : STAGE_COLORS;
+}
+export function stageNames(version: number): string[] {
+  return version === 2 ? STAGE_NAMES_V2 : STAGE_NAMES;
+}
 export const HOP_COLOR = "#ff8a00";
 
 export interface Bin {

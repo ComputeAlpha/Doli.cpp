@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Frames } from "../telemetry/frames";
-import { binTimeline, HOP_COLOR, scaleTop, STAGE_COLORS, STAGE_NAMES } from "./timeline";
+import { binTimeline, HOP_COLOR, scaleTop, stageColors, stageNames } from "./timeline";
 
 const H = 160;
 const MARKS = 10;
@@ -44,7 +44,8 @@ export function Timeline({ frames, selected, onSelect }: { frames: Frames; selec
     bins.forEach((b, k) => {
       const x = k * colW;
       let y = H;
-      const parts = [...b.stages.map((v, s) => [v, STAGE_COLORS[s]!] as const), [b.hop, HOP_COLOR] as const];
+      const colors = stageColors(frames.version);
+      const parts = [...b.stages.map((v, s) => [v, colors[s]!] as const), [b.hop, HOP_COLOR] as const];
       for (const [v, color] of parts) {
         const h = (v / top) * H;
         if (h <= 0) continue;
@@ -130,7 +131,7 @@ export function Timeline({ frames, selected, onSelect }: { frames: Frames; selec
         ) : null}
       </div>
       <div className="timeline-legend small muted">
-        {STAGE_NAMES.map((n, i) => <span key={n}><i style={{ background: STAGE_COLORS[i] }} />{n}</span>)}
+        {stageNames(frames.version).map((n, i) => (n === "reserved" ? null : <span key={n}><i style={{ background: stageColors(frames.version)[i] }} />{n}</span>))}
         <span><i style={{ background: HOP_COLOR }} />hand-off</span>
         <span className="sep" />
         <span><i style={{ background: "#00ff9c" }} />speculative</span>

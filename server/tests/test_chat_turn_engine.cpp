@@ -25,6 +25,15 @@
 #include "telemetry/aggregator.h"
 #include "test_support.h"
 
+#include "gen/serving.h"
+
+// Built twice: for Inkling 2 Mini, and with DOLI_CHAT_TURN_QWEN4 for Qwen4
+// 35B-A3B (profile qwen4-35b-a3b, 64k, reasoning off), so the same turns run
+// under both models (qwen4_spec Q7).
+#ifdef DOLI_CHAT_TURN_QWEN4
+#define EngineTurn Qwen4EngineTurn
+#endif
+
 namespace doli::server {
 namespace {
 
@@ -57,14 +66,24 @@ class EngineTurn : public ::testing::Test {
         cfg_.engines.llm.args.push_back(a);
       }
     }
-    settings_ = std::make_unique<SettingsStore>(cfg_.db_conninfo);
+#ifdef DOLI_CHAT_TURN_QWEN4
+    cfg_.model = "qwen4-35b-a3b";
+#endif
+    settings_ = std::make_unique<SettingsStore>(cfg_.db_conninfo, cfg_.profile());
     settings_->load();
     // Greedy, short answers: the tests compare runs.
+#ifdef DOLI_CHAT_TURN_QWEN4
+    settings_->update(json::parse(R"({"sampler": {"temperature": 0.0}, "reasoning_effort": {"adhoc": "off"},
+                                      "context_mode": "64k"})"));
+#else
     settings_->update(json::parse(R"({"sampler": {"temperature": 0.0}, "reasoning_effort": {"adhoc": "none"}})"));
+#endif
     // Failure injection (M3.5): a test writes a token count to this file to
     // make the engine's next generation fail like a lost GPU.
     ::setenv("DOLI_INJECT_CUDA_FAULT_FILE", fault_file().c_str(), 1);
     supervisor_ = std::make_unique<Supervisor>(cfg_.engines);
+    // The model, mode and drafter flags from the profile and settings, as doli-server passes them.
+    supervisor_->get("llm")->set_args_provider([this] { return llm_engine_args(settings_->get(), settings_->profile()); });
     aggregator_ = std::make_unique<Aggregator>(cfg_.db_conninfo);
     serving_.config = cfg_;
     serving_.supervisor = supervisor_.get();
@@ -263,7 +282,7 @@ class FactWeb : public WebClient {
     ++calls;
     last_body = body;
     return {200,
-            R"({"results": [{"title": "Doli project FAQ", "url": "https://doli.test/faq",
+            R"({"results": [{"title": "Doli project FAQ", "url": "https://doli-project.org/faq",
                 "content": "The Doli project's mascot is a purple owl named Pim, chosen in 2026."}]})",
             "", -1};
   }

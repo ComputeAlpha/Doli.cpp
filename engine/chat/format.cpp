@@ -14,6 +14,7 @@ RenderOptions RenderOptions::from_request(const json::Value& req) {
   if (const auto* v = req.find("enable_thinking")) o.enable_thinking = *v;
   if (const auto* v = req.find("preserve_thinking")) o.preserve_thinking = *v;
   if (const auto* v = req.find("tools")) o.tools = *v;
+  if (const auto* v = req.find("add_generation_prompt"); v && v->is_bool()) o.add_generation_prompt = v->as_bool();
   return o;
 }
 
@@ -33,6 +34,7 @@ json::Value Delta::to_json() const {
     v.set("index", static_cast<std::int64_t>(index));
     if (!name.empty()) v.set("name", name);
     if (!arguments_delta.empty()) v.set("arguments_delta", arguments_delta);
+    if (valid >= 0) v.set("valid", valid == 1);
   } else {
     v.set("text", text);
   }

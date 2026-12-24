@@ -8,7 +8,20 @@ import type { PlanInfo } from "./DashboardPage";
 const MARK_H = 12;
 
 /** Stack order follows execution: edge prefix, hop, core passes, hop, edge suffix, head, host sampling. */
-export function stackOf(b: Bin, plan: PlanInfo) {
+export function stackOf(b: Bin, plan: PlanInfo, version = 1) {
+  if (version === 2) {
+    // Qwen4: the two pipeline stages (stage 1 on the first card), the hand-off, head, CPU experts, drafts, sampling.
+    const [s1, s2, head, cpu, mtp, , sample] = b.stages as [number, number, number, number, number, number, number];
+    return [
+      { v: s1, c: hex(plan.coreColor, 1), name: "stage 1" },
+      { v: b.hop, c: hex("#ff8a00"), name: "hop" },
+      { v: s2, c: hex(plan.edgeColor, 0.85), name: "stage 2" },
+      { v: head, c: hex(plan.edgeColor, 0.4), name: "head" },
+      { v: cpu, c: hex("#7c4dff"), name: "cpu experts" },
+      { v: mtp, c: hex("#00b8d4", 0.6), name: "mtp draft" },
+      { v: sample, c: hex("#ffe600"), name: "sampling" },
+    ];
+  }
   const [prefix, p1, p2, p3, suffix, head, sample] = b.stages as [number, number, number, number, number, number, number];
   const core = plan.coreColor, edge = plan.edgeColor;
   const headColor = plan.head === "core" ? core : edge;
@@ -48,7 +61,7 @@ export function TimelinePanel({ frames, plan, live }: { frames: Frames | null; p
       bins.forEach((bin, k) => {
         const x = k * cw;
         let y = H;
-        for (const seg of stackOf(bin, plan)) {
+        for (const seg of stackOf(bin, plan, frames?.version)) {
           const hh = (seg.v / top) * H;
           if (hh <= 0) continue;
           b.add(x, Math.max(0, y - hh), x + bw, y, w, h, seg.c);
@@ -90,14 +103,24 @@ export function TimelinePanel({ frames, plan, live }: { frames: Frames | null; p
         {hover && t ? (
           <div className="dash-tip mono small" style={{ left: Math.min(hover.x + 12, (canvas.current?.clientWidth ?? 400) - 220), top: 8 }}>
             token {hover.b.worst + 1} · pos {frames!.pos[hover.b.worst]}<br />
-            {t.total.toFixed(2)} ms · core {(t.stages[1]! + t.stages[2]! + t.stages[3]!).toFixed(2)} · hops {t.hop.toFixed(2)}
+            {t.total.toFixed(2)} ms · {frames!.version === 2 ? `stage 1 ${t.stages[0]!.toFixed(2)} · stage 2 ${t.stages[1]!.toFixed(2)}` : `core ${(t.stages[1]! + t.stages[2]! + t.stages[3]!).toFixed(2)}`} · hops {t.hop.toFixed(2)}
             {frames!.mtpLen[hover.b.worst] ? <><br />draft {frames!.mtpLen[hover.b.worst]}, accepted {frames!.mtpAccepted[hover.b.worst]}</> : null}
           </div>
         ) : null}
       </div>
       <div className="timeline-legend small muted">
-        <span><i style={{ background: plan.edgeColor }} />edge: prefix, suffix{plan.head === "edge" ? ", head" : ""}</span>
-        <span><i style={{ background: plan.coreColor }} />core: passes 1–3{plan.head === "core" ? ", head" : ""}</span>
+        {frames?.version === 2 ? (
+          <>
+            <span><i style={{ background: plan.coreColor }} />stage 1</span>
+            <span><i style={{ background: plan.edgeColor }} />stage 2, head</span>
+            <span><i style={{ background: "#7c4dff" }} />CPU experts</span>
+          </>
+        ) : (
+          <>
+            <span><i style={{ background: plan.edgeColor }} />edge: prefix, suffix{plan.head === "edge" ? ", head" : ""}</span>
+            <span><i style={{ background: plan.coreColor }} />core: passes 1–3{plan.head === "core" ? ", head" : ""}</span>
+          </>
+        )}
         <span><i style={{ background: "#ff8a00" }} />hand-offs</span>
         <span><i style={{ background: "#ffe600" }} />sampling</span>
         <span className="sep" />

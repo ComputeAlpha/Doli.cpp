@@ -82,6 +82,25 @@ void register_system_routes(AppContext& ctx) {
           if (ctx.serving) out.set("queue", ctx.serving->queue->snapshot());
           if (ctx.live) out.set("live", ctx.live->last_stats());
           if (ctx.settings) out.set("context_mode", ctx.settings->get().at("context_mode"));
+          // The served model (qwen4_spec 4, 11): what the interface shows or
+          // hides, and a ready-made VS Code entry (qwen4_spec 9.3).
+          if (ctx.serving) {
+            const ModelInfo m = current_model(*ctx.serving);
+            json::Value mj = m.to_json();
+            std::string mode = ctx.settings ? ctx.settings->get().at("context_mode").as_string() : m.default_mode;
+            if (llm.is_object())
+              if (const auto* lm = llm.find("mode"); lm && lm->is_string()) mode = lm->as_string();
+            mj.set("vscode_entry", m.vscode_entry(mode, ctx.config.port));
+            json::Value others = json::Array{};
+            for (const auto& p : ctx.config.profiles) {
+              json::Value o = json::Object{};
+              o.set("id", p.id);
+              o.set("label", p.label);
+              others.push_back(o);
+            }
+            mj.set("profiles", others);
+            out.set("model", mj);
+          }
           cb(json_response(out));
         });
       },
@@ -140,8 +159,11 @@ void register_system_routes(AppContext& ctx) {
         auto body = json_body(req, cb);
         if (!body) return;
         const auto* m = body->find("mode");
-        if (!m || !m->is_string() || (m->as_string() != "32k" && m->as_string() != "64k" && m->as_string() != "128k")) {
-          cb(json_error(drogon::k400BadRequest, "bad_request", "mode: 32k, 64k or 128k"));
+        const ModelProfile& prof = ctx.settings ? ctx.settings->profile() : ctx.config.profile();
+        if (!m || !m->is_string() || !prof.has_mode(m->as_string())) {
+          std::string names;
+          for (const auto& x : prof.modes) names += (names.empty() ? "" : ", ") + x;
+          cb(json_error(drogon::k400BadRequest, "bad_request", "mode: one of " + names + " (" + prof.id + ")"));
           return;
         }
         json::Value drafter;
@@ -173,7 +195,7 @@ void register_system_routes(AppContext& ctx) {
         auto body = json_body(req, cb);
         if (!body) return;
         try {
-          settings::merge(ctx.settings->get(), *body);  // validate before any work
+          ctx.settings->check(*body);  // validate before any work
         } catch (const SettingsError& e) {
           cb(json_error(drogon::k400BadRequest, "bad_request", e.what()));
           return;
@@ -235,7 +257,8 @@ void register_system_routes(AppContext& ctx) {
         const auto name = req->getParameter("name");
         sql_json(ctx, std::move(cb),
                  "SELECT json_build_object('prompts', coalesce(json_agg(json_build_object('id', p.id, 'name', p.name, "
-                 "'body', p.body, 'active', p.active, 'note', p.note, 'created_at', p.created_at, 'runs', "
+                 "'body', p.body, 'active', p.active, 'note', p.note, 'profile', p.profile, 'created_at', p.created_at, "
+                 "'runs', "
                  "(SELECT count(*) FROM runs r WHERE r.prompt_version_id = p.id)) ORDER BY p.name, p.id DESC), "
                  "'[]'::json))::text FROM prompt_versions p WHERE $1 = '' OR p.name = $1",
                  {name});
@@ -251,8 +274,9 @@ void register_system_routes(AppContext& ctx) {
         const auto* text = body->find("body");
         const auto* note = body->find("note");
         const auto* act = body->find("activate");
+        const auto* prof = body->find("profile");  // null or absent: every model
         for (const auto& [k, v] : body->as_object()) {
-          if (k != "name" && k != "body" && k != "note" && k != "activate") {
+          if (k != "name" && k != "body" && k != "note" && k != "activate" && k != "profile") {
             cb(json_error(drogon::k400BadRequest, "bad_request", k + ": unknown field"));
             return;
           }
@@ -260,9 +284,16 @@ void register_system_routes(AppContext& ctx) {
         if (!name || !name->is_string() || name->as_string().empty() || name->as_string().size() > 100 || !text ||
             !text->is_string() || (note && !note->is_string()) || (act && !act->is_bool())) {
           cb(json_error(drogon::k400BadRequest, "bad_request",
-                        "expected {name: non-empty string, body: string, note?: string, activate?: bool}"));
+                        "expected {name: non-empty string, body: string, note?: string, activate?: bool, "
+                        "profile?: model profile id or null}"));
           return;
         }
+        if (prof && !prof->is_null() && (!prof->is_string() || !ctx.config.find_profile(prof->as_string()))) {
+          cb(json_error(drogon::k400BadRequest, "bad_request", "profile: a model profile id or null"));
+          return;
+        }
+        const std::optional<std::string> profile =
+            prof && prof->is_string() ? std::optional<std::string>(prof->as_string()) : std::nullopt;
         if (name->as_string() == "tools") {
           // {tool name: description}, over the built-in descriptions (agent/policy.h).
           bool ok = false;
@@ -281,12 +312,12 @@ void register_system_routes(AppContext& ctx) {
         const bool activate = act && act->as_bool();
         sql_json(ctx, std::move(cb),
                  "WITH off AS (UPDATE prompt_versions SET active = false WHERE $4::boolean AND name = $1 AND active "
-                 "RETURNING id), p AS (INSERT INTO prompt_versions (name, body, note, active) SELECT $1, $2, $3, "
-                 "$4::boolean FROM (SELECT count(*) FROM off) x RETURNING *) SELECT json_build_object('id', p.id, "
-                 "'name', p.name, 'body', p.body, 'active', p.active, 'note', p.note, 'created_at', p.created_at)::text "
-                 "FROM p",
+                 "AND profile IS NOT DISTINCT FROM $5 RETURNING id), p AS (INSERT INTO prompt_versions (name, body, "
+                 "note, active, profile) SELECT $1, $2, $3, $4::boolean, $5 FROM (SELECT count(*) FROM off) x "
+                 "RETURNING *) SELECT json_build_object('id', p.id, 'name', p.name, 'body', p.body, 'active', p.active, "
+                 "'note', p.note, 'profile', p.profile, 'created_at', p.created_at)::text FROM p",
                  {name->as_string(), text->as_string(), note ? note->as_string() : std::string(),
-                  activate ? "true" : "false"},
+                  activate ? "true" : "false", profile},
                  {}, drogon::k201Created);
       },
       {Post});
@@ -297,13 +328,13 @@ void register_system_routes(AppContext& ctx) {
         const auto id = path_id(sid, cb);
         if (!id) return;
         sql_json(ctx, std::move(cb),
-                 "WITH target AS (SELECT id, name FROM prompt_versions WHERE id = $1::bigint), "
+                 "WITH target AS (SELECT id, name, profile FROM prompt_versions WHERE id = $1::bigint), "
                  "off AS (UPDATE prompt_versions p SET active = false FROM target t WHERE p.name = t.name AND p.active "
-                 "AND p.id <> t.id RETURNING p.id), "
+                 "AND p.profile IS NOT DISTINCT FROM t.profile AND p.id <> t.id RETURNING p.id), "
                  "p AS (UPDATE prompt_versions p SET active = true FROM target t, (SELECT count(*) FROM off) x "
                  "WHERE p.id = t.id RETURNING p.*) "
                  "SELECT json_build_object('id', p.id, 'name', p.name, 'body', p.body, 'active', p.active, 'note', "
-                 "p.note, 'created_at', p.created_at)::text FROM p",
+                 "p.note, 'profile', p.profile, 'created_at', p.created_at)::text FROM p",
                  {std::to_string(*id)}, "no prompt version " + sid);
       },
       {Post});

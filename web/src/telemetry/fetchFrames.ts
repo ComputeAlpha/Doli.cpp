@@ -2,7 +2,7 @@
 // (frontend.md §6). Refuses frame versions this build does not read.
 
 import { errorFrom } from "../api/client";
-import { concatFrames, FRAME_VERSION, type Frames } from "./frames";
+import { concatFrames, FRAME_VERSIONS, type Frames } from "./frames";
 import type { DecodeReply, DecodeRequest } from "./frames.worker";
 
 let worker: Worker | null = null;
@@ -48,7 +48,7 @@ export async function fetchRunFrames(runId: number, opts: { signal?: AbortSignal
     }
     if (!r.ok) throw await errorFrom(r);
     const version = Number(r.headers.get("X-Frame-Version"));
-    if (version !== FRAME_VERSION) throw new Error(`Frame version ${version}; this app reads version ${FRAME_VERSION}`);
+    if (!(FRAME_VERSIONS as readonly number[]).includes(version)) throw new Error(`Frame version ${version}; this app reads versions ${FRAME_VERSIONS.join(" and ")}`);
     const size = Number(r.headers.get("X-Frame-Size"));
     const count = Number(r.headers.get("X-Frame-Count"));
     total = Number(r.headers.get("X-Frame-Total"));

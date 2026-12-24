@@ -1,5 +1,6 @@
 #include "store/settings.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "common/log.h"
@@ -17,18 +18,18 @@ json::Value obj(std::initializer_list<std::pair<const char*, json::Value>> kv) {
   return v;
 }
 
-bool is_effort(const json::Value& v) {
-  if (v.is_number()) return v.as_double() >= 0.0 && v.as_double() <= 0.99;
-  if (!v.is_string()) return false;
-  static const char* kNames[] = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
-  for (const char* n : kNames)
-    if (v.as_string() == n) return true;
-  return false;
+std::string joined(const std::vector<std::string>& v, const char* last) {
+  std::string out;
+  for (std::size_t i = 0; i < v.size(); ++i) {
+    if (i > 0) out += i + 1 == v.size() ? std::string(" ") + last + " " : ", ";
+    out += v[i];
+  }
+  return out;
 }
 
 // Range and enum checks for leaves, by dotted path. Shape and types come
 // from the defaults.
-void check_leaf(const std::string& path, const json::Value& v) {
+void check_leaf(const std::string& path, const json::Value& v, const ModelProfile& m) {
   auto range = [&](double lo, double hi) {
     const double x = v.as_double();
     if (!std::isfinite(x) || x < lo || x > hi) {
@@ -48,19 +49,20 @@ void check_leaf(const std::string& path, const json::Value& v) {
   else if (path == "sampler.penalty_last_n") { integer(); range(0, 8192); }
   else if (path == "max_tokens") { integer(); range(16, 131072); }
   else if (path == "context_mode") {
-    const auto& s = v.as_string();
-    if (s != "32k" && s != "64k" && s != "128k") throw SettingsError(path + ": must be 32k, 64k or 128k");
+    if (!m.has_mode(v.as_string())) throw SettingsError(path + ": must be " + joined(m.modes, "or"));
   } else if (path == "kv_precision") {
     const auto& s = v.as_string();
-    if (s != "auto" && s != "f16" && s != "q8_0") throw SettingsError(path + ": must be auto, f16 or q8_0");
+    if (std::find(m.kv.begin(), m.kv.end(), s) == m.kv.end())
+      throw SettingsError(path + ": must be " + joined(m.kv, "or") + " for " + m.id);
   } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project" ||
              path == "reasoning_effort.think_harder") {
-    if (!is_effort(v)) {
-      throw SettingsError(path + ": must be none, minimal, low, medium, high, xhigh, max or a number in [0, 0.99]");
+    if (!valid_effort(v, m)) {
+      throw SettingsError(path + ": must be " + joined(m.efforts, "or") +
+                          (m.numeric_effort ? " or a number in [0, 0.99]" : ""));
     }
   } else if (path == "telemetry.tier_b_every") { integer(); range(0, 4096); }
   else if (path == "telemetry.live_fps") { integer(); range(1, 120); }
-  else if (path == "vision.max_image_tokens") { integer(); range(1, 4096); }
+  else if (path == "vision.max_image_tokens") { integer(); range(1, m.image_max_tokens); }
   else if (path == "agent.max_tool_rounds") { integer(); range(0, 32); }
   else if (path == "agent.tool_result_tokens") { integer(); range(256, 32768); }
   else if (path == "agent.summary_tokens") { integer(); range(128, 8192); }
@@ -101,7 +103,7 @@ bool same_kind(const json::Value& a, const json::Value& b) {
 
 // Merges `patch` into `cur` following the shape of `shape` (the defaults).
 json::Value merge_into(const json::Value& shape, const json::Value& cur, const json::Value& patch,
-                       const std::string& prefix) {
+                       const std::string& prefix, const ModelProfile& m) {
   if (!patch.is_object()) throw SettingsError((prefix.empty() ? "settings" : prefix) + ": must be an object");
   json::Value out = cur;
   for (const auto& [key, val] : patch.as_object()) {
@@ -116,20 +118,20 @@ json::Value merge_into(const json::Value& shape, const json::Value& cur, const j
     }
     // Effort leaves take a name or a number.
     if (prefix == "reasoning_effort") {
-      check_leaf(path, val);
+      check_leaf(path, val, m);
       out.set(key, val);
       continue;
     }
     if (sh->is_object()) {
       const json::Value* c = cur.find(key);
-      out.set(key, merge_into(*sh, c ? *c : *sh, val, path));
+      out.set(key, merge_into(*sh, c ? *c : *sh, val, path, m));
       continue;
     }
     if (!same_kind(*sh, val)) {
       const char* want = sh->is_number() ? "a number" : sh->is_bool() ? "true or false" : "a string";
       throw SettingsError(path + ": must be " + std::string(want));
     }
-    check_leaf(path, val);
+    check_leaf(path, val, m);
     out.set(key, val);
   }
   return out;
@@ -137,26 +139,43 @@ json::Value merge_into(const json::Value& shape, const json::Value& cur, const j
 
 }  // namespace
 
-json::Value defaults() {
-  // Sampling defaults are the model file's (spec 3.1): temperature 1.0,
-  // top-k 0 (off), top-p 1.0, min-p 0.0.
+bool model_key(const std::string& key) {
+  static const char* kKeys[] = {"sampler", "max_tokens", "context_mode", "drafter",
+                                "kv_precision", "reasoning_effort", "vision"};
+  for (const char* k : kKeys)
+    if (key == k) return true;
+  return false;
+}
+
+bool valid_effort(const json::Value& v, const ModelProfile& m) {
+  if (v.is_number()) return m.numeric_effort && v.as_double() >= 0.0 && v.as_double() <= 0.99;
+  return v.is_string() && m.has_effort(v.as_string());
+}
+
+json::Value defaults(const ModelProfile& m) {
+  // Sampling defaults are the model file's: Inkling (spec 3.1) temperature
+  // 1.0, top-k 0 (off), top-p 1.0, min-p 0.0; Qwen4 (qwen4_spec 9.2, with
+  // reasoning) temperature 1.0, top-p 0.95, top-k 20.
+  const bool qwen4 = m.id == "qwen4-35b-a3b";
   return obj({
       {"sampler", obj({{"temperature", 1.0},
-                       {"top_k", 0},
-                       {"top_p", 1.0},
+                       {"top_k", qwen4 ? 20 : 0},
+                       {"top_p", qwen4 ? 0.95 : 1.0},
                        {"min_p", 0.0},
                        {"repeat_penalty", 1.0},
                        {"presence_penalty", 0.0},
                        {"frequency_penalty", 0.0},
                        {"penalty_last_n", 64}})},
-      {"max_tokens", 8192},  // spec 7.6: 8K output reserve
-      {"context_mode", "64k"},
+      // spec 7.6: 8K output reserve; Qwen4 reasons at length and runs 256K.
+      {"max_tokens", qwen4 ? 16384 : 8192},
+      {"context_mode", m.default_mode},
       {"drafter", json::Value()},
       // Global KV storage: auto is the mode's (8-bit in 128k, and in 64k
       // with the drafter); f16 or q8_0 override it (the M2.4 A/B).
       {"kv_precision", "auto"},
       // spec 8.3; think_harder is the per-message toggle.
-      {"reasoning_effort", obj({{"adhoc", "low"}, {"project", "medium"}, {"think_harder", "high"}})},
+      {"reasoning_effort", qwen4 ? obj({{"adhoc", "low"}, {"project", "high"}, {"think_harder", "xhigh"}})
+                                 : obj({{"adhoc", "low"}, {"project", "medium"}, {"think_harder", "high"}})},
       // spec 7.6: tool rounds per turn; one tool result's cap; the summary's length.
       {"agent", obj({{"max_tool_rounds", 8}, {"tool_result_tokens", 4096}, {"summary_tokens", 1024}})},
       // spec 7.6 at 64K: system + tools, retrieved context (tool results; RAG in M2.3).
@@ -188,12 +207,13 @@ json::Value defaults() {
                          {"query_instruction",
                           "Given a question about the user's documents, retrieve passages that answer it"}})},
       {"telemetry", obj({{"tier_b_every", 16}, {"live_fps", 20}})},
-      {"vision", obj({{"max_image_tokens", 1024}})},
+      // Qwen4: llama.cpp's default cap (Q6 decision 1), a 1080p screenshot whole.
+      {"vision", obj({{"max_image_tokens", qwen4 ? m.image_max_tokens : 1024}})},
   });
 }
 
-json::Value merge(const json::Value& current, const json::Value& patch) {
-  return merge_into(defaults(), current, patch, "");
+json::Value merge(const json::Value& current, const json::Value& patch, const ModelProfile& m) {
+  return merge_into(defaults(m), current, patch, "", m);
 }
 
 json::Value public_view(const json::Value& full) {
@@ -223,7 +243,7 @@ json::Value sampling(const json::Value& full, const json::Value* overrides) {
         rest.set(k, v);
       }
     }
-    s = merge_into(defaults().at("sampler"), s, rest, "sampler");
+    s = merge_into(defaults().at("sampler"), s, rest, "sampler", builtin_profiles().front());
     if (!seed.is_null()) s.set("seed", seed);
   }
   return s;
@@ -233,14 +253,17 @@ json::Value sampling(const json::Value& full, const json::Value* overrides) {
 
 void SettingsStore::load() {
   db::PgConnection c(conninfo_);
-  const auto r = c.exec("SELECT key, value::text FROM settings ORDER BY key");
-  json::Value cur = settings::defaults();
+  // A model key's row belongs to its profile; a shared key's has profile ''.
+  const auto r = c.exec("SELECT key, value::text, profile FROM settings WHERE profile IN ('', $1) ORDER BY key",
+                        {profile_.id});
+  json::Value cur = settings::defaults(profile_);
   for (int i = 0; i < r.rows(); ++i) {
     const std::string key = r.at(i, 0);
+    if (settings::model_key(key) != !r.at(i, 2).empty()) continue;  // a row of the wrong scope
     try {
       json::Value patch = json::Object{};
       patch.set(key, json::parse(r.at(i, 1)));
-      cur = settings::merge(cur, patch);
+      cur = settings::merge(cur, patch, profile_);
     } catch (const std::exception& e) {
       log::warn("settings: ignoring stored {}: {}", key, e.what());
     }
@@ -254,17 +277,22 @@ json::Value SettingsStore::get() const {
   return current_;
 }
 
+json::Value SettingsStore::check(const json::Value& patch) const {
+  std::lock_guard lock(mu_);
+  return settings::merge(current_, patch, profile_);
+}
+
 json::Value SettingsStore::update(const json::Value& patch) {
   std::lock_guard lock(mu_);
-  json::Value after = settings::merge(current_, patch);
+  json::Value after = settings::merge(current_, patch, profile_);
   {
     db::PgConnection c(conninfo_);
     c.exec("BEGIN");
     try {
       for (const auto& [key, val] : patch.as_object()) {
-        c.exec("INSERT INTO settings (key, value) VALUES ($1, $2::jsonb) "
-               "ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
-               {key, json::dump(after.at(key))});
+        c.exec("INSERT INTO settings (profile, key, value) VALUES ($1, $2, $3::jsonb) "
+               "ON CONFLICT (profile, key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()",
+               {settings::model_key(key) ? profile_.id : std::string(), key, json::dump(after.at(key))});
       }
       c.exec("COMMIT");
     } catch (...) {

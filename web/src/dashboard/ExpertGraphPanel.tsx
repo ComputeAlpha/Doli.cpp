@@ -4,14 +4,15 @@ import { api } from "../api/client";
 import type { Scope } from "./DashboardPage";
 import { graphLayout } from "./forceLayout";
 import { useGl } from "./gl";
-import { EXPERTS } from "./gridModel";
+import type { Shape } from "../api/model";
 
-export function ExpertGraphPanel({ scope }: { scope: Scope }) {
+export function ExpertGraphPanel({ scope, shape }: { scope: Scope; shape: Shape }) {
+  const EXPERTS = shape.experts;
   const [layer, setLayer] = useState(8);
   const [pass, setPass] = useState(2);
   const [hover, setHover] = useState<number | null>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
-  const loops = layer >= 6 && layer <= 17;
+  const loops = shape.loop && layer >= 6 && layer <= 17;
   const q = useQuery({
     queryKey: ["analytics", "coactivation", scope, layer, loops ? pass : 0],
     queryFn: ({ signal }) => api("get", "/api/analytics/coactivation", { query: { ...scope, layer, pass: loops ? pass : 0, top: 200 }, signal }),
@@ -20,7 +21,7 @@ export function ExpertGraphPanel({ scope }: { scope: Scope }) {
   const data = q.data;
   const edges = useMemo(() => (data?.pairs ?? []).map((p) => [p[0]!, p[1]!, p[2]!] as [number, number, number]), [data]);
   const counts = useMemo(() => data?.experts ?? [], [data]);
-  const pos = useMemo(() => graphLayout(EXPERTS, edges, counts), [edges, counts]);
+  const pos = useMemo(() => graphLayout(EXPERTS, edges, counts), [EXPERTS, edges, counts]);
   const maxCount = Math.max(1, ...counts);
   const maxW = Math.max(1, ...edges.map((e) => e[2]));
   const neighbours = useMemo(() => {
@@ -99,7 +100,7 @@ export function ExpertGraphPanel({ scope }: { scope: Scope }) {
         <h2 className="section-title">Expert graph</h2>
         <label className="small muted">Layer{" "}
           <select className="input" aria-label="Layer" value={layer} onChange={(e) => setLayer(Number(e.target.value))}>
-            {Array.from({ length: 24 }, (_, l) => <option key={l} value={l}>{l}</option>)}
+            {Array.from({ length: shape.layers }, (_, l) => <option key={l} value={l}>{l}</option>)}
           </select>
         </label>
         {loops ? (

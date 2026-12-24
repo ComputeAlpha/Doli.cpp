@@ -8,7 +8,9 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
+import { encodeV2Frames } from "./frames2.ts";
 import type { Route } from "./library.ts";
+import { INKLING, modelInfo, PROFILES, profileSettings, QWEN4, qwen4Aggregates, qwen4Coactivation, qwen4System, type Profile } from "./profiles.ts";
 
 type Json = Record<string, unknown>;
 
@@ -19,13 +21,14 @@ export interface ControlCtx {
   jsonBody: (req: IncomingMessage) => Promise<Json>;
   send: (res: ServerResponse, status: number, body?: unknown) => void;
   error: (res: ServerResponse, status: number, code: string, message: string) => void;
+  /** The served model profile. */
+  profile?: Profile;
 }
 
 const now = () => new Date().toISOString();
 const clone = <T>(v: T): T => structuredClone(v);
 const isObj = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 type Leaf = [number, number, boolean] | string[] | "url" | "text" | "effort";
 // store/settings.cpp check_leaf: [lo, hi, integer] or an enum.
 const LEAVES: Record<string, Leaf> = {
@@ -48,8 +51,16 @@ const LEAVES: Record<string, Leaf> = {
 
 class BadRequest extends Error {}
 
-function checkLeaf(path: string, v: unknown) {
-  const rule = LEAVES[path];
+/** The model-dependent rules (server/store/settings.cpp check_leaf with the served profile). */
+function ruleFor(path: string, p: Profile): Leaf | undefined {
+  if (path === "context_mode") return p.modes.map((m) => m.name);
+  if (path === "kv_precision") return p.kv;
+  if (path === "vision.max_image_tokens") return [1, p.imageMax, true];
+  return LEAVES[path];
+}
+
+function checkLeaf(path: string, v: unknown, p: Profile) {
+  const rule = ruleFor(path, p);
   if (!rule) return;
   if (Array.isArray(rule) && typeof rule[0] === "number") {
     const [lo, hi, int] = rule as [number, number, boolean];
@@ -63,13 +74,13 @@ function checkLeaf(path: string, v: unknown) {
   } else if (rule === "text") {
     if (String(v).length > 1000) throw new BadRequest(`${path}: at most 1000 bytes`);
   } else if (rule === "effort") {
-    const ok = (typeof v === "string" && EFFORTS.includes(v)) || (typeof v === "number" && v >= 0 && v <= 0.99);
-    if (!ok) throw new BadRequest(`${path}: must be none, minimal, low, medium, high, xhigh, max or a number in [0, 0.99]`);
+    const ok = (typeof v === "string" && p.efforts.includes(v)) || (p.numeric && typeof v === "number" && v >= 0 && v <= 0.99);
+    if (!ok) throw new BadRequest(`${path}: must be ${p.efforts.join(", ")}${p.numeric ? " or a number in [0, 0.99]" : ""}`);
   }
 }
 
 /** Validates a patch against the current settings' shape, then merges it into a copy. */
-export function mergeSettings(cur: Json, patch: unknown, prefix = ""): Json {
+export function mergeSettings(cur: Json, patch: unknown, prefix = "", profile: Profile = PROFILES[INKLING]): Json {
   if (!isObj(patch)) throw new BadRequest(`${prefix || "settings"}: must be an object`);
   const out = clone(cur);
   for (const [k, val] of Object.entries(patch)) {
@@ -86,12 +97,12 @@ export function mergeSettings(cur: Json, patch: unknown, prefix = ""): Json {
       if (val !== null && typeof val !== "boolean") throw new BadRequest(`${path}: must be true, false or null`);
       out[k] = val;
     } else if (isObj(have)) {
-      out[k] = mergeSettings(have, val, path);
+      out[k] = mergeSettings(have, val, path, profile);
     } else {
       const want = typeof have;
       const effort = LEAVES[path] === "effort";
       if (!effort && typeof val !== want) throw new BadRequest(`${path}: must be ${want === "number" ? "a number" : `a ${want}`}`);
-      checkLeaf(path, val);
+      checkLeaf(path, val, profile);
       out[k] = val;
     }
   }
@@ -113,30 +124,43 @@ const SEED_PROMPTS = [
 
 export function createControl(ctx: ControlCtx) {
   const { rest, speed, jsonBody, send, error, fixturesDir } = ctx;
+  const profile = ctx.profile ?? PROFILES[INKLING];
+  const q4 = profile.id === QWEN4;
   const later = (ms: number, f: () => void) => setTimeout(f, ms * speed);
 
   // --- System ---
   const system = rest("system.json");
+  if (q4) qwen4System(system);
   const engines = system.engines as Record<string, Json>;
   const llm = system.llm as Json;
   const started = Date.now();
   let jobSeq = 100;
 
   // --- Settings ---
-  let settings = rest("settings.json");
+  let settings = profileSettings(profile, rest("settings.json"));
 
   // --- Prompts ---
   const prompts: Json[] = [];
   let promptSeq = 1;
   for (const [i, p] of SEED_PROMPTS.entries()) {
-    prompts.push({ id: promptSeq++, ...p, active: i === SEED_PROMPTS.length - 1, created_at: new Date(Date.now() - (2 - i) * 86400e3).toISOString() });
+    prompts.push({ id: promptSeq++, ...p, profile: null, active: i === SEED_PROMPTS.length - 1, created_at: new Date(Date.now() - (2 - i) * 86400e3).toISOString() });
   }
 
   // --- Runs ---
-  const runs: Json[] = (rest("runs.json").runs as Json[]).map(clone);
+  // The recorded runs are Inkling's; serving Qwen4, the odd ones stand for Qwen4 runs (256k, its efforts).
+  const runs: Json[] = (rest("runs.json").runs as Json[]).map((r) => {
+    const x: Json = { ...clone(r), model_id: INKLING, source: "web" };
+    if (q4 && (r.id as number) % 2 === 1) {
+      const eff = x.reasoning_effort as string | null;
+      Object.assign(x, { model_id: QWEN4, context_mode: "256k", plan_id: null, reasoning_effort: eff === "none" ? "off" : eff && !profile.efforts.includes(eff) ? "high" : eff });
+    }
+    if ((r.id as number) === 5) x.source = "api";
+    return x;
+  });
   const detailTemplate = rest("run.json");
   let runSeq = Math.max(...runs.map((r) => r.id as number)) + 1;
   const replaysOf = new Map<number, number[]>();
+  const v2Cache = new Map<number, ArrayBuffer>();
   const runDetail = (s: Json): Json => {
     const d = clone(detailTemplate);
     const t = d.timings as Json;
@@ -147,7 +171,8 @@ export function createControl(ctx: ControlCtx) {
       context_mode: s.context_mode, reasoning_effort: s.reasoning_effort, stop_reason: s.stop_reason, prompt_tokens: s.prompt_tokens,
       output_tokens: s.output_tokens, reused_tokens: s.reused_tokens, frame_count: s.frame_count, error: s.error, created_at: s.created_at,
       trace_path: s.frame_count == null ? null : d.trace_path, message_id: s.kind === "chat" ? d.message_id : null,
-      replays: replaysOf.get(s.id as number) ?? [], aggregates: s.has_aggregates ? d.aggregates : null,
+      replays: replaysOf.get(s.id as number) ?? [], aggregates: s.has_aggregates ? (s.model_id === QWEN4 ? qwen4Aggregates(d.aggregates as Json) : d.aggregates) : null,
+      model_id: s.model_id ?? null, source: s.source ?? "web",
     });
     if (s.replay_result) t.replay = s.replay_result;
     return d;
@@ -155,7 +180,8 @@ export function createControl(ctx: ControlCtx) {
   const addRun = (fields: Json): Json => {
     const r: Json = {
       id: runSeq++, chat_id: null, kind: "chat", replay_of: null, engine_run_id: `mock-${Date.now()}`, engine_build: "",
-      plan_id: llm && (llm.plan as Json) ? `${settings.context_mode}-50b8902e` : null, context_mode: settings.context_mode,
+      plan_id: llm && (llm.plan as Json) ? `${String(settings.context_mode)}-50b8902e` : null, context_mode: settings.context_mode,
+      model_id: profile.id, source: "web",
       stop_reason: "stop", prompt_tokens: 342, output_tokens: 236, reused_tokens: 0, reasoning_effort: "low",
       decode_tps: 70 + Math.random() * 4, ttft_ms: 300 + Math.random() * 60, frame_count: 236, error: null,
       created_at: now(), has_aggregates: true, ...fields,
@@ -272,6 +298,7 @@ export function createControl(ctx: ControlCtx) {
       const s = clone(system);
       (s.server as Json).uptime_s = (Date.now() - started) / 1000;
       s.context_mode = settings.context_mode;
+      s.model = modelInfo(profile, settings.context_mode as string);
       s.storage = {
         runs_dir: "/home/doli/.local/state/doli/runs", runs_bytes: 1_843_200_000, run_dirs: 912, retention_days: 7,
         database_bytes: 96_468_992, measured_at: new Date(started).toISOString(),
@@ -298,15 +325,18 @@ export function createControl(ctx: ControlCtx) {
     }],
     ["POST", /^\/api\/system\/context-mode$/, async (req, res) => {
       const b = await jsonBody(req);
-      if (!["32k", "64k", "128k"].includes(b.mode as string)) return error(res, 400, "bad_request", "mode: 32k, 64k or 128k");
+      const mode = profile.modes.find((m) => m.name === b.mode);
+      if (!mode) return error(res, 400, "bad_request", `mode: ${profile.modes.map((m) => m.name).join(", ")}`);
       const t0 = Date.now();
-      const plan = llm.plan as Json;
+      const plan = llm.plan as Json | undefined;
       jobSeq++;
       later(2000, () => {
         settings = { ...settings, context_mode: b.mode, ...(b.drafter !== undefined ? { drafter: b.drafter } : {}) };
         llm.mode = b.mode;
+        llm.max_ctx = mode.max_ctx;
+        ((engines.llm!.hello ?? {}) as Json).mode = b.mode;
+        if (!plan) return send(res, 200, { ok: true, switch_ms: Date.now() - t0, type: null });
         plan.mode = b.mode;
-        llm.max_ctx = { "32k": 32768, "64k": 65536, "128k": 131072 }[b.mode as string];
         const core = plan.core as Json;
         core.kv_mib = { "32k": 889, "64k": 1778, "128k": 3556 }[b.mode as string];
         core.total_mib = (core.weights_mib as number) + (core.kv_mib as number) + (core.scratch_mib as number) + (core.head_mib as number);
@@ -320,7 +350,7 @@ export function createControl(ctx: ControlCtx) {
       const b = await jsonBody(req);
       let next: Json;
       try {
-        next = mergeSettings(settings, b);
+        next = mergeSettings(settings, b, "", profile);
       } catch (e) {
         return error(res, 400, "bad_request", (e as Error).message);
       }
@@ -343,7 +373,9 @@ export function createControl(ctx: ControlCtx) {
     }],
     ["POST", /^\/api\/prompts$/, async (req, res) => {
       const b = await jsonBody(req);
-      for (const k of Object.keys(b)) if (!["name", "body", "note", "activate"].includes(k)) return error(res, 400, "bad_request", `${k}: unknown field`);
+      for (const k of Object.keys(b)) if (!["name", "body", "note", "activate", "profile"].includes(k)) return error(res, 400, "bad_request", `${k}: unknown field`);
+      if (b.profile !== undefined && b.profile !== null && !Object.keys(PROFILES).includes(b.profile as string)) return error(res, 400, "bad_request", "profile: unknown model profile");
+      const vp = (b.profile as string | null | undefined) ?? null;
       if (typeof b.name !== "string" || !b.name || b.name.length > 100 || typeof b.body !== "string")
         return error(res, 400, "bad_request", "expected {name: non-empty string, body: string, note?: string, activate?: bool}");
       if (b.name === "tools") {
@@ -356,15 +388,15 @@ export function createControl(ctx: ControlCtx) {
         }
         if (!ok) return error(res, 400, "bad_request", "a 'tools' prompt body is a JSON object of tool name to description");
       }
-      if (b.activate) for (const p of prompts) if (p.name === b.name) p.active = false;
-      const p: Json = { id: promptSeq++, name: b.name, body: b.body, active: !!b.activate, note: (b.note as string | undefined) ?? "", created_at: now() };
+      if (b.activate) for (const p of prompts) if (p.name === b.name && (p.profile ?? null) === vp) p.active = false;
+      const p: Json = { id: promptSeq++, name: b.name, body: b.body, profile: vp, active: !!b.activate, note: (b.note as string | undefined) ?? "", created_at: now() };
       prompts.push(p);
       send(res, 201, p);
     }],
     ["POST", /^\/api\/prompts\/(\d+)\/activate$/, (_q, res, m) => {
       const p = prompts.find((x) => x.id === Number(m[1]));
       if (!p) return error(res, 404, "not_found", "prompt version not found");
-      for (const x of prompts) if (x.name === p.name) x.active = x === p;
+      for (const x of prompts) if (x.name === p.name && (x.profile ?? null) === (p.profile ?? null)) x.active = x === p;
       send(res, 200, p);
     }],
 
@@ -376,8 +408,8 @@ export function createControl(ctx: ControlCtx) {
       const configs = (b.configs ?? []) as Json[];
       if (configs.length > 4) return error(res, 400, "bad_request", "configs: at most 4");
       for (const c of configs) {
-        if (c.kv_precision !== undefined && !["auto", "f16", "q8_0"].includes(c.kv_precision as string)) return error(res, 400, "bad_request", "configs.kv_precision: auto, f16 or q8_0");
-        if (c.context_mode !== undefined && !["32k", "64k", "128k"].includes(c.context_mode as string)) return error(res, 400, "bad_request", "configs.context_mode: 32k, 64k or 128k");
+        if (c.kv_precision !== undefined && !profile.kv.includes(c.kv_precision as string)) return error(res, 400, "bad_request", `configs.kv_precision: ${profile.kv.join(", ")}`);
+        if (c.context_mode !== undefined && !profile.modes.some((m) => m.name === c.context_mode)) return error(res, 400, "bad_request", `configs.context_mode: ${profile.modes.map((m) => m.name).join(", ")}`);
       }
       for (const n of (b.cases ?? []) as string[]) if (!cases.some((c) => c.name === n)) return error(res, 400, "bad_request", `unknown case ${n}`);
       send(res, 202, { id: startEval(b) });
@@ -411,6 +443,13 @@ export function createControl(ctx: ControlCtx) {
       // The recorded visit, relabelled for the visit asked for, so each layer and pass looks different.
       const rec = rest("analytics-coactivation.json");
       const q = url.searchParams;
+      if (q4) {
+        // Qwen4: one visit per layer, pass 0.
+        const v = q.get("visit") ?? q.get("layer");
+        const layer = Number(v);
+        if (v === null || !(layer >= 0 && layer <= 39) || Number(q.get("pass") ?? 0) !== 0) return error(res, 400, "bad_request", "give visit or layer (0-39), pass 0");
+        return send(res, 200, qwen4Coactivation(layer, Number(q.get("top") ?? 200)));
+      }
       let visit: number;
       if (q.get("visit") !== null) visit = Number(q.get("visit"));
       else if (q.get("layer") !== null) {
@@ -433,6 +472,18 @@ export function createControl(ctx: ControlCtx) {
       const s = runs.find((r) => r.id === Number(m[1]));
       if (!s) return error(res, 404, "not_found", "run not found");
       if (s.frame_count == null) return error(res, 404, "no_trace", "the run has no trace file");
+      if (s.model_id === QWEN4) {
+        const total = s.frame_count as number;
+        const start = Math.max(0, Math.min(Number(url.searchParams.get("start") ?? 0), total));
+        const count = Math.max(0, Math.min(Number(url.searchParams.get("count") ?? 16384), 16384, total - start));
+        const all = v2Cache.get(s.id as number) ?? encodeV2Frames(total, { seed: s.id as number, pos0: 400 });
+        v2Cache.set(s.id as number, all);
+        res.writeHead(200, {
+          "Content-Type": "application/octet-stream",
+          "X-Frame-Size": "2000", "X-Frame-Start": String(start), "X-Frame-Count": String(count), "X-Frame-Total": String(total), "X-Frame-Version": "2",
+        });
+        return res.end(Buffer.from(all.slice(start * 2000, (start + count) * 2000)));
+      }
       // The one recorded range, repeated to the run's length with positions renumbered.
       const idx = JSON.parse(readFileSync(path.join(fixturesDir, "frames", "index.json"), "utf8")) as Json;
       const bin = readFileSync(path.join(fixturesDir, "frames", idx.file as string));
@@ -474,5 +525,5 @@ export function createControl(ctx: ControlCtx) {
     }],
   ];
 
-  return { routes, addRun, settings: () => settings };
+  return { routes, addRun, settings: () => settings, profile };
 }

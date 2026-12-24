@@ -9,6 +9,7 @@ doli_add_module(backend_cuda
     kernels.cu
     matmul.cu
     smoke.cu
+    vision_cuda.cu
   DEPS
     doli::common
     doli::gguf

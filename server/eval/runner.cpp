@@ -8,6 +8,7 @@
 
 #include "common/log.h"
 #include "gen/chat_turn.h"
+#include "gen/model_info.h"
 #include "gen/control_jobs.h"
 #include "gen/queue.h"
 #include "gen/serving.h"
@@ -72,8 +73,9 @@ double mean(const std::vector<double>& v) {
 
 json::Value num_or_null(double v) { return v < 0 ? json::Value() : json::Value(v); }
 
+// Context length a mode name spells ("32k", "256k", "1m"), 0 if none.
 std::int64_t mode_ctx(const std::string& m) {
-  return m == "32k" ? 32768 : m == "64k" ? 65536 : m == "128k" ? 131072 : 0;
+  return ModelInfo::from_profile(ModelProfile{}).ctx_of(m);
 }
 
 }  // namespace
@@ -90,7 +92,7 @@ json::Value RunRequest::to_json() const {
   return v;
 }
 
-RunRequest parse_request(const json::Value& body, const EvalSet& set) {
+RunRequest parse_request(const json::Value& body, const EvalSet& set, const ModelProfile& model) {
   RunRequest r;
   if (!body.is_object()) throw std::invalid_argument("body: an object");
   std::set<std::string> cats, names;
@@ -112,12 +114,17 @@ RunRequest parse_request(const json::Value& body, const EvalSet& set) {
       for (const auto& c : v.as_array()) {
         if (!c.is_object()) throw std::invalid_argument("configs: objects");
         for (const auto& [ck, cv] : c.as_object()) {
+          auto listed = [](const std::vector<std::string>& values) {
+            std::string out;
+            for (const auto& x : values) out += (out.empty() ? "" : ", ") + x;
+            return out;
+          };
           if (ck == "kv_precision") {
-            if (!cv.is_string() || (cv.as_string() != "auto" && cv.as_string() != "f16" && cv.as_string() != "q8_0"))
-              throw std::invalid_argument("configs.kv_precision: auto, f16 or q8_0");
+            if (!cv.is_string() || std::find(model.kv.begin(), model.kv.end(), cv.as_string()) == model.kv.end())
+              throw std::invalid_argument("configs.kv_precision: " + listed(model.kv) + " (" + model.id + ")");
           } else if (ck == "context_mode") {
-            if (!cv.is_string() || mode_ctx(cv.as_string()) == 0)
-              throw std::invalid_argument("configs.context_mode: 32k, 64k or 128k");
+            if (!cv.is_string() || !model.has_mode(cv.as_string()))
+              throw std::invalid_argument("configs.context_mode: " + listed(model.modes) + " (" + model.id + ")");
           } else {
             throw std::invalid_argument("configs: unknown field " + ck);
           }
@@ -206,8 +213,9 @@ std::int64_t EvalRunner::start(const RunRequest& r) {
   if (running_) throw std::runtime_error("an evaluation run is already running");
   if (thread_.joinable()) thread_.join();
   db::PgConnection c(conninfo_);
-  const auto id = std::stoll(c.exec("INSERT INTO eval_runs (request, set_version) VALUES ($1::jsonb, $2) RETURNING id",
-                                    Params{json::dump(r.to_json()), set_.version})
+  const auto id = std::stoll(c.exec("INSERT INTO eval_runs (request, set_version, model_id) VALUES ($1::jsonb, $2, $3) "
+                                    "RETURNING id",
+                                    Params{json::dump(r.to_json()), set_.version, s_.config.model})
                                  .at(0, 0));
   running_ = true;
   cancel_ = false;

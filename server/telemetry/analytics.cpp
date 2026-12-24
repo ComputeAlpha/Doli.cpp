@@ -20,6 +20,8 @@ constexpr int kUsed = tel::kExpertsUsed;
 constexpr int kCore = tel::kCoreLayers;
 constexpr int kStages = tel::kNumStages;
 constexpr const char* kStageNames[kStages] = {"prefix", "pass1", "pass2", "pass3", "suffix", "head", "sample"};
+constexpr const char* kStageNamesV2[kStages] = {"stage1", "stage2", "head", "cpu_experts", "mtp_draft", "reserved",
+                                                "sample"};
 // Classes that get their own histogram (control tokens are folded into "all").
 constexpr TokenClass kHistClasses[] = {TokenClass::kReasoning, TokenClass::kAnswer, TokenClass::kToolCall};
 
@@ -167,8 +169,9 @@ std::vector<tel::TokenFrame> read_frames(const std::filesystem::path& path) {
 
 // --- Per-run aggregates -------------------------------------------------------
 
-RunAggregates aggregate_run(const std::vector<tel::TokenFrame>& frames,
-                            const std::vector<TokenClass>& classes) {
+namespace {
+
+RunAggregates aggregate_v1(const std::vector<tel::TokenFrame>& frames, const std::vector<TokenClass>& classes) {
   const std::size_t hist_size = static_cast<std::size_t>(kVisits) * kExperts;
   std::map<TokenClass, std::vector<std::int64_t>> hist;
   std::vector<std::int64_t> all(hist_size, 0);
@@ -265,6 +268,7 @@ RunAggregates aggregate_run(const std::vector<tel::TokenFrame>& frames,
   out.expert_hist = eh;
 
   json::Value ls = json::Object{};
+  ls.set("frame_version", 1);
   ls.set("frames", n);
   ls.set("tier_b_frames", tier_b);
   ls.set("router_entropy", mean_json(entropy));
@@ -324,16 +328,191 @@ RunAggregates aggregate_run(const std::vector<tel::TokenFrame>& frames,
   return out;
 }
 
+// Version 2 (Qwen4-35B-A3B): 40 visits, one per layer; no loop. Tier hits
+// (experts of the top-8 resident in VRAM or not) and QSA statistics take the
+// loop's place in loop_stats.
+RunAggregates aggregate_v2(const std::vector<tel::TokenFrame>& frames, const std::vector<TokenClass>& classes) {
+  constexpr int V = tel::kQwen4Visits, E = kExpertsQwen4, Q = tel::kQsaLayers, H = tel::kQsaHeads,
+                B = tel::kQsaDistBins;
+  const std::size_t hist_size = static_cast<std::size_t>(V) * E;
+  std::map<TokenClass, std::vector<std::int64_t>> hist;
+  std::vector<std::int64_t> all(hist_size, 0);
+  std::map<TokenClass, std::int64_t> class_tokens;
+  MeanVec entropy(V), resid(V), cold(V), host_rows(Q), attn(static_cast<std::size_t>(Q) * H),
+      select(static_cast<std::size_t>(Q) * B);
+  std::map<TokenClass, MeanVec> cold_cls;
+  std::array<double, kStages> stage_sum{};
+  double hop_sum = 0, round_sum = 0, kv_vram_sum = 0, kv_host_sum = 0;
+  std::int64_t rounds = 0, spec_rounds = 0, drafted = 0, accepted = 0, t2_sum = 0, kv_host_max = 0, tier_b = 0;
+  std::int64_t cold_total = 0;
+
+  for (std::size_t k = 0; k < frames.size(); ++k) {
+    const tel::TokenFrameV2 f = tel::as_v2(frames[k]);
+    const TokenClass c = frame_class(classes, k);
+    ++class_tokens[c];
+    auto& h = hist[c];
+    if (h.empty()) h.assign(hist_size, 0);
+    float ent[V], cv[V];
+    for (int v = 0; v < V; ++v) {
+      for (int e = 0; e < kUsed; ++e) {
+        const int x = f.expert[v][e];
+        const std::size_t i = static_cast<std::size_t>(v) * E + static_cast<std::size_t>(x);
+        ++all[i];
+        ++h[i];
+      }
+      ent[v] = tel::half_to_float(f.router_entropy[v]);
+      cv[v] = static_cast<float>(f.cold[v]);
+      cold_total += f.cold[v];
+    }
+    entropy.add(ent);
+    cold.add(cv);
+    cold_cls.try_emplace(c, V).first->second.add(cv);
+    float hr[Q];
+    for (int q = 0; q < Q; ++q) hr[q] = static_cast<float>(f.qsa_host_rows[q]);
+    host_rows.add(hr);
+    if (f.flags & tel::kTierB) {
+      ++tier_b;
+      resid.add(f.resid_norm);
+      float a[Q * H], sel[Q * B];
+      for (int q = 0; q < Q; ++q) {
+        for (int hd = 0; hd < H; ++hd) a[q * H + hd] = tel::half_to_float(f.attn_entropy[q][hd]);
+        for (int b = 0; b < B; ++b) sel[q * B + b] = tel::half_to_float(f.qsa_select[q][b]);
+      }
+      attn.add(a);
+      select.add(sel);
+      kv_vram_sum += static_cast<double>(f.kv_rows_vram);
+      kv_host_sum += static_cast<double>(f.kv_rows_host);
+    }
+    if (f.mtp_row == 0) {
+      ++rounds;
+      for (int st = 0; st < kStages; ++st) stage_sum[static_cast<std::size_t>(st)] += f.stage_ms[st];
+      hop_sum += f.hop_ms[0];
+      round_sum += f.round_ms;
+      if (f.mtp_len > 0) {
+        ++spec_rounds;
+        drafted += f.mtp_len;
+        accepted += f.mtp_accepted;
+      }
+    }
+    t2_sum += f.t2_layers;
+    kv_host_max = std::max<std::int64_t>(kv_host_max, f.kv_host_blocks);
+  }
+
+  const auto n = static_cast<std::int64_t>(frames.size());
+  const double dn = n > 0 ? static_cast<double>(n) : 1.0;
+  RunAggregates out;
+
+  json::Value eh = json::Object{};
+  eh.set("visits", V);
+  eh.set("experts", E);
+  json::Value tokens = json::Object{};
+  tokens.set("all", n);
+  json::Value cls = json::Object{};
+  cls.set("all", int_array(all));
+  for (const TokenClass c : kHistClasses) {
+    const auto it = hist.find(c);
+    if (it == hist.end()) continue;
+    cls.set(to_string(c), int_array(it->second));
+    tokens.set(to_string(c), class_tokens[c]);
+  }
+  eh.set("tokens", tokens);
+  eh.set("classes", cls);
+  out.expert_hist = eh;
+
+  json::Value ls = json::Object{};
+  ls.set("frame_version", 2);
+  ls.set("frames", n);
+  ls.set("tier_b_frames", tier_b);
+  ls.set("router_entropy", mean_json(entropy));
+  ls.set("resid_norm", mean_json(resid));
+  // Tier hits per token (qwen4_spec 11): routed experts found in VRAM.
+  json::Value tiers = json::Object{};
+  tiers.set("cold_per_visit", mean_json(cold));
+  const double slots = static_cast<double>(n) * V * kUsed;
+  tiers.set("vram_share", n > 0 ? 1.0 - static_cast<double>(cold_total) / slots : 0.0);
+  tiers.set("cold_per_token", static_cast<double>(cold_total) / dn);
+  json::Value tc = json::Object{};
+  for (const TokenClass c : kHistClasses) {
+    const auto it = cold_cls.find(c);
+    if (it == cold_cls.end()) continue;
+    json::Value x = json::Object{};
+    x.set("frames", it->second.n);
+    x.set("cold_per_visit", mean_json(it->second));
+    tc.set(to_string(c), x);
+  }
+  tiers.set("classes", tc);
+  ls.set("tiers", tiers);
+  // QSA: selection by distance, attention entropy, rows read from host RAM.
+  json::Value qsa = json::Object{};
+  qsa.set("layers", Q);
+  qsa.set("heads", H);
+  qsa.set("bins", json::Value(json::Array{json::Value("4k"), json::Value("32k"), json::Value("256k"),
+                                          json::Value("beyond")}));
+  qsa.set("select", mean_json(select));        // Q x B, row-major
+  qsa.set("attn_entropy", mean_json(attn));    // Q x H, row-major
+  qsa.set("host_rows", mean_json(host_rows));  // per layer, per token
+  qsa.set("kv_rows_vram", tier_b > 0 ? kv_vram_sum / static_cast<double>(tier_b) : 0.0);
+  qsa.set("kv_rows_host", tier_b > 0 ? kv_host_sum / static_cast<double>(tier_b) : 0.0);
+  ls.set("qsa", qsa);
+  out.loop_stats = ls;
+
+  json::Value tp = json::Object{};
+  tp.set("tokens", n);
+  tp.set("rounds", rounds);
+  json::Value per_token = json::Object{};
+  double total = hop_sum;
+  for (int st = 0; st < kStages; ++st) {
+    if (st == tel::kReserved5) continue;
+    total += stage_sum[static_cast<std::size_t>(st)];
+    per_token.set(kStageNamesV2[st], stage_sum[static_cast<std::size_t>(st)] / dn);
+  }
+  per_token.set("hop_stage12", hop_sum / dn);
+  tp.set("ms_per_token", per_token);
+  tp.set("stage_ms_total", total);
+  tp.set("round_ms_total", round_sum);
+  tp.set("wall_ms_per_token", round_sum / dn);
+  json::Value spec = json::Object{};
+  spec.set("rounds", spec_rounds);
+  spec.set("drafted", drafted);
+  spec.set("accepted", accepted);
+  tp.set("speculative", spec);
+  json::Value spill = json::Object{};
+  spill.set("t2_layers_mean", static_cast<double>(t2_sum) / dn);
+  spill.set("kv_host_blocks_max", kv_host_max);
+  spill.set("cold_experts_per_token", static_cast<double>(cold_total) / dn);
+  tp.set("spill", spill);
+  out.throughput_breakdown = tp;
+  return out;
+}
+
+}  // namespace
+
+RunAggregates aggregate_run(const std::vector<tel::TokenFrame>& frames, const std::vector<TokenClass>& classes) {
+  if (!frames.empty() && frames.front().version == tel::kFrameVersion2) return aggregate_v2(frames, classes);
+  return aggregate_v1(frames, classes);
+}
+
 // --- Merging across runs ------------------------------------------------------
 
 json::Value merge_expert_hist(const std::vector<json::Value>& rows) {
-  const std::size_t hist_size = static_cast<std::size_t>(kVisits) * kExperts;
+  // The shape of the first run's histogram (48 x 128 for Inkling, 40 x 256
+  // for Qwen4); runs of another shape are left out.
+  std::int64_t visits = kVisits, experts = kExperts;
+  for (const auto& r : rows) {
+    if (r.find("classes")) {
+      visits = int_or(r, "visits", kVisits);
+      experts = int_or(r, "experts", kExperts);
+      break;
+    }
+  }
+  const std::size_t hist_size = static_cast<std::size_t>(visits * experts);
   std::map<std::string, std::vector<std::int64_t>> sums;
   std::map<std::string, std::int64_t> tokens;
   std::int64_t runs = 0;
   for (const auto& r : rows) {
     const json::Value* cls = r.find("classes");
     if (!cls || !cls->is_object()) continue;
+    if (int_or(r, "visits", kVisits) != visits || int_or(r, "experts", kExperts) != experts) continue;
     ++runs;
     for (const auto& [name, arr] : cls->as_object()) {
       if (!arr.is_array() || arr.size() != hist_size) continue;
@@ -348,8 +527,8 @@ json::Value merge_expert_hist(const std::vector<json::Value>& rows) {
   }
   json::Value out = json::Object{};
   out.set("runs", runs);
-  out.set("visits", kVisits);
-  out.set("experts", kExperts);
+  out.set("visits", visits);
+  out.set("experts", experts);
   json::Value t = json::Object{};
   for (const auto& [k, v] : tokens) t.set(k, v);
   out.set("tokens", t);
@@ -398,9 +577,33 @@ json::Value merge_loop_stats(const std::vector<json::Value>& rows) {
   std::map<std::string, std::pair<WeightedVec, WeightedVec>> cls;
   std::map<std::string, std::int64_t> cls_frames;
   std::int64_t frames = 0, tier_b = 0;
+  // Version 2 (Qwen4): tier hits and QSA statistics.
+  const std::int64_t version = rows.empty() ? 1 : int_or(rows.front(), "frame_version", 1);
+  WeightedVec cold, host_rows, select, attn;
+  std::map<std::string, WeightedVec> cold_cls;
+  std::map<std::string, std::int64_t> cold_cls_frames;
+  double vram_share = 0, cold_tok = 0, kv_vram = 0, kv_host = 0;
   for (const auto& r : rows) {
+    if (int_or(r, "frame_version", 1) != version) continue;  // another model's runs
     const auto n = static_cast<double>(int_or(r, "frames"));
     const auto nb = static_cast<double>(int_or(r, "tier_b_frames"));
+    if (version == 2) {
+      cold.add(path(r, {"tiers", "cold_per_visit"}), n);
+      if (const json::Value* v = path(r, {"tiers", "vram_share"}); v && v->is_number()) vram_share += v->as_double() * n;
+      if (const json::Value* v = path(r, {"tiers", "cold_per_token"}); v && v->is_number()) cold_tok += v->as_double() * n;
+      if (const json::Value* c = path(r, {"tiers", "classes"}); c && c->is_object()) {
+        for (const auto& [name, x] : c->as_object()) {
+          const auto w = static_cast<double>(int_or(x, "frames"));
+          cold_cls[name].add(x.find("cold_per_visit"), w);
+          cold_cls_frames[name] += int_or(x, "frames");
+        }
+      }
+      host_rows.add(path(r, {"qsa", "host_rows"}), n);
+      select.add(path(r, {"qsa", "select"}), nb);
+      attn.add(path(r, {"qsa", "attn_entropy"}), nb);
+      if (const json::Value* v = path(r, {"qsa", "kv_rows_vram"}); v && v->is_number()) kv_vram += v->as_double() * nb;
+      if (const json::Value* v = path(r, {"qsa", "kv_rows_host"}); v && v->is_number()) kv_host += v->as_double() * nb;
+    }
     frames += int_or(r, "frames");
     tier_b += int_or(r, "tier_b_frames");
     entropy.add(r.find("router_entropy"), n);
@@ -420,11 +623,41 @@ json::Value merge_loop_stats(const std::vector<json::Value>& rows) {
     }
   }
   json::Value out = json::Object{};
+  out.set("frame_version", version);
   out.set("runs", static_cast<std::int64_t>(rows.size()));
   out.set("frames", frames);
   out.set("tier_b_frames", tier_b);
   out.set("router_entropy", entropy.json());
   out.set("resid_norm", resid.json());
+  if (version == 2) {
+    const double dn = frames > 0 ? static_cast<double>(frames) : 1.0;
+    const double db = tier_b > 0 ? static_cast<double>(tier_b) : 1.0;
+    json::Value tiers = json::Object{};
+    tiers.set("cold_per_visit", cold.json());
+    tiers.set("vram_share", vram_share / dn);
+    tiers.set("cold_per_token", cold_tok / dn);
+    json::Value tc = json::Object{};
+    for (const auto& [name, w] : cold_cls) {
+      json::Value x = json::Object{};
+      x.set("frames", cold_cls_frames[name]);
+      x.set("cold_per_visit", w.json());
+      tc.set(name, x);
+    }
+    tiers.set("classes", tc);
+    out.set("tiers", tiers);
+    json::Value qsa = json::Object{};
+    qsa.set("layers", tel::kQsaLayers);
+    qsa.set("heads", tel::kQsaHeads);
+    qsa.set("bins", json::Value(json::Array{json::Value("4k"), json::Value("32k"), json::Value("256k"),
+                                            json::Value("beyond")}));
+    qsa.set("select", select.json());
+    qsa.set("attn_entropy", attn.json());
+    qsa.set("host_rows", host_rows.json());
+    qsa.set("kv_rows_vram", kv_vram / db);
+    qsa.set("kv_rows_host", kv_host / db);
+    out.set("qsa", qsa);
+    return out;
+  }
   json::Value ld = json::Object{};
   ld.set("pass12", d12.json());
   ld.set("pass23", d23.json());
@@ -509,9 +742,10 @@ json::Value merge_throughput(const std::vector<json::Value>& rows) {
 // --- Co-activation --------------------------------------------------------------
 
 json::Value coactivation(const std::vector<std::filesystem::path>& traces, int visit, int top) {
-  if (visit < 0 || visit >= kVisits) throw TraceError("visit must be in [0, 47]");
-  std::vector<std::int64_t> pairs(static_cast<std::size_t>(kExperts) * kExperts, 0);
-  std::vector<std::int64_t> per_expert(kExperts, 0);
+  // The first frame read fixes the layout (frame version); frames of the
+  // other version are skipped.
+  int version = 0, visits = kVisits, n_experts = kExperts;
+  std::vector<std::int64_t> pairs, per_expert;
   std::int64_t frames = 0;
   for (const auto& p : traces) {
     std::vector<tel::TokenFrame> fs;
@@ -521,18 +755,33 @@ json::Value coactivation(const std::vector<std::filesystem::path>& traces, int v
       continue;  // a deleted or unreadable trace is skipped
     }
     for (const auto& f : fs) {
+      if (version == 0) {
+        version = f.version;
+        visits = version == tel::kFrameVersion2 ? tel::kQwen4Visits : kVisits;
+        n_experts = version == tel::kFrameVersion2 ? kExpertsQwen4 : kExperts;
+        if (visit < 0 || visit >= visits) throw TraceError("visit must be in [0, " + std::to_string(visits - 1) + "]");
+        pairs.assign(static_cast<std::size_t>(n_experts) * static_cast<std::size_t>(n_experts), 0);
+        per_expert.assign(static_cast<std::size_t>(n_experts), 0);
+      }
+      if (f.version != version) continue;
       ++frames;
-      const auto* e = f.expert[visit];
+      std::uint8_t e[kUsed];
+      if (version == tel::kFrameVersion2) std::memcpy(e, tel::as_v2(f).expert[visit], kUsed);
+      else std::memcpy(e, f.expert[visit], kUsed);
       for (int a = 0; a < kUsed; ++a) {
-        if (e[a] >= kExperts) continue;
+        if (e[a] >= n_experts) continue;
         ++per_expert[e[a]];
         for (int b = a + 1; b < kUsed; ++b) {
-          if (e[b] >= kExperts) continue;
+          if (e[b] >= n_experts) continue;
           const int lo = std::min(e[a], e[b]), hi = std::max(e[a], e[b]);
-          ++pairs[static_cast<std::size_t>(lo) * kExperts + static_cast<std::size_t>(hi)];
+          ++pairs[static_cast<std::size_t>(lo) * static_cast<std::size_t>(n_experts) + static_cast<std::size_t>(hi)];
         }
       }
     }
+  }
+  if (version == 0) {
+    if (visit < 0 || visit >= kVisits) throw TraceError("visit must be in [0, 47]");
+    per_expert.assign(kExperts, 0);
   }
   std::vector<std::pair<std::int64_t, int>> nz;
   for (std::size_t i = 0; i < pairs.size(); ++i)
@@ -542,8 +791,8 @@ json::Value coactivation(const std::vector<std::filesystem::path>& traces, int v
   });
   if (top > 0 && nz.size() > static_cast<std::size_t>(top)) nz.resize(static_cast<std::size_t>(top));
   json::Value out = json::Object{};
-  int layer = 0, pass = 0;
-  visit_layer(visit, layer, pass);
+  int layer = visit, pass = 0;
+  if (version != tel::kFrameVersion2) visit_layer(visit, layer, pass);
   out.set("visit", visit);
   out.set("layer", layer);
   out.set("pass", pass);
@@ -553,8 +802,8 @@ json::Value coactivation(const std::vector<std::filesystem::path>& traces, int v
   json::Array ps;
   for (const auto& [count, idx] : nz) {
     json::Array t;
-    t.emplace_back(idx / kExperts);
-    t.emplace_back(idx % kExperts);
+    t.emplace_back(idx / n_experts);
+    t.emplace_back(idx % n_experts);
     t.emplace_back(count);
     ps.emplace_back(std::move(t));
   }

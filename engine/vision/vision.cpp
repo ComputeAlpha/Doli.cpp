@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <fstream>
+#include <iostream>
 
 #include <immintrin.h>
 
@@ -13,6 +14,10 @@
 #include "backend/cpu/simd.h"
 #include "backend/cpu/thread_pool.h"
 #include "gguf/gguf.h"
+
+#ifdef DOLI_WITH_CUDA
+#include "backend/cuda/vision_cuda.h"
+#endif
 
 namespace doli::vision {
 
@@ -373,6 +378,10 @@ struct Encoder::Impl {
   const float *post_w = nullptr, *post_b = nullptr;
   std::vector<QwenLayer> qlayers;
   const float* gelu_tab = nullptr;
+#ifdef DOLI_WITH_CUDA
+  std::unique_ptr<cuda::QwenVisionTower> gpu;
+#endif
+  bool last_gpu = false;
 
   std::vector<float> h, x, q, k, v, kt, vt, att, f, merged;
   QuantizedActs qa;
@@ -405,11 +414,30 @@ struct Encoder::Impl {
   Encoded encode_qwen(const Image& im);
   std::array<int, 2> qwen_size(int width, int height) const;
   static void load_qwen(Impl& I, const gguf::GgufFile& f, const Options& opt);
+  void init_gpu(const Options& o);
 };
 
 Encoder::Encoder() : impl_(std::make_unique<Impl>()) {}
 Encoder::~Encoder() = default;
 const Config& Encoder::config() const noexcept { return impl_->c; }
+bool Encoder::last_on_gpu() const noexcept { return impl_->last_gpu; }
+std::size_t Encoder::gpu_workspace_bytes(int width, int height) const {
+#ifdef DOLI_WITH_CUDA
+  if (impl_->gpu) {
+    const auto g = grid(width, height);
+    return impl_->gpu->device_bytes(i64{4} * g[0] * g[1]);
+  }
+#endif
+  (void)width;
+  (void)height;
+  return 0;
+}
+int Encoder::gpu_device() const noexcept {
+#ifdef DOLI_WITH_CUDA
+  if (impl_->gpu) return impl_->gpu->device();
+#endif
+  return -1;
+}
 
 std::unique_ptr<Encoder> Encoder::load(const std::filesystem::path& path, const Options& opt) {
   auto file = std::make_unique<gguf::GgufFile>(gguf::GgufFile::open(path));
@@ -430,6 +458,7 @@ std::unique_ptr<Encoder> Encoder::load(const std::filesystem::path& path, const 
     I.opt = opt;
     I.pool = std::make_unique<cpu::ThreadPool>(opt.n_threads);
     I.file = std::move(file);
+    I.init_gpu(opt);
     return enc;
   }
   c.n_layer = static_cast<int>(f.require_int("clip.vision.block_count"));
@@ -579,6 +608,72 @@ void Encoder::Impl::load_qwen(Impl& I, const gguf::GgufFile& f, const Options& o
   I.mm1 = linear(f, "mm.0", c.n_mm, c.n_mm, true, opt.precision);
   I.mm2 = linear(f, "mm.2", c.n_mm, c.n_out, true, opt.precision);
   I.gelu_tab = gelu_f16_table();
+}
+
+// The CUDA tower over the same mapped tensors; on any failure the encoder
+// stays on the CPU.
+void Encoder::Impl::init_gpu(const Options& o) {
+  if (o.gpu_device < 0) return;
+#ifdef DOLI_WITH_CUDA
+  if (o.precision != Precision::kF32) return;
+  try {
+    auto f16 = [](const Linear& L) {
+      if (L.w.type != GgmlType::F16) throw VisionError("the CUDA path needs F16 matrices");
+      return reinterpret_cast<const std::uint16_t*>(L.w.data);
+    };
+    const auto& gf = *file;
+    const i64 K = i64{3} * c.patch * c.patch;
+    const Weight w0 = weight(gf, "v.patch_embd.weight", K, c.n_embd);
+    const Weight w1 = weight(gf, "v.patch_embd.weight.1", K, c.n_embd);
+    if (w0.type != GgmlType::F16 || w1.type != GgmlType::F16) throw VisionError("the CUDA path needs F16 matrices");
+    cuda::QwenVisionWeights w;
+    w.n_layer = c.n_layer;
+    w.n_embd = c.n_embd;
+    w.n_head = c.n_head;
+    w.head_dim = c.head_dim;
+    w.n_ff = c.n_ff;
+    w.patch = c.patch;
+    w.pos_side = c.pos_side;
+    w.n_mm = c.n_mm;
+    w.n_out = c.n_out;
+    w.eps = c.eps;
+    w.rope_theta = c.rope_theta;
+    w.patch_w0 = reinterpret_cast<const std::uint16_t*>(w0.data);
+    w.patch_w1 = reinterpret_cast<const std::uint16_t*>(w1.data);
+    w.patch_b = patch_bias;
+    w.pos = pos;
+    for (const QwenLayer& L : qlayers) {
+      cuda::QwenVisionWeights::Layer g;
+      g.ln1_w = L.ln1_w;
+      g.ln1_b = L.ln1_b;
+      g.ln2_w = L.ln2_w;
+      g.ln2_b = L.ln2_b;
+      g.qkv_w = f16(L.qkv);
+      g.o_w = f16(L.o);
+      g.up_w = f16(L.up);
+      g.down_w = f16(L.down);
+      g.qkv_b = L.qkv.bias;
+      g.o_b = L.o.bias;
+      g.up_b = L.up.bias;
+      g.down_b = L.down.bias;
+      w.layers.push_back(g);
+    }
+    w.post_w = post_w;
+    w.post_b = post_b;
+    w.mm0_w = f16(mm1);
+    w.mm2_w = f16(mm2);
+    w.mm0_b = mm1.bias;
+    w.mm2_b = mm2.bias;
+    w.gelu_table = gelu_tab;
+    gpu = std::make_unique<cuda::QwenVisionTower>(o.gpu_device, w);
+  } catch (const std::exception& e) {
+    std::cerr << "vision: no CUDA encoder on device " << o.gpu_device << " (" << e.what()
+              << "); encoding on the CPU\n";
+    gpu.reset();
+  }
+#else
+  std::cerr << "vision: this build has no CUDA; encoding on the CPU\n";
+#endif
 }
 
 std::array<int, 2> Encoder::Impl::qwen_size(int width, int height) const {
@@ -1108,6 +1203,23 @@ Encoded Encoder::Impl::encode_qwen(const Image& src) {
       }
     }
   });
+  last_gpu = false;
+#ifdef DOLI_WITH_CUDA
+  if (gpu) {
+    std::vector<std::uint16_t> half(patches.size());
+    pool->parallel_for(T, 64, [&](i64 a, i64 b, int) {
+      for (i64 i = a * K; i < b * K; ++i) half[sz(i)] = _cvtss_sh(patches[sz(i)], _MM_FROUND_TO_NEAREST_INT);
+    });
+    out.embd.resize(sz(out.n_tokens() * c.n_out));
+    try {
+      gpu->encode(half.data(), out.grid_w, out.grid_h, out.embd.data());
+      last_gpu = true;
+      return out;
+    } catch (const std::exception& e) {
+      std::cerr << "vision: CUDA encode failed (" << e.what() << "); encoding this image on the CPU\n";
+    }
+  }
+#endif
   h.resize(sz(T * E));
   x.resize(sz(T * E));
   q.resize(sz(T * E));

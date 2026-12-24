@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, type Schemas } from "../api/client";
+import { effortChoices, hasCap, imageMaxTokens, modeCtx, modeNames, nextMode as nextModeOf, useModel } from "../api/model";
 import { toast } from "../components/toasts";
 import { useLive, useLiveStore } from "../stores/live";
 import { chatTitle } from "./ChatList";
@@ -16,8 +17,6 @@ import { fromMessages, type TurnView } from "./turn";
 type Chat = Schemas["Chat"];
 type Passage = Schemas["Passage"];
 
-const MODES = ["32k", "64k", "128k"] as const;
-const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 function useNow(active: boolean, ms = 500) {
   const [now, setNow] = useState(() => Date.now());
@@ -46,6 +45,7 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
     queryKey: chatKeys.lastRun(chatId),
     queryFn: ({ signal }) => api("get", "/api/runs", { query: { chat_id: chatId, kind: "chat", limit: 1 }, signal }),
   });
+  const model = useModel();
   const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api("get", "/api/settings", { signal }), staleTime: 60_000 });
   const live = useStreams((s) => s.live[chatId]);
   const liveTps = useLiveStore((s) => (s.conn === "open" ? (s.stats?.tps ?? 0) : 0));
@@ -123,7 +123,9 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
   }
   const c: Chat | undefined = chat.data;
   const project = c?.project_id !== null && c?.project_id !== undefined ? projects.find((p) => p.id === c.project_id) : undefined;
-  const nextMode = c ? MODES[MODES.indexOf(c.context_mode) + 1] : undefined;
+  const modes = modeNames(model);
+  const efforts = effortChoices(model);
+  const nextMode = c ? nextModeOf(model, c.context_mode) : undefined;
   const webKey = settings.data?.web_search.api_key_set ?? true;
 
   return (
@@ -140,7 +142,8 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                 <label className="ctl">
                   <span className="muted small">Mode</span>
                   <select className="input" value={c.context_mode} disabled={streaming} onChange={(e) => patch.mutate({ context_mode: e.target.value as Chat["context_mode"] })} aria-label="Context mode">
-                    {MODES.map((m) => <option key={m} value={m}>{m}</option>)}
+                    {modes.map((m) => <option key={m} value={m}>{m}</option>)}
+                    {!modes.includes(c.context_mode) ? <option value={c.context_mode}>{c.context_mode} (another model's)</option> : null}
                   </select>
                 </label>
                 <label className="ctl">
@@ -148,12 +151,12 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                   <select
                     className="input"
                     value={typeof c.reasoning_effort === "string" ? c.reasoning_effort : "default"}
-                    onChange={(e) => patch.mutate({ reasoning_effort: e.target.value === "default" ? null : (e.target.value as (typeof EFFORTS)[number]) })}
+                    onChange={(e) => patch.mutate({ reasoning_effort: e.target.value === "default" ? null : (e.target.value as Schemas["Effort"]) })}
                     aria-label="Reasoning effort"
                   >
                     <option value="default">default</option>
-                    {EFFORTS.map((x) => <option key={x} value={x}>{x}</option>)}
-                    {c.reasoning_effort !== null && !EFFORTS.includes(c.reasoning_effort as (typeof EFFORTS)[number]) ? (
+                    {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
+                    {c.reasoning_effort !== null && !efforts.includes(String(c.reasoning_effort)) ? (
                       <option value={String(c.reasoning_effort)}>{String(c.reasoning_effort)}</option>
                     ) : null}
                   </select>
@@ -162,7 +165,7 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                   <input type="checkbox" checked={c.web_search_enabled} disabled={!webKey && !c.web_search_enabled} onChange={(e) => patch.mutate({ web_search_enabled: e.target.checked })} />
                   Web search
                 </label>
-                <ContextMeter used={used} mode={c.context_mode} />
+                <ContextMeter used={used} mode={c.context_mode} max={modeCtx(model, c.context_mode)} />
                 <span className="tps mono" title="Decode speed">{tps !== null ? `${tps.toFixed(1)} tok/s` : ""}</span>
                 <button className="btn ghost danger-hover" onClick={() => confirm(`Delete "${chatTitle(c)}" with its messages and runs?`) && del.mutate()} aria-label="Delete chat">Delete</button>
               </div>
@@ -181,7 +184,7 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                 h.kind === "summary" ? (
                   <SummaryBlock key={h.summary.key} content={h.summary.content} through={h.summary.through} />
                 ) : (
-                  <TurnBlock key={h.turn.key} turn={h.turn} />
+                  <TurnBlock key={h.turn.key} turn={h.turn} servedModel={model} />
                 ),
               )}
               {live && !history.some((h) => h.kind === "turn" && h.turn.user.id !== null && h.turn.user.id === live.turn.user.id) ? (
@@ -204,6 +207,9 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
               busy={streaming}
               disabled={c ? undefined : "Loading…"}
               imagesInChat={imagesInChat}
+              vision={hasCap(model, "vision")}
+              imageTokens={settings.data?.vision.max_image_tokens ?? imageMaxTokens(model)}
+              thinkHarder={hasCap(model, "reasoning") ? String(settings.data?.reasoning_effort.think_harder ?? "") : null}
               onSend={send}
               onCancel={() => void cancelTurn(chatId)}
             />

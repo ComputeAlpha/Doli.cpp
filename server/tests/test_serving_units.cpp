@@ -1,5 +1,5 @@
 // Unit tests for the serving core pieces that need neither a database nor
-// an engine: the output parser, images, settings, the generation queue and
+// an engine: structured output, model info, images, settings, the generation queue and
 // run analytics.
 
 #include <gtest/gtest.h>
@@ -12,7 +12,8 @@
 #include <thread>
 
 #include "chat/images.h"
-#include "chat/output_parser.h"
+#include "chat/structured.h"
+#include "gen/model_info.h"
 #include "gen/caches.h"
 #include "gen/queue.h"
 #include "store/settings.h"
@@ -27,94 +28,113 @@ namespace {
 using namespace std::chrono_literals;
 namespace tel = doli::telemetry;
 
-// --- Output parser -------------------------------------------------------------
+// --- Structured output ------------------------------------------------------
 
-struct Fed {
+json::Value J(const std::string& s);
+
+TEST(StructuredOutput, ForwardsDeltasAndTakesTheFinalMessage) {
   std::string reasoning, answer;
-  std::vector<ToolCall> calls;
-};
-
-// Feeds a string split into "<|...|>" control tokens (ids >= 200000) and
-// one-character text tokens.
-Fed parse(const std::string& s, OutputParser* keep = nullptr) {
-  Fed f;
-  OutputParser p({.reasoning = [&](const std::string& t) { f.reasoning += t; },
-                  .answer = [&](const std::string& t) { f.answer += t; },
-                  .tool_call = [&](const ToolCall& c) { f.calls.push_back(c); }});
-  for (std::size_t i = 0; i < s.size();) {
-    if (s.compare(i, 2, "<|") == 0) {
-      const auto e = s.find("|>", i);
-      p.feed(200001, s.substr(i, e + 2 - i));
-      i = e + 2;
-    } else {
-      p.feed(1000, s.substr(i, 1));
-      ++i;
-    }
-  }
-  p.finish();
-  if (keep) *keep = p;
-  return f;
-}
-
-TEST(OutputParser, SplitsReasoningAndAnswer) {
-  OutputParser p;
-  const auto f = parse(
-      "<|message_model|><|content_thinking|>Compute 17*3.<|end_message|>"
-      "<|message_model|><|content_text|>51<|end_message|><|content_model_end_sampling|>",
-      &p);
-  EXPECT_EQ(f.reasoning, "Compute 17*3.");
-  EXPECT_EQ(f.answer, "51");
-  EXPECT_TRUE(f.calls.empty());
-  EXPECT_TRUE(p.ended());
-  EXPECT_EQ(p.reasoning(), "Compute 17*3.");
+  StructuredOutput p({.reasoning = [&](const std::string& t) { reasoning += t; },
+                      .answer = [&](const std::string& t) { answer += t; },
+                      .tool_call = nullptr});
+  p.delta(J(R"({"type":"delta","channel":"reasoning","text":"Compute "})"));
+  p.delta(J(R"({"type":"delta","channel":"reasoning","text":"17*3."})"));
+  p.delta(J(R"({"type":"delta","channel":"text","text":"51"})"));
+  EXPECT_EQ(reasoning, "Compute 17*3.");
+  EXPECT_EQ(answer, "51");
   EXPECT_EQ(p.answer(), "51");
-  // Classes: control tokens, 13 reasoning chars, 2 answer chars.
+  EXPECT_TRUE(p.classes().empty());  // until done
+  p.done(J(R"({"type":"done","message":{"reasoning":"Compute 17*3.","text":"51","tool_calls":[]},
+               "token_channels":"ccrrrtc"})"));
+  EXPECT_EQ(p.reasoning(), "Compute 17*3.");
+  ASSERT_EQ(p.classes().size(), 7u);
   int r = 0, a = 0, c = 0;
   for (auto k : p.classes()) {
     r += k == TokenClass::kReasoning;
     a += k == TokenClass::kAnswer;
     c += k == TokenClass::kControl;
   }
-  EXPECT_EQ(r, 13);
-  EXPECT_EQ(a, 2);
-  EXPECT_EQ(c, 7);
+  EXPECT_EQ(r, 3);
+  EXPECT_EQ(a, 1);
+  EXPECT_EQ(c, 3);
 }
 
-TEST(OutputParser, ToolCall) {
-  const auto f = parse(
-      "<|message_model|><|content_thinking|>Look it up.<|end_message|>"
-      "<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"lookup\",\"args\":{\"q\":\"x\"}}"
-      "<|end_message|><|content_model_end_sampling|>");
-  ASSERT_EQ(f.calls.size(), 1u);
-  EXPECT_EQ(f.calls[0].id, "call_1");
-  EXPECT_EQ(f.calls[0].name, "lookup");
-  EXPECT_TRUE(f.calls[0].valid);
-  EXPECT_EQ(f.calls[0].arguments.at("q").as_string(), "x");
-  EXPECT_EQ(f.answer, "");
+TEST(StructuredOutput, ToolCallsCloseWithValidity) {
+  std::vector<ToolCall> seen;
+  StructuredOutput p({.reasoning = nullptr, .answer = nullptr, .tool_call = [&](const ToolCall& c) { seen.push_back(c); }},
+                     "call_2_");
+  p.delta(J(R"({"channel":"tool_call","index":0,"name":"lookup"})"));
+  EXPECT_TRUE(seen.empty());  // open until its closing delta
+  p.delta(J(R"({"channel":"tool_call","index":0,"arguments_delta":"{\"q\":\"x\"}","valid":true})"));
+  p.delta(J(R"({"channel":"tool_call","index":1,"name":"other"})"));
+  p.delta(J(R"({"channel":"tool_call","index":1,"valid":false})"));
+  ASSERT_EQ(seen.size(), 2u);
+  EXPECT_EQ(seen[0].id, "call_2_1");
+  EXPECT_EQ(seen[0].name, "lookup");
+  EXPECT_TRUE(seen[0].valid);
+  EXPECT_EQ(seen[0].arguments.at("q").as_string(), "x");
+  EXPECT_FALSE(seen[1].valid);
+  EXPECT_EQ(seen[1].name, "other");
+  // done is authoritative: ids by the prefix, raw text kept for the invalid one.
+  p.done(J(R"({"message":{"reasoning":"","text":"","tool_calls":[
+      {"id":"call_1","name":"lookup","arguments":{"q":"x"},"valid":true},
+      {"id":"call_2","name":"other","arguments":null,"valid":false,"raw":"<function=other>"}]}})"));
+  ASSERT_EQ(p.tool_calls().size(), 2u);
+  EXPECT_EQ(p.tool_calls()[1].id, "call_2_2");
+  EXPECT_EQ(p.tool_calls()[1].raw, "<function=other>");
+  EXPECT_EQ(p.tool_calls()[1].to_json().at("raw").as_string(), "<function=other>");
 }
 
-TEST(OutputParser, InvalidToolCallIsReportedNotDropped) {
-  const auto f = parse("<|message_model|>lookup<|content_invoke_tool_json|>{\"name\":\"other\",\"args\":{}}"
-                       "<|end_message|><|message_model|>x<|content_invoke_tool_json|>{oops<|end_message|>");
-  ASSERT_EQ(f.calls.size(), 2u);
-  EXPECT_FALSE(f.calls[0].valid);  // name mismatch
-  EXPECT_FALSE(f.calls[1].valid);  // not JSON
-  EXPECT_EQ(f.calls[1].raw, "{oops");
-  EXPECT_EQ(f.calls[1].to_json().at("raw").as_string(), "{oops");
+TEST(StructuredOutput, AStreamWithoutDoneKeepsTheDeltas) {
+  StructuredOutput p;
+  p.delta(J(R"({"channel":"text","text":"partial"})"));
+  p.done(J(R"({"type":"done","stop_reason":"cancelled"})"));  // no message
+  EXPECT_EQ(p.answer(), "partial");
 }
 
-TEST(OutputParser, TextWithoutHeaderIsAnswer) {
-  EXPECT_EQ(parse("plain<|end_message|>").answer, "plain");
-  // A header with text but no content marker, cut short.
-  EXPECT_EQ(parse("<|message_model|>partial").answer, "partial");
-  // An unfinished tool call is not reported.
-  EXPECT_TRUE(parse("<|message_model|>f<|content_invoke_tool_json|>{\"na").calls.empty());
+// --- Model info -------------------------------------------------------------
+
+TEST(ModelInfo, EffortsMapAcrossModels) {
+  const auto& ps = builtin_profiles();
+  const ModelInfo ink = ModelInfo::from_profile(ps[0]);
+  const ModelInfo q4 = ModelInfo::from_profile(ps[1]);
+  EXPECT_EQ(q4.effort(json::Value("none")).as_string(), "off");
+  EXPECT_EQ(q4.effort(json::Value("minimal")).as_string(), "low");
+  EXPECT_EQ(q4.effort(json::Value("medium")).as_string(), "high");  // ties go up
+  EXPECT_EQ(q4.effort(json::Value("max")).as_string(), "xhigh");
+  EXPECT_EQ(q4.effort(json::Value("high")).as_string(), "high");
+  EXPECT_EQ(q4.effort(json::Value(0.0)).as_string(), "off");
+  EXPECT_EQ(q4.effort(json::Value(0.2)).as_string(), "low");
+  EXPECT_EQ(q4.effort(json::Value(0.5)).as_string(), "high");
+  EXPECT_EQ(q4.effort(json::Value(0.9)).as_string(), "xhigh");
+  EXPECT_EQ(ink.effort(json::Value("off")).as_string(), "none");
+  EXPECT_EQ(ink.effort(json::Value("xhigh")).as_string(), "xhigh");
+  EXPECT_DOUBLE_EQ(ink.effort(json::Value(0.5)).as_double(), 0.5);
+  EXPECT_EQ(q4.effort_off(), "off");
+  EXPECT_EQ(ink.effort_off(), "none");
 }
 
-TEST(OutputParser, ControlDetectionNeedsSpecialId) {
-  EXPECT_TRUE(OutputParser::is_control(200005, "<|end_message|>"));
-  EXPECT_FALSE(OutputParser::is_control(1234, "<|end_message|>"));  // literal text
-  EXPECT_FALSE(OutputParser::is_control(200005, "<|"));
+TEST(ModelInfo, ModesFromHello) {
+  const auto& q4p = builtin_profiles()[1];
+  const ModelInfo m = ModelInfo::from_hello(q4p, J(R"({"model":{"id":"qwen4-35b-a3b","architecture":"qwen4exp"},
+      "chat_format":"qwen4","modes":[{"name":"64k","max_ctx":65536,"kv":"f16"},
+      {"name":"256k","max_ctx":262144,"kv":"q8_0"}],"turn_close":[248046],
+      "capabilities":{"reasoning":{"values":["off","low","high","xhigh"],"default":"high"}},
+      "layout":{"layers":40,"visits":40},"image":{"max_tokens":2116,"pixels_per_token":32,"resize":"nearest"}})"));
+  EXPECT_TRUE(m.from_engine);
+  EXPECT_EQ(m.chat_format, "qwen4");
+  EXPECT_FALSE(m.has_mode("1m"));  // the CPU configuration leaves it out
+  EXPECT_EQ(m.ctx_of("32k"), 32768);   // another model's mode: the length it spells
+  EXPECT_EQ(m.mode_for(32768), "64k");
+  EXPECT_EQ(m.mode_for(131072), "256k");
+  EXPECT_EQ(m.mode_for(10'000'000), "256k");  // the largest when none holds it
+  EXPECT_EQ(m.turn_close, std::vector<std::int32_t>{248046});
+  EXPECT_FALSE(m.has_loop());
+  EXPECT_TRUE(m.geometry.nearest);
+  EXPECT_EQ(m.geometry.max_tokens, 2116);
+  const auto e = m.vscode_entry("256k", 8420);
+  EXPECT_EQ(e.at("contextWindow").as_int(), 262144);
+  EXPECT_EQ(e.at("url").as_string(), "http://127.0.0.1:8420/v1");
 }
 
 // --- Images ------------------------------------------------------------------------
@@ -134,6 +154,23 @@ TEST(Images, TokensAndFit) {
   fit_image_size(100000, 10, 4, w, h);
   EXPECT_LE(image_tokens(w, h), 4);
   EXPECT_GE(h, 1);
+}
+
+TEST(Images, QwenGeometryRoundsToTheNearestTile) {
+  ImageGeometry g;
+  g.pixels_per_token = 32;
+  g.max_tokens = 2116;
+  g.nearest = true;
+  EXPECT_EQ(g.tokens(1920, 1080), 60 * 34);  // 1080/32 = 33.75 -> 34
+  EXPECT_EQ(g.tokens(10, 10), 1);            // at least one tile a side
+  EXPECT_EQ(g.tokens(640, 488), 20 * 15);    // 15.25 -> 15
+  int w = 0, h = 0;
+  fit_image_size(3840, 2160, 2116, w, h, g);
+  EXPECT_LE(g.tokens(w, h), 2116);
+  EXPECT_GT(g.tokens(w, h), 1900);
+  EXPECT_EQ(ImageGeometry::from_hello(J(R"({"pixels_per_token":32,"max_tokens":2116,"resize":"nearest"})")).tokens(1920, 1080),
+            g.tokens(1920, 1080));
+  EXPECT_EQ(ImageGeometry::from_hello(json::Value()).tokens(80, 41), image_tokens(80, 41));  // Inkling's
 }
 
 TEST(Images, ResizeAveragesAreas) {
@@ -242,6 +279,28 @@ TEST(Settings, MergeValidatesShapeTypesAndRanges) {
   EXPECT_EQ(err(R"({"drafter": 3})"), "drafter: must be true, false or null");
   EXPECT_EQ(err(R"({"drafter": true})"), "accepted");
   EXPECT_EQ(err(R"({"reasoning_effort": {"project": 0.5}})"), "accepted");
+}
+
+TEST(Settings, ValidatedAgainstTheModelProfile) {
+  const ModelProfile& q4 = builtin_profiles()[1];
+  const auto d = settings::defaults(q4);
+  EXPECT_EQ(d.at("context_mode").as_string(), "256k");
+  EXPECT_EQ(d.at("sampler").at("top_k").as_int(), 20);
+  EXPECT_EQ(d.at("reasoning_effort").at("think_harder").as_string(), "xhigh");
+  EXPECT_EQ(d.at("vision").at("max_image_tokens").as_int(), 2116);
+  EXPECT_NO_THROW(settings::merge(d, J(R"({"context_mode": "1m"})"), q4));
+  EXPECT_THROW(settings::merge(d, J(R"({"context_mode": "32k"})"), q4), SettingsError);
+  EXPECT_THROW(settings::merge(d, J(R"({"kv_precision": "q8_0"})"), q4), SettingsError);  // the mode fixes it
+  EXPECT_THROW(settings::merge(d, J(R"({"reasoning_effort": {"adhoc": "medium"}})"), q4), SettingsError);
+  EXPECT_THROW(settings::merge(d, J(R"({"reasoning_effort": {"adhoc": 0.5}})"), q4), SettingsError);
+  EXPECT_NO_THROW(settings::merge(d, J(R"({"reasoning_effort": {"adhoc": "off"}})"), q4));
+  EXPECT_THROW(settings::merge(d, J(R"({"vision": {"max_image_tokens": 3000}})"), q4), SettingsError);
+  // Inkling keeps its own.
+  EXPECT_THROW(settings::merge(settings::defaults(), J(R"({"context_mode": "256k"})")), SettingsError);
+  EXPECT_THROW(settings::merge(settings::defaults(), J(R"({"reasoning_effort": {"adhoc": "off"}})")),
+               SettingsError);
+  EXPECT_TRUE(settings::model_key("sampler"));
+  EXPECT_FALSE(settings::model_key("retrieval"));
 }
 
 TEST(Settings, PublicViewHidesTheKey) {
@@ -491,6 +550,84 @@ TEST(Analytics, TraceIndexRangesAndAggregates) {
   // Pairs among 1..7 appear in all four frames.
   EXPECT_EQ(co.at("pairs").at(0).at(2).as_int(), 4);
   EXPECT_THROW(analytics::coactivation({path}, 48, 5), analytics::TraceError);
+}
+
+// A version 2 (Qwen4) frame: experts 200+e at every visit (beyond Inkling's
+// 128), `cold` experts per visit, Tier B with QSA statistics.
+tel::TokenFrame frame_v2(std::int64_t pos, int cold, bool tier_b) {
+  tel::TokenFrameV2 g{};
+  g.magic = tel::kFrameMagic;
+  g.version = tel::kFrameVersion2;
+  g.model = tel::kModelQwen4_35B_A3B;
+  g.flags = tier_b ? tel::kTierB : 0;
+  g.pos = pos;
+  g.stage_ms[tel::kStage1] = 10;
+  g.stage_ms[tel::kStage2] = 4;
+  g.hop_ms[0] = 0.5f;
+  g.round_ms = 15;
+  for (int v = 0; v < tel::kQwen4Visits; ++v) {
+    for (int e = 0; e < tel::kExpertsUsed; ++e) g.expert[v][e] = static_cast<std::uint8_t>(200 + e);
+    g.router_entropy[v] = 0x4000;  // 2.0
+    g.cold[v] = static_cast<std::uint8_t>(cold);
+  }
+  g.qsa_host_rows[0] = 64;
+  if (tier_b) {
+    for (int q = 0; q < tel::kQsaLayers; ++q) g.qsa_select[q][0] = 0x3C00;  // 1.0 within 4K
+    g.kv_rows_vram = 1000;
+  }
+  return tel::from_v2(g);
+}
+
+TEST(Analytics, Version2FramesAggregateTiersAndQsa) {
+  test::TempDir dir;
+  const auto path = dir.path() / "frames.trace";
+  const std::vector<tel::TokenFrame> frames = {frame_v2(10, 2, true), frame_v2(11, 0, false)};
+  {
+    tel::TraceWriter w(path, R"({"model":"qwen4-35b-a3b"})");
+    w.write(frames);
+  }
+  const auto read = analytics::read_frames(path);
+  const auto agg = analytics::aggregate_run(read, {});
+  const auto& eh = agg.expert_hist;
+  EXPECT_EQ(eh.at("visits").as_int(), 40);
+  EXPECT_EQ(eh.at("experts").as_int(), 256);
+  ASSERT_EQ(eh.at("classes").at("all").size(), 40u * 256u);
+  EXPECT_EQ(eh.at("classes").at("all").at(200).as_int(), 2);  // expert 200 at visit 0, both frames
+  const auto& ls = agg.loop_stats;
+  EXPECT_EQ(ls.at("frame_version").as_int(), 2);
+  EXPECT_FALSE(ls.find("loop_delta"));  // no loop
+  EXPECT_DOUBLE_EQ(ls.at("tiers").at("cold_per_visit").at(0).as_double(), 1.0);
+  EXPECT_DOUBLE_EQ(ls.at("tiers").at("vram_share").as_double(), 1.0 - 80.0 / (2 * 40 * 8));
+  EXPECT_DOUBLE_EQ(ls.at("qsa").at("select").at(0).as_double(), 1.0);
+  EXPECT_DOUBLE_EQ(ls.at("qsa").at("host_rows").at(0).as_double(), 64.0);  // both frames
+  EXPECT_DOUBLE_EQ(ls.at("qsa").at("kv_rows_vram").as_double(), 1000.0);
+  const auto& tp = agg.throughput_breakdown;
+  EXPECT_DOUBLE_EQ(tp.at("ms_per_token").at("stage1").as_double(), 10.0);
+  EXPECT_DOUBLE_EQ(tp.at("ms_per_token").at("hop_stage12").as_double(), 0.5);
+  EXPECT_FALSE(tp.at("ms_per_token").find("pass1"));
+
+  // Merging keeps the Qwen4 shape and leaves Inkling rows out.
+  const auto v1 = analytics::aggregate_run({frame(1, 0, true)}, {});
+  const auto m = analytics::merge_expert_hist({eh, v1.expert_hist, eh});
+  EXPECT_EQ(m.at("runs").as_int(), 2);
+  EXPECT_EQ(m.at("visits").as_int(), 40);
+  const auto ml = analytics::merge_loop_stats({ls, v1.loop_stats, ls});
+  EXPECT_EQ(ml.at("frame_version").as_int(), 2);
+  EXPECT_EQ(ml.at("frames").as_int(), 4);
+  EXPECT_DOUBLE_EQ(ml.at("tiers").at("cold_per_visit").at(5).as_double(), 1.0);
+
+  const auto co = analytics::coactivation({path}, 39, 3);
+  EXPECT_EQ(co.at("layer").as_int(), 39);
+  EXPECT_EQ(co.at("experts").size(), 256u);
+  EXPECT_EQ(co.at("pairs").at(0).at(0).as_int(), 200);
+  EXPECT_THROW(analytics::coactivation({path}, 40, 3), analytics::TraceError);
+
+  const auto j = frame_json(frames[0]);
+  EXPECT_EQ(j.at("version").as_int(), 2);
+  EXPECT_EQ(j.at("experts").size(), 40u);
+  EXPECT_EQ(j.at("cold").at(0).as_int(), 2);
+  EXPECT_EQ(j.at("qsa_select").size(), 10u);
+  EXPECT_FALSE(frame_json(frames[1]).find("qsa_select"));
 }
 
 TEST(Analytics, FrameJsonHasTierBOnlyWhenFlagged) {

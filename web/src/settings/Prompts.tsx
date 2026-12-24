@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
+import { modelLabel, useModel } from "../api/model";
 import { toast } from "../components/toasts";
 import { fmtAgo } from "../format";
 import { diffStats, lineDiff } from "./diff";
@@ -19,6 +20,7 @@ export const promptKey = ["prompts"] as const;
 
 export function Prompts() {
   const qc = useQueryClient();
+  const model = useModel();
   const [params, setParams] = useSearchParams();
   const list = useQuery({ queryKey: promptKey, queryFn: ({ signal }) => api("get", "/api/prompts", { signal }) });
   const all = (list.data?.prompts ?? []) as Version[];
@@ -63,11 +65,12 @@ export function Prompts() {
         </p>
         {list.isError ? <p className="danger">{list.error.message}</p> : null}
         <table className="data-table compact prompt-versions">
-          <thead><tr><th>Version</th><th>Note</th><th>Created</th><th className="num">Runs</th><th>Compare</th><th /></tr></thead>
+          <thead><tr><th>Version</th><th>Model</th><th>Note</th><th>Created</th><th className="num">Runs</th><th>Compare</th><th /></tr></thead>
           <tbody>
             {versions.map((v) => (
               <tr key={v.id} className={v.active ? "active-row" : ""}>
                 <td className="mono">#{v.id} {v.active ? <span className="status-badge ok">active</span> : null}</td>
+                <td className="small">{v.profile ? <span className={`tag${model && v.profile !== model.id ? " muted" : ""}`}>{modelLabel(model, v.profile)}</span> : <span className="muted">every model</span>}</td>
                 <td>{v.note || <span className="muted">—</span>}</td>
                 <td className="small" title={v.created_at}>{fmtAgo(v.created_at)}</td>
                 <td className="num mono small">{v.runs}</td>
@@ -80,7 +83,7 @@ export function Prompts() {
                 </td>
               </tr>
             ))}
-            {!versions.length && !list.isPending ? <tr><td colSpan={6} className="muted">No versions yet.</td></tr> : null}
+            {!versions.length && !list.isPending ? <tr><td colSpan={7} className="muted">No versions yet.</td></tr> : null}
           </tbody>
         </table>
         <div className="row">
@@ -120,6 +123,9 @@ function Editor({ name, base, onDone }: { name: string; base: Version | null; on
   const [body, setBody] = useState(base?.body ?? starter);
   const [note, setNote] = useState("");
   const [activate, setActivate] = useState(true);
+  const model = useModel();
+  // A version for every model (null) or for the served one only.
+  const [profile, setProfile] = useState<string>(base?.profile ?? "");
   let jsonError: string | null = null;
   if (name === "tools") {
     try {
@@ -134,7 +140,7 @@ function Editor({ name, base, onDone }: { name: string; base: Version | null; on
     }
   }
   const create = useMutation({
-    mutationFn: () => api("post", "/api/prompts", { body: { name, body, note, activate } }),
+    mutationFn: () => api("post", "/api/prompts", { body: { name, body, note, activate, profile: profile || null } }),
     onSuccess: (p) => {
       toast(`Version #${p.id} saved${p.active ? " and active" : ""}`);
       void qc.invalidateQueries({ queryKey: promptKey });
@@ -151,6 +157,13 @@ function Editor({ name, base, onDone }: { name: string; base: Version | null; on
       <input className="input" aria-label="Note" placeholder="What changed, and why" value={note} onChange={(e) => setNote(e.target.value)} />
       <div className="row">
         <label className="small"><input type="checkbox" checked={activate} onChange={(e) => setActivate(e.target.checked)} /> Make it active</label>
+        <label className="small muted">For{" "}
+          <select className="input" aria-label="Model" value={profile} onChange={(e) => setProfile(e.target.value)}>
+            <option value="">every model</option>
+            {model ? <option value={model.id}>{model.label} only</option> : null}
+            {profile && profile !== model?.id ? <option value={profile}>{modelLabel(model, profile)} only</option> : null}
+          </select>
+        </label>
         <span className="spacer" />
         <button type="button" className="btn" onClick={onDone}>Cancel</button>
         <button className="btn primary" disabled={create.isPending || !!jsonError || (base !== null && body === base.body)}>{create.isPending ? "Saving…" : "Save version"}</button>

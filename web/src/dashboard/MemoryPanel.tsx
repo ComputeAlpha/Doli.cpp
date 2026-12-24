@@ -49,7 +49,7 @@ export function MemoryPanel({ plan, devices, maxCtx, frames, live }: { plan: Pla
         <p className="small muted mono">
           Tier 2 (host): {plan.t2.kv_mib + plan.t2.experts_mib ? `${fmtInt(plan.t2.kv_mib)} MiB KV, ${fmtInt(plan.t2.experts_mib)} MiB experts, ${plan.t2.pcie_mib_per_token.toFixed(1)} MiB/token over PCIe` : "unused"} · Tier 3: {plan.t3}
         </p>
-      ) : <p className="muted small">No placement plan (engine not connected).</p>}
+      ) : <p className="muted small">No placement plan reported (the engine is not connected, or lays its model out by pipeline stages).</p>}
       <h3 className="small dash-sub">KV cache over the {live ? "live window" : "run"}</h3>
       {kv.rows.length ? (
         <figure className="scatter">

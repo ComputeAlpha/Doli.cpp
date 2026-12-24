@@ -41,3 +41,11 @@
 .minibars { margin: 0; overflow-x: auto; }
 .minibars-label { fill: #666; font: 9px var(--font-mono); }
 .run-answer .answer { margin-top: 10px; }
+
+/* Qwen4 views (dashboard panels and run aggregates) */
+.qsa-select { display: flex; flex-direction: column; gap: 3px; }
+.qsa-row { display: grid; grid-template-columns: 40px 1fr; gap: 6px; align-items: center; }
+.qsa-row .stage-bar { height: 16px; }
+.qsa-entropy { display: grid; gap: 1px; align-items: center; }
+.qsa-entropy i { display: block; height: 12px; }
+.agg-charts .qsa-select, .agg-charts .qsa-entropy { min-width: 320px; }

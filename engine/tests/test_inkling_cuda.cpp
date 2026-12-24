@@ -471,8 +471,11 @@ TEST_F(InklingEngine, TelemetryFramesAreFilledAndHarmless) {
     // Hand-off: end of the sending stage to the start of the receiving one.
     EXPECT_GT(f.hop_ms[0], 0.0f);
     EXPECT_GT(f.hop_ms[1], 0.0f);
-    EXPECT_LT(f.hop_ms[0], 1.0f);
-    EXPECT_LT(f.hop_ms[1], 1.0f);
+    // A plausibility bound, not a speed check: the Titan V is shared (the
+    // embedder), and a hand-off waiting behind its work measured 1.7-2.3 ms
+    // in 6 of 20 runs (Q7); idle it is 0.06-0.2 ms.
+    EXPECT_LT(f.hop_ms[0], 20.0f);
+    EXPECT_LT(f.hop_ms[1], 20.0f);
     if (f.flags & tel::kTierB) {
       ++tier_b;
       for (int v = 0; v < tel::kVisits; ++v) EXPECT_GT(f.resid_norm[v], 0.0f);

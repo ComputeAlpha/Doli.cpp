@@ -1,8 +1,8 @@
 import { CONTEXT_TOKENS, fmtInt } from "./turn";
 
 /** Tokens in the chat's context against its mode's size. */
-export function ContextMeter({ used, mode }: { used: number | null; mode: string }) {
-  const max = CONTEXT_TOKENS[mode] ?? 0;
+export function ContextMeter({ used, mode, max: given }: { used: number | null; mode: string; max?: number | undefined }) {
+  const max = given || (CONTEXT_TOKENS[mode] ?? 0);
   const frac = used !== null && max ? Math.min(1, used / max) : 0;
   const level = frac > 0.9 ? "bad" : frac > 0.7 ? "warn" : "ok";
   return (

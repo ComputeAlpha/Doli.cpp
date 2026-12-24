@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
+import { shapeOf, shapeOfVersion, shortLabel } from "../api/model";
 import { useSystem } from "../api/queries";
 import { useProjects } from "../projects/queries";
 import { useLive, useLiveStore } from "../stores/live";
@@ -12,6 +13,7 @@ import { ExpertGraphPanel } from "./ExpertGraphPanel";
 import { LiveWindow } from "./liveBuffer";
 import { LoopPanel } from "./LoopPanel";
 import { MemoryPanel } from "./MemoryPanel";
+import { QsaPanel, TiersPanel } from "./Qwen4Panels";
 import { RoutingGridPanel } from "./RoutingGridPanel";
 import { ThroughputPanel } from "./ThroughputPanel";
 import { TimelinePanel } from "./TimelinePanel";
@@ -43,6 +45,7 @@ export function DashboardPage() {
   };
 
   const sys = useSystem();
+  const model = sys.data?.model;
   const llm = (sys.data?.llm ?? null) as Record<string, unknown> | null;
   const plan = llm && isPlan(llm.plan) ? (llm.plan as Plan) : null;
   const planInfo: PlanInfo = {
@@ -86,6 +89,10 @@ export function DashboardPage() {
     queryKey: ["runs", "dashboard-picker"],
     queryFn: ({ signal }) => api("get", "/api/runs", { query: { limit: 50 }, signal }),
   });
+  // The served model's shape; a stored run of another model draws in its frames' shape.
+  const served = shapeOf(model);
+  // An empty window says nothing about the model (it reports version 1), so only frames count.
+  const shape = frames && frames.count > 0 && frames.version !== served.version ? shapeOfVersion(frames.version) : served;
   const projects = useProjects();
   const [fps, setFps] = useState(0);
 
@@ -97,7 +104,7 @@ export function DashboardPage() {
           <select className="input" aria-label="Source" value={runId ?? ""} onChange={(e) => set("run", e.target.value || null)}>
             <option value="">Live</option>
             {(runs.data?.runs ?? []).filter((r) => r.frame_count).map((r) => (
-              <option key={r.id} value={r.id}>Run #{r.id} · {r.kind} · {r.frame_count} tokens</option>
+              <option key={r.id} value={r.id}>Run #{r.id} · {r.kind} · {r.frame_count} tokens{r.model_id && model && r.model_id !== model.id ? ` · ${shortLabel(model, r.model_id)}` : ""}</option>
             ))}
             {runId && !(runs.data?.runs ?? []).some((r) => r.id === runId) ? <option value={runId}>Run #{runId}</option> : null}
           </select>
@@ -123,14 +130,24 @@ export function DashboardPage() {
         </span>
       </div>
       {runFrames.isError ? <p className="danger small">{runFrames.error.message}</p> : null}
-      <RoutingGridPanel source={source} frames={frames} scope={scope} onFps={setFps} />
+      <RoutingGridPanel source={source} frames={frames} scope={scope} shape={shape} onFps={setFps} />
       <TimelinePanel frames={frames} plan={planInfo} live={source.kind === "live"} />
+      {shape.loop ? (
+        <div className="dash-two">
+          <LoopPanel frames={frames} scope={scope} live={source.kind === "live"} />
+          <ExpertGraphPanel scope={scope} shape={shape} />
+        </div>
+      ) : (
+        <>
+          <div className="dash-two">
+            <TiersPanel frames={frames} scope={scope} live={source.kind === "live"} />
+            <QsaPanel frames={frames} scope={scope} live={source.kind === "live"} />
+          </div>
+          <ExpertGraphPanel scope={scope} shape={shape} />
+        </>
+      )}
       <div className="dash-two">
-        <LoopPanel frames={frames} scope={scope} live={source.kind === "live"} />
-        <ExpertGraphPanel scope={scope} />
-      </div>
-      <div className="dash-two">
-        <ThroughputPanel scope={scope} />
+        <ThroughputPanel scope={scope} modelId={model?.id} />
         <MemoryPanel plan={plan} devices={devices} maxCtx={typeof llm?.max_ctx === "number" ? llm.max_ctx : null} frames={frames} live={source.kind === "live"} />
       </div>
     </section>

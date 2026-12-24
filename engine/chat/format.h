@@ -35,6 +35,10 @@ struct RenderOptions {
   json::Value enable_thinking;    // qwen4: false means effort "off"
   json::Value preserve_thinking;  // qwen4
   json::Value tools;              // array of tool declarations, or null
+  // qwen4: false leaves out the trailing assistant header, so a rendering of
+  // a conversation is a prefix of the rendering of its continuation.
+  // inkling2 has no generation prompt.
+  bool add_generation_prompt = true;
   // Reads the fields above from a request object (missing fields stay null).
   static RenderOptions from_request(const json::Value& req);
 };
@@ -61,6 +65,7 @@ struct Delta {
   int index = -1;               // tool_call: the call's index in this output
   std::string name;             // tool_call: set on the call's first delta
   std::string arguments_delta;  // tool_call: JSON text of the arguments
+  int valid = -1;               // tool_call: on the call's closing delta, 1 parsed, 0 not; -1 otherwise
   static Delta of(Channel c, std::string t) {
     Delta d;
     d.channel = c;
@@ -126,6 +131,10 @@ class Format {
   // Turn recipe.
   virtual std::vector<std::int32_t> stop_tokens() const = 0;
   virtual std::int32_t image_token() const = 0;  // placeholder the engine expands per image row
+  // Tokens that close an assistant turn the output left open (a length or
+  // cancel stop), so a client holding the conversation's tokens can append
+  // the next turn's rendering after them.
+  virtual std::vector<std::int32_t> turn_close() const = 0;
   // How reasoning is controlled, for `hello`: {"option", "values", "default"}.
   virtual json::Value reasoning() const = 0;
 };

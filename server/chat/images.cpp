@@ -139,24 +139,40 @@ RgbImage decode_image(std::string_view bytes) {
   throw ImageError("unsupported image format (JPEG and PNG are accepted)");
 }
 
-int image_tokens(int width, int height) noexcept {
-  const int tw = (width + kImagePatch - 1) / kImagePatch;
-  const int th = (height + kImagePatch - 1) / kImagePatch;
-  return tw * th;
+ImageGeometry ImageGeometry::from_hello(const json::Value& image) {
+  ImageGeometry g;
+  if (!image.is_object()) return g;
+  if (const auto* p = image.find("pixels_per_token"); p && p->is_int() && p->as_int() > 0)
+    g.pixels_per_token = static_cast<int>(p->as_int());
+  if (const auto* m = image.find("max_tokens"); m && m->is_int() && m->as_int() > 0)
+    g.max_tokens = static_cast<int>(m->as_int());
+  if (const auto* r = image.find("resize"); r && r->is_string()) g.nearest = r->as_string() == "nearest";
+  return g;
 }
 
-void fit_image_size(int width, int height, int max_tokens, int& out_w, int& out_h) noexcept {
+int ImageGeometry::tokens(int width, int height) const noexcept {
+  const int p = pixels_per_token;
+  if (nearest) {
+    const auto side = [p](int x) { return std::max(1, static_cast<int>(std::nearbyint(static_cast<double>(x) / p))); };
+    return side(width) * side(height);
+  }
+  return ((width + p - 1) / p) * ((height + p - 1) / p);
+}
+
+int image_tokens(int width, int height) noexcept { return ImageGeometry{}.tokens(width, height); }
+
+void fit_image_size(int width, int height, int max_tokens, int& out_w, int& out_h, const ImageGeometry& g) noexcept {
   out_w = width;
   out_h = height;
   if (max_tokens < 1) max_tokens = 1;
-  if (image_tokens(width, height) <= max_tokens) return;
-  // Start from the area estimate, then step down until the padded tile count fits.
-  double s = std::sqrt(static_cast<double>(max_tokens) * kImagePatch * kImagePatch /
-                       (static_cast<double>(width) * height));
+  if (g.tokens(width, height) <= max_tokens) return;
+  // Start from the area estimate, then step down until the tile count fits.
+  const double p = g.pixels_per_token;
+  double s = std::sqrt(static_cast<double>(max_tokens) * p * p / (static_cast<double>(width) * height));
   for (;;) {
     out_w = std::max(1, static_cast<int>(std::floor(width * s)));
     out_h = std::max(1, static_cast<int>(std::floor(height * s)));
-    if (image_tokens(out_w, out_h) <= max_tokens || (out_w == 1 && out_h == 1)) return;
+    if (g.tokens(out_w, out_h) <= max_tokens || (out_w == 1 && out_h == 1)) return;
     s *= 0.98;
   }
 }
@@ -201,10 +217,10 @@ RgbImage resize_image(const RgbImage& in, int width, int height) {
   return out;
 }
 
-RgbImage prepare_image(std::string_view bytes, int max_tokens) {
+RgbImage prepare_image(std::string_view bytes, int max_tokens, const ImageGeometry& g) {
   RgbImage img = decode_image(bytes);
   int w = 0, h = 0;
-  fit_image_size(img.width, img.height, std::min(max_tokens, kEngineMaxImageTokens), w, h);
+  fit_image_size(img.width, img.height, std::min(max_tokens, g.max_tokens), w, h, g);
   return resize_image(img, w, h);
 }
 

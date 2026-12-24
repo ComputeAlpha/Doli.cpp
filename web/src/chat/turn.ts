@@ -58,6 +58,8 @@ export interface TurnView {
   retrieval?: EvStatus | undefined;
   stats?: Schemas["EvStats"] | undefined;
   runIds: number[];
+  /** The model profile that wrote the answer (assistant messages' model_id). */
+  modelId?: string | null | undefined;
   /** Pieces of text decoded so far (reasoning + answer), for a live rate. */
   pieces: number;
   generatingSince?: number | undefined;
@@ -213,6 +215,7 @@ export function fromMessages(messages: Message[]): HistoryItem[] {
       for (const c of m.tool_calls ?? [])
         r.tools.push({ id: c.id, name: c.name, arguments: c.arguments, valid: c.valid, raw: c.raw, round: r.round, auto: r.round === 0, running: false });
       if (m.run_id !== null) t.runIds.push(m.run_id);
+      if (m.model_id) t.modelId = m.model_id;
       if (m.status !== "complete") {
         t.status = m.status;
         if (m.status === "cancelled") t.stopReason = "cancelled";
@@ -283,4 +286,5 @@ export function isProcessing(t: TurnView): boolean {
 export { fmtInt, fmtMs } from "../format";
 import { fmtInt } from "../format";
 
-export const CONTEXT_TOKENS: Record<string, number> = { "32k": 32_768, "64k": 65_536, "128k": 131_072 };
+/** Fallback mode sizes when the served model's modes are not known yet (api/model.ts modeCtx). */
+export const CONTEXT_TOKENS: Record<string, number> = { "32k": 32_768, "64k": 65_536, "128k": 131_072, "256k": 262_144, "1m": 1_048_576 };

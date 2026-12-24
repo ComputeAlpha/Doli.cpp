@@ -46,6 +46,36 @@ json::Value frame_json(const tel::TokenFrame& f) {
   v.set("stage_ms", arr(f.stage_ms, tel::kNumStages, f32));
   v.set("hop_ms", arr(f.hop_ms, 2, f32));
   v.set("round_ms", f32(f.round_ms));
+  v.set("version", static_cast<std::int64_t>(f.version));
+  if (f.version == tel::kFrameVersion2) {
+    // Qwen4 (telemetry.md, version 2): 40 visits, cold experts per visit,
+    // QSA host rows; Tier B adds QSA entropy and selection by distance.
+    const tel::TokenFrameV2 g = tel::as_v2(f);
+    json::Array experts, gates;
+    for (int i = 0; i < tel::kQwen4Visits; ++i) {
+      experts.emplace_back(arr(g.expert[i], tel::kExpertsUsed, u8));
+      gates.emplace_back(arr(g.gate[i], tel::kExpertsUsed, f16));
+    }
+    v.set("experts", json::Value(std::move(experts)));
+    v.set("gates", json::Value(std::move(gates)));
+    v.set("router_entropy", arr(g.router_entropy, tel::kQwen4Visits, f16));
+    v.set("cold", arr(g.cold, tel::kQwen4Visits, u8));
+    v.set("qsa_host_rows", arr(g.qsa_host_rows, tel::kQsaLayers, [](std::uint32_t x) { return static_cast<std::int64_t>(x); }));
+    if (f.flags & tel::kTierB) {
+      v.set("resid_norm", arr(g.resid_norm, tel::kQwen4Visits, f32));
+      json::Array ae, sel;
+      for (int q = 0; q < tel::kQsaLayers; ++q) {
+        ae.emplace_back(arr(g.attn_entropy[q], tel::kQsaHeads, f16));
+        sel.emplace_back(arr(g.qsa_select[q], tel::kQsaDistBins, f16));
+      }
+      v.set("attn_entropy", json::Value(std::move(ae)));
+      v.set("qsa_select", json::Value(std::move(sel)));
+      v.set("kv_rows_vram", static_cast<std::int64_t>(g.kv_rows_vram));
+      v.set("kv_rows_host", static_cast<std::int64_t>(g.kv_rows_host));
+      v.set("kv_rows", static_cast<std::int64_t>(g.kv_rows));
+    }
+    return v;
+  }
   json::Array experts, gates;
   for (int i = 0; i < tel::kVisits; ++i) {
     experts.emplace_back(arr(f.expert[i], tel::kExpertsUsed, u8));

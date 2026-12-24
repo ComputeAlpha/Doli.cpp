@@ -29,12 +29,17 @@ std::optional<std::string> opt_str(const std::string& s) {
 struct RunFilter {
   std::optional<std::int64_t> run, chat, project;
   std::string from, to, kind = "chat";
+  // Runs of one model only (frames and expert counts differ per model);
+  // default the served model, "" every model.
+  std::string model;
   std::int64_t limit = 1000;
 };
 
 // Parses the analytics filters; responds 400 and returns nullopt when bad.
-std::optional<RunFilter> run_filter(const HttpRequestPtr& req, const Callback& cb, std::int64_t default_limit) {
+std::optional<RunFilter> run_filter(const AppContext& ctx, const HttpRequestPtr& req, const Callback& cb,
+                                    std::int64_t default_limit) {
   RunFilter f;
+  f.model = req->getParameters().count("model_id") ? req->getParameter("model_id") : ctx.config.model;
   try {
     f.run = int_param(req, "run_id");
     f.chat = int_param(req, "chat_id");
@@ -47,19 +52,23 @@ std::optional<RunFilter> run_filter(const HttpRequestPtr& req, const Callback& c
   f.from = req->getParameter("from");
   f.to = req->getParameter("to");
   if (req->getParameters().count("kind")) f.kind = req->getParameter("kind");
-  if (f.run) f.kind.clear();  // an explicit run of any kind
+  if (f.run) {
+    f.kind.clear();  // an explicit run of any kind, and of any model
+    f.model.clear();
+  }
   return f;
 }
 
-// WHERE clause over runs r / chats c with parameters $1..$6; $7 is the limit.
+// WHERE clause over runs r / chats c with parameters $1..$6 and $8; $7 is the limit.
 const char* const kRunWhere =
     "($1::bigint IS NULL OR r.id = $1::bigint) AND ($2::bigint IS NULL OR r.chat_id = $2::bigint) AND "
     "($3::bigint IS NULL OR c.project_id = $3::bigint) AND ($4::timestamptz IS NULL OR r.created_at >= "
     "$4::timestamptz) AND ($5::timestamptz IS NULL OR r.created_at < $5::timestamptz) AND "
-    "(coalesce($6, '') = '' OR r.kind = $6)";
+    "(coalesce($6, '') = '' OR r.kind = $6) AND (coalesce($8, '') = '' OR r.model_id = $8)";
 
 Params filter_params(const RunFilter& f) {
-  return {opt(f.run), opt(f.chat), opt(f.project), opt_str(f.from), opt_str(f.to), f.kind, std::to_string(f.limit)};
+  return {opt(f.run),  opt(f.chat), opt(f.project), opt_str(f.from), opt_str(f.to), f.kind, std::to_string(f.limit),
+          f.model};
 }
 
 json::Value filter_json(const RunFilter& f) {
@@ -70,6 +79,7 @@ json::Value filter_json(const RunFilter& f) {
   v.set("from", f.from.empty() ? json::Value() : json::Value(f.from));
   v.set("to", f.to.empty() ? json::Value() : json::Value(f.to));
   v.set("kind", f.kind.empty() ? json::Value() : json::Value(f.kind));
+  v.set("model_id", f.model.empty() ? json::Value() : json::Value(f.model));
   v.set("limit", f.limit);
   return v;
 }
@@ -77,7 +87,7 @@ json::Value filter_json(const RunFilter& f) {
 // Merges one run_aggregates column over the filtered runs.
 void analytics_route(AppContext& ctx, const HttpRequestPtr& req, Callback cb, const std::string& column,
                      json::Value (*merge)(const std::vector<json::Value>&)) {
-  auto f = run_filter(req, cb, 1000);
+  auto f = run_filter(ctx, req, cb, 1000);
   if (!f) return;
   run_blocking(ctx, [&ctx, cb = std::move(cb), f = *f, column, merge] {
     try {
@@ -126,12 +136,13 @@ void register_run_routes(AppContext& ctx) {
                  "SELECT r.id, r.chat_id, r.kind, r.replay_of, r.engine_run_id, r.engine_build, r.plan_id, "
                  "r.context_mode, r.stop_reason, r.prompt_tokens, r.output_tokens, r.reused_tokens, "
                  "r.reasoning_effort, (r.timings->>'decode_tps')::float8 AS decode_tps, "
-                 "(r.timings->>'ttft_ms')::float8 AS ttft_ms, r.frame_count, r.error, r.created_at, "
+                 "(r.timings->>'ttft_ms')::float8 AS ttft_ms, r.frame_count, r.error, r.created_at, r.model_id, r.source, "
                  "EXISTS (SELECT 1 FROM run_aggregates a WHERE a.run_id = r.id) AS has_aggregates "
                  "FROM runs r WHERE ($1::bigint IS NULL OR r.chat_id = $1::bigint) AND "
-                 "(coalesce($2, '') = '' OR r.kind = $2) ORDER BY r.id DESC LIMIT $3::int OFFSET $4::int) x",
+                 "(coalesce($2, '') = '' OR r.kind = $2) AND (coalesce($5, '') = '' OR r.model_id = $5) "
+                 "ORDER BY r.id DESC LIMIT $3::int OFFSET $4::int) x",
                  {opt(chat), req->getParameter("kind"), std::to_string(std::clamp<std::int64_t>(limit.value_or(50), 1, 1000)),
-                  std::to_string(std::max<std::int64_t>(offset.value_or(0), 0))});
+                  std::to_string(std::max<std::int64_t>(offset.value_or(0), 0)), req->getParameter("model_id")});
       },
       {Get});
 
@@ -147,7 +158,7 @@ void register_run_routes(AppContext& ctx) {
                  "r.context_mode, 'reasoning_effort', r.reasoning_effort, 'stop_reason', r.stop_reason, "
                  "'prompt_tokens', r.prompt_tokens, 'output_tokens', r.output_tokens, 'reused_tokens', "
                  "r.reused_tokens, 'timings', r.timings, 'error', r.error, 'trace_path', r.trace_path, "
-                 "'frame_count', r.frame_count, 'created_at', r.created_at, "
+                 "'frame_count', r.frame_count, 'created_at', r.created_at, 'model_id', r.model_id, 'source', r.source, "
                  "'message_id', (SELECT m.id FROM messages m WHERE m.run_id = r.id LIMIT 1), "
                  "'replays', (SELECT coalesce(json_agg(x.id ORDER BY x.id), '[]'::json) FROM runs x WHERE "
                  "x.replay_of = r.id), "
@@ -252,7 +263,7 @@ void register_run_routes(AppContext& ctx) {
   app.registerHandler(
       "/api/analytics/coactivation",
       [&ctx](const HttpRequestPtr& req, Callback&& cb) {
-        auto f = run_filter(req, cb, 50);
+        auto f = run_filter(ctx, req, cb, 50);
         if (!f) return;
         std::optional<std::int64_t> visit, layer, pass, top;
         try {
@@ -264,16 +275,25 @@ void register_run_routes(AppContext& ctx) {
           cb(json_error(drogon::k400BadRequest, "bad_request", e.what()));
           return;
         }
+        // Inkling: 48 visits (layers 6-17 run three passes); Qwen4: 40, one per layer.
+        const bool loop = f->model.empty() || f->model == "inkling-2-mini";
+        const std::int64_t visits = loop ? 48 : 40;
         if (!visit && layer) {
-          // layer 0-23; pass 1-3 for the looped layers 6-17.
           const auto l = *layer, p = pass.value_or(0);
-          if (l >= 0 && l < 6 && p == 0) visit = l;
-          else if (l >= 6 && l < 18 && p >= 1 && p <= 3) visit = 6 + (p - 1) * 12 + (l - 6);
-          else if (l >= 18 && l < 24 && p == 0) visit = 42 + (l - 18);
+          if (!loop) {
+            if (l >= 0 && l < visits && p == 0) visit = l;
+          } else if (l >= 0 && l < 6 && p == 0) {  // layer 0-23; pass 1-3 for the looped layers 6-17
+            visit = l;
+          } else if (l >= 6 && l < 18 && p >= 1 && p <= 3) {
+            visit = 6 + (p - 1) * 12 + (l - 6);
+          } else if (l >= 18 && l < 24 && p == 0) {
+            visit = 42 + (l - 18);
+          }
         }
-        if (!visit || *visit < 0 || *visit > 47) {
+        if (!visit || *visit < 0 || *visit >= visits) {
           cb(json_error(drogon::k400BadRequest, "bad_request",
-                        "give visit (0-47), or layer (0-23) with pass (1-3 for layers 6-17, else 0)"));
+                        loop ? "give visit (0-47), or layer (0-23) with pass (1-3 for layers 6-17, else 0)"
+                             : "give visit (0-39) or layer (0-39)"));
           return;
         }
         run_blocking(ctx, [&ctx, cb = std::move(cb), f = *f, visit = *visit, top = top.value_or(200)] {

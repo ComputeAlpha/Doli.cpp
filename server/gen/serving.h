@@ -13,6 +13,7 @@
 #include "common/json.h"
 #include "config/config.h"
 #include "gen/caches.h"
+#include "gen/model_info.h"
 #include "supervisor/engine_client.h"
 
 namespace doli::server {
@@ -48,9 +49,15 @@ struct Serving {
   BusyChats busy;
 };
 
-// The LLM engine's command-line flags from the settings: context mode,
-// Tier B rate, drafter, global KV precision (EngineProcess::set_args_provider).
-std::vector<std::string> llm_engine_args(const json::Value& settings);
+// The LLM engine's command-line flags from the model profile and the
+// settings: model files and profile name, context mode, Tier B rate,
+// drafter, global KV precision (EngineProcess::set_args_provider).
+std::vector<std::string> llm_engine_args(const json::Value& settings,
+                                         const ModelProfile& profile = builtin_profiles().front());
+
+// The served model: the running engine's hello over the configured
+// profile, or the profile alone while no engine is ready.
+ModelInfo current_model(const Serving& s);
 
 // Status of the LLM engine as one `status` call reports it.
 struct LlmState {
@@ -60,6 +67,7 @@ struct LlmState {
   bool vision = false;
   std::string engine_build;
   std::string plan_id;  // "<mode>-<hash of the plan JSON>"
+  std::shared_ptr<const ModelInfo> model;  // from this engine's hello
 };
 
 // Waits for a ready LLM engine (up to `timeout`, checking `cancelled`

@@ -40,3 +40,10 @@
 .seg button + button { border-left: 1px solid var(--hairline); }
 .seg button[aria-pressed="true"] { color: var(--accent); background: rgba(0, 229, 255, 0.08); }
 .seg button:disabled { cursor: default; opacity: 0.5; }
+
+.tag {
+  font-size: 11px; color: var(--accent-2); border: 1px solid rgba(0, 255, 156, 0.3);
+  border-radius: 3px; padding: 0 5px; white-space: nowrap;
+}
+.tag.muted { color: var(--text-2); border-color: var(--hairline); }
+.tag.model-tag { color: var(--accent); border-color: rgba(0, 229, 255, 0.35); }

@@ -44,6 +44,10 @@ void ModeJob::run() {
       dropped();
       return;
     }
+    if (!st->model->has_mode(mode_)) {
+      cb_(job_failure("bad_request", "mode " + mode_ + " is not offered by " + st->model->id));
+      return;
+    }
     json::Value req = obj({{"type", "set_mode"}, {"mode", mode_}});
     if (!drafter_.is_null()) req.set("drafter", drafter_);
     const auto t0 = Clock::now();
@@ -124,10 +128,15 @@ void ReplayJob::run() {
 
 void ReplayJob::replay() {
   auto& db = worker_db(s_.config.db_conninfo);
-  const auto row = db.exec("SELECT engine_run_id, chat_id, context_mode FROM runs WHERE id = $1",
+  const auto row = db.exec("SELECT engine_run_id, chat_id, context_mode, coalesce(model_id, '') FROM runs WHERE id = $1",
                            Params{std::to_string(run_id_)});
   if (row.rows() == 0) {
     cb_(job_failure("not_found", "no run " + std::to_string(run_id_)));
+    return;
+  }
+  // A run replays only under the model that produced it: its tokens are that model's.
+  if (const std::string m = row.at(0, 3); !m.empty() && m != s_.config.model) {
+    cb_(job_failure("not_replayable", "the run was produced by " + m + "; the server now serves " + s_.config.model));
     return;
   }
   const auto engine_run = row.get(0, 0);
@@ -222,13 +231,13 @@ void ReplayJob::replay() {
   const auto seed = rec.at("sampling").find("seed");
   const auto ins = db.exec(
       "INSERT INTO runs (chat_id, engine_run_id, engine_build, seed, sampler, plan_id, context_mode, stop_reason, "
-      "prompt_tokens, output_tokens, timings, trace_path, kind, replay_of, reused_tokens) "
-      "VALUES (NULL, $1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10::jsonb, $11, 'replay', $12, 0) RETURNING id",
+      "prompt_tokens, output_tokens, timings, trace_path, kind, replay_of, reused_tokens, model_id) "
+      "VALUES (NULL, $1, $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10::jsonb, $11, 'replay', $12, 0, $13) RETURNING id",
       Params{new_engine_run, st->engine_build,
              seed ? std::optional<std::string>(std::to_string(seed->as_int())) : std::nullopt,
              json::dump(rec.at("sampling")), st->plan_id, st->mode, done.at("stop_reason").as_string(),
              std::to_string(done.at("prompt_tokens").as_int()), std::to_string(out.size()), json::dump(timings),
-             trace, std::to_string(run_id_)});
+             trace, std::to_string(run_id_), st->model->id});
   const std::int64_t new_id = std::stoll(ins.at(0, 0));
   if (trace && s_.aggregator) s_.aggregator->enqueue(new_id, *trace, {});
   json::Value r = result;

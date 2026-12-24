@@ -235,6 +235,27 @@ Open **http://127.0.0.1:8420**. The server listens only on the loopback
 address. To use it from another machine, forward the port over SSH:
 `ssh -L 8420:127.0.0.1:8420 <host>`.
 
+### Choosing the model
+
+The server serves one model at a time, named by the config file's `model`
+key: `inkling-2-mini` (the default) or `qwen4-35b-a3b` (Qwen4 35B-A3B; its
+files are listed in `deploy/models.md`). To switch, change the key and
+restart the service. Chats carry over: a chat started under one model
+continues under the other, with a full prefill on its first turn. Settings
+such as the context mode, sampler and reasoning effort are kept per model.
+File paths and extra engine arguments can be set per model:
+
+```json
+{
+  "model": "qwen4-35b-a3b",
+  "profiles": {"qwen4-35b-a3b": {"model": "/srv/models/Qwen4-35B-A3B-Q4_K_M.gguf", "default_mode": "256k"}}
+}
+```
+
+`doli-server --model qwen4-35b-a3b` overrides the key for one run. The
+systemd unit's instance name is the Unix user the server runs as, not the
+model.
+
 ## Upgrading
 
 <!-- verify: skip (needs the service) -->

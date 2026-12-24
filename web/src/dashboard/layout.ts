@@ -35,3 +35,13 @@ export function columnAt(layout: Column[], x: number): number | null {
 
 /** The routing grid's column groups: prefix 0–5, the loop's three passes, suffix 42–47. */
 export const VISIT_GROUPS = [6, 12, 12, 12, 6];
+
+/**
+ * Column groups for a model's visits: Inkling's prefix, loop passes and
+ * suffix; Qwen4's 40 layers in blocks of 4 (each block ends in a QSA layer).
+ */
+export function visitGroups(visits: number, loop: boolean): number[] {
+  if (loop && visits === 48) return VISIT_GROUPS;
+  if (visits % 4 === 0) return Array.from({ length: visits / 4 }, () => 4);
+  return [visits];
+}

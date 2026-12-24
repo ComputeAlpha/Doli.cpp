@@ -152,7 +152,7 @@ The indexer needs only the pooled key of each complete block, plus the raw keys 
 | IPC | `hello` and `status` gain additive fields (section 9.1). `protocol` stays 1 |
 | Server | Reads the model's capabilities from `hello` once the engine is ready and serves only that model. Settings are stored per model profile. `set_mode` and `POST /api/system/context-mode` accept only the modes the model reports |
 | Interface | Reads capabilities from `GET /api/system` and shows or hides controls and analytics views accordingly (section 11) |
-| Switching | Stop the application, change `model`, start it again. The systemd template unit can carry the profile as its instance name **[verify]** how `doli-server@.service` uses the instance today |
+| Switching | Stop the application, change `model`, start it again. **[verified Q7]** The systemd template's instance is the Unix user (`doli-server@$USER`), so the profile stays in the config file; `doli-server --model PROFILE` overrides it for one run (`deploy/install.md`, "Choosing the model") |
 
 Chats are not tied to a model: a chat started under one model can continue under another, with a full prefill on its first turn. Runs record the model that produced them.
 
@@ -601,7 +601,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 | **Q4 Performance** | Chunkwise GDN prefill, chunked QSA, cold-expert prefill policy, staged host selections for `1m` prefill, promotion policy, decode fusion, thread pinning | Section 13 decode and prefill criteria measured back to back against Q3 and the oracle, in both `256k` and `1m` modes; default-mode decision |
 | **H1 Qwen4 on one card and on the CPU** | Section 17: the fast CPU session for Qwen4, the single-card plan for each card, start-up selection | Section 17.6 criteria for Qwen4 on the Titan V alone, the 3080 Ti alone and the CPU alone. **[done 2026-12-18]** `docs/reports/h1-qwen4-one-card-and-cpu.md`; decided 2026-12-18: one-card gate as dual (bands on lossless formats, KL/NLL for `256k`/`1m`), prefill parity accepted, no `1m` on the CPU, test labels in Q7 |
 | **Q5 Sessions and MTP** **[done 2026-12-18]** | Snapshots and rewind, parked sessions, MTP drafter with verify-without-commit | Rewind and parking tests exact against a fresh prefill within the stated tolerance; speculative output identical to plain decoding |
-| **Q6 Vision, chat module, IPC, telemetry** **[done 2026-12-18, pending review]** | Qwen4 vision; engine chat module and structured events; capabilities in `hello`; frame version 2; soak | Additive contract revisions written; 1-hour soak over IPC with no leak. `docs/reports/q6-vision-chat-ipc-telemetry.md`; vision agreement with llama.cpp gated on the position scheme (grid vs sequential), bands reported as in Q1 |
+| **Q6 Vision, chat module, IPC, telemetry** **[done 2026-12-18]** | Qwen4 vision; engine chat module and structured events; capabilities in `hello`; frame version 2; soak | Additive contract revisions written; 1-hour soak over IPC with no leak. `docs/reports/q6-vision-chat-ipc-telemetry.md`; vision agreement with llama.cpp gated on the position scheme (grid vs sequential), bands reported as in Q1; decided 2026-12-24: image cap 2,116, GPU vision encoder in Q7 (16 encode threads meanwhile), no CPU telemetry |
 | **Q7 Server and interface** | Model profiles, per-model settings, the V0 endpoint moved onto structured events and served for Qwen4, analytics adaptation, migration | Agent end-to-end criterion under both models; web interface works under both models |
 | **Gate** | Reports, bench, open-issue list | All of section 13 |
 
@@ -642,7 +642,7 @@ Working rules as in `doli_plan.md` section 0: one phase branch, milestone tags, 
 1. ~~Which Q4_K_M build~~ Closed in Q0 [decision 2026-12-17]: ggml-org's Q4_K_M merged into one file (3.1); no split-file loading is needed.
 2. Whether `1m` becomes the default mode (6.7).
 3. Whether a second API format (Anthropic Messages or Responses) is added for VS Code, after V0 shows what Chat Completions loses.
-4. GPU vision port (section 10).
+4. ~~GPU vision port~~ Decided 2026-12-24 (Q6 report): port the encoder to CUDA in Q7 (section 10).
 5. Whether VS Code runs should be attachable to a project for analytics filtering.
 6. Number of parked sessions and snapshots, after measuring real agent sessions.
 
@@ -750,7 +750,7 @@ For each of A, B, C and D, and for each model:
 - **Function:** tool-call grammar, vision, prefix reuse and rewind, the long-context passkey for the configuration's default mode, and the VS Code agent session.
 - **Speed:** `doli-bench` decode at empty and at the default mode's fill, and prefill, appended to `bench/history.csv` with the configuration recorded. Floors for B, C and D are the best tuned llama.cpp result on the same hardware and file.
 - **Placement:** the plan and the share of expert evaluations served from VRAM and from the CPU, from telemetry.
-- **How it is run:** B and C by hiding the other card from the process, D by `--devices cpu`, so all four can be measured on today's machine before the 3080 Ti leaves. Tests carry the labels `cpu`, `gpu1` and `gpu2`.
+- **How it is run:** B and C by hiding the other card from the process, D by `--devices cpu`, so all four can be measured on today's machine before the 3080 Ti leaves. Tests carry the labels `cpu`, `gpu1` and `gpu2`. **[done Q7]** Added next to the existing labels, with `ctest` presets of the same names.
 
 ### 17.7 Later cards
 

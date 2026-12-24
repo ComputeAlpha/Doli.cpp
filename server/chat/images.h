@@ -27,6 +27,16 @@ inline constexpr int kImagePatch = 40;            // px per token side
 inline constexpr int kEngineMaxImageTokens = 4096;  // engine limit per image
 inline constexpr std::int64_t kMaxImagePixels = 64LL * 1024 * 1024;  // decoded size cap
 
+// How the served model turns an image into tokens (hello.image).
+struct ImageGeometry {
+  int pixels_per_token = kImagePatch;
+  int max_tokens = kEngineMaxImageTokens;
+  bool nearest = false;  // sides round to the nearest multiple (Qwen4); else pad up (Inkling)
+  // From the engine's hello.image; Inkling's geometry when absent.
+  static ImageGeometry from_hello(const json::Value& image);
+  int tokens(int width, int height) const noexcept;
+};
+
 struct RgbImage {
   int width = 0;
   int height = 0;
@@ -41,17 +51,18 @@ std::string sniff_image_type(std::string_view bytes);
 RgbImage decode_image(std::string_view bytes);
 
 // Tokens the engine spends on a width x height image.
-int image_tokens(int width, int height) noexcept;
+int image_tokens(int width, int height) noexcept;  // Inkling's geometry
 
 // The largest size with the same aspect ratio whose token count is at most
 // max_tokens (the input size when it already fits). Never smaller than 1 px.
-void fit_image_size(int width, int height, int max_tokens, int& out_w, int& out_h) noexcept;
+void fit_image_size(int width, int height, int max_tokens, int& out_w, int& out_h,
+                    const ImageGeometry& g = {}) noexcept;
 
 // Area-averaging resize (downscale) or nearest (no-op sizes).
 RgbImage resize_image(const RgbImage& in, int width, int height);
 
 // decode + fit + resize.
-RgbImage prepare_image(std::string_view bytes, int max_tokens);
+RgbImage prepare_image(std::string_view bytes, int max_tokens, const ImageGeometry& g = {});
 
 // The ipc.md image object: {"width", "height", "rgb": base64}.
 json::Value engine_image_json(const RgbImage& img);

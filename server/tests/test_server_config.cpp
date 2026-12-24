@@ -57,6 +57,29 @@ TEST(Config, RejectsUnknownKeysAndBadTypes) {
   }
 }
 
+TEST(Config, ModelProfiles) {
+  auto c = default_config();
+  EXPECT_EQ(c.model, "inkling-2-mini");
+  EXPECT_EQ(c.profile().default_mode, "64k");
+  apply_json(c, json::parse(R"({"model": "qwen4-35b-a3b",
+      "profiles": {"qwen4-35b-a3b": {"model": "/m/q.gguf", "default_mode": "1m", "args": ["--devices", "0"]}}})"));
+  EXPECT_EQ(c.profile().id, "qwen4-35b-a3b");
+  EXPECT_EQ(c.profile().model, "/m/q.gguf");
+  EXPECT_EQ(c.profile().default_mode, "1m");
+  EXPECT_EQ(c.profile().args, (std::vector<std::string>{"--devices", "0"}));
+  EXPECT_TRUE(c.profile().has_mode("256k"));
+  EXPECT_FALSE(c.profile().has_mode("32k"));
+  EXPECT_EQ(to_json(c).at("model").as_string(), "qwen4-35b-a3b");
+  EXPECT_EQ(to_json(c).at("profiles").at("qwen4-35b-a3b").at("default_mode").as_string(), "1m");
+  // Unknown profiles and modes are errors; profiles cannot be added.
+  EXPECT_THROW(apply_json(c, json::parse(R"({"model": "llama"})")), ConfigError);
+  EXPECT_THROW(apply_json(c, json::parse(R"({"profiles": {"llama": {}}})")), ConfigError);
+  EXPECT_THROW(apply_json(c, json::parse(R"({"profiles": {"inkling-2-mini": {"default_mode": "256k"}}})")),
+               ConfigError);
+  c.model = "nope";
+  EXPECT_THROW(c.profile(), ConfigError);
+}
+
 TEST(Config, RefusesNonLoopbackHost) {
   auto c = default_config();
   c.engines.llm.enabled = c.engines.aux.enabled = false;

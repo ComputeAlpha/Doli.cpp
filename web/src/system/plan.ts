@@ -53,6 +53,20 @@ export function layerMap(p: Plan, layers = 24): LayerHome[] {
   });
 }
 
+/** Qwen4's plan (qwen4 spec 6): one stage per card, a layer range each, experts by usage. */
+export interface StagePlan {
+  stages: { device: number; name: string; layers: [number, number]; head: boolean; budget_mib: number; fixed_mib: number; resident_experts: number; margin_mib: number }[];
+  resident_per_layer?: number[];
+  host_experts: number;
+  host_expert_mib: number;
+  resident_decode_share: number;
+  usage?: string;
+}
+
+export function isStagePlan(v: unknown): v is StagePlan {
+  return typeof v === "object" && v !== null && Array.isArray((v as { stages?: unknown }).stages) && "resident_decode_share" in v;
+}
+
 export function isPlan(v: unknown): v is Plan {
   return typeof v === "object" && v !== null && "core" in v && "edge" in v && "feasible" in v;
 }

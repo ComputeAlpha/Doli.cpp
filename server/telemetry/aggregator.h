@@ -18,7 +18,7 @@
 #include <thread>
 #include <vector>
 
-#include "chat/output_parser.h"
+#include "chat/structured.h"
 
 namespace doli::server {
 

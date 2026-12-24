@@ -46,6 +46,7 @@ std::optional<LlmState> wait_for_llm(Serving& s, std::chrono::milliseconds timeo
         if (const auto* m = st.find("engine_build"); m && m->is_string()) out.engine_build = m->as_string();
         const json::Value* plan = st.find("plan");
         out.plan_id = out.mode + "-" + fnv_hex(plan ? json::dump(*plan, {.sort_keys = true}) : std::string());
+        out.model = std::make_shared<const ModelInfo>(ModelInfo::from_hello(s.config.profile(), client->hello()));
         return out;
       } catch (const EngineError&) {
         // Restarting under us: wait for the next one.
@@ -121,9 +122,23 @@ void EngineStream::cancel() {
   client_->cancel(id_);
 }
 
-std::vector<std::string> llm_engine_args(const json::Value& s) {
-  std::vector<std::string> a = {"--mode", s.at("context_mode").as_string(), "--tier-b",
-                                std::to_string(s.at("telemetry").at("tier_b_every").as_int())};
+ModelInfo current_model(const Serving& s) {
+  const ModelProfile& p = s.config.profile();
+  if (EngineProcess* e = s.supervisor ? s.supervisor->get("llm") : nullptr) {
+    if (auto c = e->client(); c && c->connected()) return ModelInfo::from_hello(p, c->hello());
+  }
+  return ModelInfo::from_profile(p);
+}
+
+std::vector<std::string> llm_engine_args(const json::Value& s, const ModelProfile& p) {
+  std::vector<std::string> a;
+  if (!p.model.empty()) a.insert(a.end(), {"--model", p.model.string()});
+  if (!p.drafter.empty()) a.insert(a.end(), {"--drafter", p.drafter.string()});
+  if (!p.mmproj.empty()) a.insert(a.end(), {"--mmproj", p.mmproj.string()});
+  a.insert(a.end(), {"--profile", p.id});
+  a.insert(a.end(), p.args.begin(), p.args.end());
+  a.insert(a.end(), {"--mode", s.at("context_mode").as_string(), "--tier-b",
+                     std::to_string(s.at("telemetry").at("tier_b_every").as_int())});
   if (s.at("drafter").is_bool()) a.push_back(s.at("drafter").as_bool() ? "--drafter-on" : "--no-drafter");
   if (const auto& kv = s.at("kv_precision").as_string(); kv != "auto") a.insert(a.end(), {"--kv", kv});
   return a;

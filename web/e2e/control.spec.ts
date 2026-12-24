@@ -10,7 +10,8 @@ test("system shows devices, engines and the plan, and switches the context mode"
   await expect(page.getByRole("meter", { name: "GPU 0 memory" })).toBeVisible();
   await expect(page.getByLabel("llm engine")).toContainText("ready");
   await expect(page.getByLabel("Placement plan")).toContainText("feasible");
-  await expect(page.getByLabel("Layer placement").locator(".layer")).toHaveCount(24);
+  const { model } = (await (await page.request.get("/api/system")).json()) as { model?: { layout?: { layers?: number } } };
+  await expect(page.getByLabel("Layer placement").locator(".layer")).toHaveCount(model?.layout?.layers ?? 24);
   test.skip(REAL, "a mode switch reloads the real engine");
   const modes = page.getByRole("group", { name: "Context mode" });
   await modes.getByRole("button", { name: "32k" }).click();
@@ -128,7 +129,14 @@ test("a run without a trace says so, and a cancelled run cannot be replayed", as
 test("the System screen shows disk use and retention", async ({ page }) => {
   await page.goto("/system");
   const card = page.getByRole("region", { name: "Storage" });
-  await expect(card).toContainText("1.72 GB · 912 runs");
-  await expect(card).toContainText("7 days");
-  await expect(card).toContainText("37 expired, 2 unreferenced");
+  if (REAL) {
+    // A real server's numbers vary; check what the card says, not the values.
+    await expect(card).toContainText(/\d[\d.,]* ?[KMGT]?B · [\d,]+ runs?/);
+    await expect(card).toContainText(/\d+ days?/);
+    await expect(card).toContainText(/\d+ expired, \d+ unreferenced/);
+  } else {
+    await expect(card).toContainText("1.72 GB · 912 runs");
+    await expect(card).toContainText("7 days");
+    await expect(card).toContainText("37 expired, 2 unreferenced");
+  }
 });

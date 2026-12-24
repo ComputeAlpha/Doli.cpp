@@ -24,6 +24,7 @@ tok::Qwen4ChatOptions options_of(const RenderOptions& o) {
   q.enable_thinking = o.enable_thinking;
   q.preserve_thinking = o.preserve_thinking;
   q.tools = o.tools;
+  q.add_generation_prompt = o.add_generation_prompt;
   return q;
 }
 
@@ -175,7 +176,8 @@ class Qwen4Parser final : public Parser {
     d.index = static_cast<int>(calls_.size());
     if (!named_) d.name = c.name;
     d.arguments_delta = c.valid ? json::dump(c.arguments) : std::string();
-    if (!d.name.empty() || !d.arguments_delta.empty()) out.push_back(std::move(d));
+    d.valid = c.valid ? 1 : 0;
+    out.push_back(std::move(d));
     calls_.push_back(std::move(c));
   }
 

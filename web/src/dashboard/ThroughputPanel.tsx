@@ -6,9 +6,22 @@ import { fmtInt } from "../format";
 import type { Scope } from "./DashboardPage";
 
 type Run = Schemas["RunSummary"];
-const MODE_COLORS: Record<string, string> = { "32k": "#3d5afe", "64k": "#00e5ff", "128k": "#d500f9" };
-const STAGES = ["prefix", "pass1", "pass2", "pass3", "suffix", "head", "sample", "hop_edge_core", "hop_core_edge"];
-const STAGE_COLORS = ["#555", "#00e5ff", "#00b8d4", "#008ba3", "#3d5afe", "#d500f9", "#ffe600", "#ff8a00", "#ff8a00"];
+export const MODE_COLORS: Record<string, string> = { "32k": "#3d5afe", "64k": "#00e5ff", "128k": "#d500f9", "256k": "#00ff9c", "1m": "#ff8a00" };
+
+/** ms_per_token keys in execution order: frame version 1 (Inkling) and 2 (Qwen4). */
+const STAGE_KEYS: [string, string][] = [
+  ["prefix", "#555"], ["pass1", "#00e5ff"], ["pass2", "#00b8d4"], ["pass3", "#008ba3"], ["suffix", "#3d5afe"],
+  ["stage1", "#00e5ff"], ["hop_stage12", "#ff8a00"], ["stage2", "#00ff9c"],
+  ["head", "#d500f9"], ["cpu_experts", "#7c4dff"], ["mtp_draft", "#00b8d4"], ["sample", "#ffe600"],
+  ["hop_edge_core", "#ff8a00"], ["hop_core_edge", "#ff8a00"],
+];
+
+/** The stage keys a breakdown has, known ones in execution order, then any others; with colours. */
+export function stageKeys(ms: Record<string, number>): { key: string; color: string }[] {
+  const known = STAGE_KEYS.filter(([k]) => k in ms).map(([key, color]) => ({ key, color }));
+  const other = Object.keys(ms).filter((k) => !STAGE_KEYS.some(([x]) => x === k)).map((key) => ({ key, color: "#888" }));
+  return [...known, ...other];
+}
 
 interface Metric { key: string; label: string; unit: string; get: (r: Run) => number | null }
 export const METRICS: Metric[] = [
@@ -50,7 +63,7 @@ function Scatter({ runs, m, onPick }: { runs: Run[]; m: Metric; onPick: (id: num
   );
 }
 
-export function ThroughputPanel({ scope }: { scope: Scope }) {
+export function ThroughputPanel({ scope, modelId }: { scope: Scope; modelId?: string | undefined }) {
   const navigate = useNavigate();
   const [mode, setMode] = useState("");
   const runs = useQuery({
@@ -63,14 +76,17 @@ export function ThroughputPanel({ scope }: { scope: Scope }) {
     queryFn: ({ signal }) => api("get", "/api/analytics/throughput", { query: scope, signal }),
     staleTime: 30_000,
   });
-  const all = runs.data?.runs ?? [];
+  // The run list has no model filter: keep the served model's runs (null: before the model was recorded).
+  const all = (runs.data?.runs ?? []).filter((r) => !modelId || r.model_id === null || r.model_id === modelId);
   const modes = [...new Set(all.map((r) => r.context_mode).filter(Boolean))] as string[];
   const shown = mode ? all.filter((r) => r.context_mode === mode) : all;
   const a = agg.data;
   const ms = (a?.ms_per_token ?? {}) as Record<string, number>;
-  const total = STAGES.reduce((n, k) => n + Math.max(0, ms[k] ?? 0), 0);
+  const stages = stageKeys(ms);
+  const total = stages.reduce((n, s) => n + Math.max(0, ms[s.key] ?? 0), 0);
   const spec = (a?.speculative ?? {}) as { drafted?: number; accepted?: number; acceptance?: number };
-  const negHop = STAGES.filter((k) => k.startsWith("hop") && (ms[k] ?? 0) < 0);
+  const spill = (a?.spill ?? {}) as { cold_experts_per_token?: number };
+  const negHop = stages.map((s) => s.key).filter((k) => k.startsWith("hop") && (ms[k] ?? 0) < 0);
   return (
     <section className="card dash-panel" aria-label="Throughput">
       <header className="dash-head">
@@ -87,11 +103,11 @@ export function ThroughputPanel({ scope }: { scope: Scope }) {
       {a ? (
         <div>
           <h3 className="small dash-sub">
-            Where a token's time goes <span className="muted mono">({fmtInt(a.tokens)} tokens over {a.runs} runs · {a.tokens_per_s?.toFixed(1)} tok/s wall{spec.drafted ? ` · ${Math.round((spec.acceptance ?? 0) * 100)} % drafts accepted` : ""})</span>
+            Where a token's time goes <span className="muted mono">({fmtInt(a.tokens)} tokens over {a.runs} runs · {a.tokens_per_s?.toFixed(1)} tok/s wall{spec.drafted ? ` · ${Math.round((spec.acceptance ?? 0) * 100)} % drafts accepted` : ""}{typeof spill.cold_experts_per_token === "number" ? ` · ${spill.cold_experts_per_token.toFixed(2)} cold experts per token` : ""})</span>
           </h3>
           <div className="stage-bar" role="img" aria-label="Milliseconds per token by stage">
-            {STAGES.filter((k) => (ms[k] ?? 0) > 0).map((k) => (
-              <div key={k} style={{ flexGrow: ms[k], background: STAGE_COLORS[STAGES.indexOf(k)] }} title={`${k}: ${ms[k]!.toFixed(3)} ms`}>
+            {stages.filter(({ key: k }) => (ms[k] ?? 0) > 0).map(({ key: k, color }) => (
+              <div key={k} style={{ flexGrow: ms[k], background: color }} title={`${k}: ${ms[k]!.toFixed(3)} ms`}>
                 {(ms[k] ?? 0) / total > 0.08 ? <span>{k} {ms[k]!.toFixed(2)}</span> : null}
               </div>
             ))}

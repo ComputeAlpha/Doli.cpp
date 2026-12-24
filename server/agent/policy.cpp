@@ -135,11 +135,15 @@ std::string PromptSet::key() const {
   return std::to_string(persona_id.value_or(0)) + "." + std::to_string(tools_id.value_or(0));
 }
 
-PromptSet load_prompts(db::PgConnection& c) {
+PromptSet load_prompts(db::PgConnection& c, const std::string& profile) {
   PromptSet p;
   p.persona = default_persona();
   p.summary = default_summary_prompt();
-  const auto r = c.exec("SELECT name, id, body FROM prompt_versions WHERE active AND name IN ('persona', 'tools', 'summary')");
+  const auto r = c.exec(
+      "SELECT DISTINCT ON (name) name, id, body FROM prompt_versions "
+      "WHERE active AND name IN ('persona', 'tools', 'summary') AND (profile IS NULL OR profile = $1) "
+      "ORDER BY name, profile IS NULL",
+      {profile});
   for (int i = 0; i < r.rows(); ++i) {
     const std::string name = r.at(i, 0);
     const std::int64_t id = std::stoll(r.at(i, 1));

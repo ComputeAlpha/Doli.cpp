@@ -381,3 +381,89 @@ describe("mock API matches openapi.yaml", () => {
     expect((await call("GET", "/api/analytics/coactivation?layer=2&pass=1")).status).toBe(400);
   });
 });
+
+describe("mock API serving Qwen4 (doli_mock_model cookie) matches openapi.yaml", () => {
+  const Q4 = { Cookie: "doli_mock_model=qwen4-35b-a3b" };
+  async function q4(method: string, url: string, body?: unknown) {
+    const init: RequestInit = { method, headers: { ...Q4, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) } };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    const r = await fetch(base + url, init);
+    const text = await r.text();
+    return { status: r.status, headers: r.headers, body: text ? (JSON.parse(text) as unknown) : undefined };
+  }
+  const gets: [string, string][] = [
+    ["/api/health", "/api/health"],
+    ["/api/system", "/api/system"],
+    ["/api/settings", "/api/settings"],
+    ["/api/prompts", "/api/prompts"],
+    ["/api/runs", "/api/runs"],
+    ["/api/runs/1", "/api/runs/{id}"],
+    ["/api/runs/2", "/api/runs/{id}"],
+    ["/api/chats/1/messages", "/api/chats/{id}/messages"],
+    ["/api/analytics/experts", "/api/analytics/experts"],
+    ["/api/analytics/loop", "/api/analytics/loop"],
+    ["/api/analytics/throughput", "/api/analytics/throughput"],
+    ["/api/analytics/coactivation?layer=33&pass=0&top=10", "/api/analytics/coactivation"],
+  ];
+  it.each(gets)("GET %s", async (url, p) => {
+    const r = await q4("GET", url);
+    check("get", p, r.status, r.body);
+  });
+
+  it("describes the served model, and the other profile keeps Inkling's", async () => {
+    const s = (await q4("GET", "/api/system")).body as Record<string, any>;
+    expect(s.model).toMatchObject({ id: "qwen4-35b-a3b", loop: false, kv_precisions: ["auto"], default_mode: "256k" });
+    expect(s.model.modes.map((m: { name: string }) => m.name)).toEqual(["64k", "256k", "1m"]);
+    expect(s.model.vscode_entry).toMatchObject({ id: "qwen4-35b-a3b", contextWindow: 262144 });
+    expect(s.llm.drafter_stats).toMatchObject({ pays: true });
+    expect(s.llm.session_cache).toBeDefined();
+    const ink = (await call("GET", "/api/system")).body as Record<string, any>;
+    expect(ink.model).toMatchObject({ id: "inkling-2-mini", loop: true });
+    expect(ink.llm.drafter_stats).toBeUndefined();
+  });
+
+  it("settings take Qwen4's values only", async () => {
+    let r = await q4("GET", "/api/settings");
+    expect(r.body).toMatchObject({ context_mode: "256k", max_tokens: 16384, sampler: { top_k: 20, top_p: 0.95 }, vision: { max_image_tokens: 2116 } });
+    for (const bad of [{ kv_precision: "q8_0" }, { context_mode: "128k" }, { reasoning_effort: { adhoc: "medium" } }, { reasoning_effort: { adhoc: 0.5 } }, { vision: { max_image_tokens: 2117 } }]) {
+      r = await q4("PUT", "/api/settings", bad);
+      expect(r.status, JSON.stringify(bad)).toBe(400);
+    }
+    r = await q4("PUT", "/api/settings", { reasoning_effort: { think_harder: "high" } });
+    check("put", "/api/settings", 200, r.body);
+    await q4("PUT", "/api/settings", { reasoning_effort: { think_harder: "xhigh" } });
+  });
+
+  it("analytics have Qwen4's shapes", async () => {
+    const e = (await q4("GET", "/api/analytics/experts")).body as { visits: number; experts: number; classes: Record<string, number[]> };
+    expect([e.visits, e.experts, e.classes.all!.length]).toEqual([40, 256, 40 * 256]);
+    const l = (await q4("GET", "/api/analytics/loop")).body as Record<string, any>;
+    expect(l.frame_version).toBe(2);
+    expect(l.tiers.cold_per_visit).toHaveLength(40);
+    expect(l.qsa).toMatchObject({ layers: 10, heads: 16 });
+    expect(l.qsa.select).toHaveLength(40);
+    expect(l.qsa.attn_entropy).toHaveLength(160);
+    const t = (await q4("GET", "/api/analytics/throughput")).body as { ms_per_token: Record<string, number> };
+    expect(Object.keys(t.ms_per_token)).toContain("stage1");
+    expect((await q4("GET", "/api/analytics/coactivation?layer=9&pass=3")).status).toBe(400);
+  });
+
+  it("Qwen4 runs carry version 2 frames; modes and prompts follow the profile", async () => {
+    const runs = ((await q4("GET", "/api/runs")).body as { runs: { id: number; model_id: string }[] }).runs;
+    expect(runs.find((r) => r.id === 1)!.model_id).toBe("qwen4-35b-a3b");
+    expect(runs.find((r) => r.id === 2)!.model_id).toBe("inkling-2-mini");
+    const r = await fetch(`${base}/api/runs/1/frames?start=10&count=20`, { headers: Q4 });
+    expect(r.headers.get("x-frame-version")).toBe("2");
+    const dv = new DataView(await r.arrayBuffer());
+    expect(dv.getUint16(4, true)).toBe(2);
+    expect(dv.byteLength).toBe(20 * 2000);
+    let m = await q4("POST", "/api/system/context-mode", { mode: "128k" });
+    expect(m.status).toBe(400);
+    m = await q4("POST", "/api/system/context-mode", { mode: "1m" });
+    check("post", "/api/system/context-mode", 200, m.body);
+    await q4("POST", "/api/system/context-mode", { mode: "256k" });
+    const p = await q4("POST", "/api/prompts", { name: "persona", body: "Qwen persona", profile: "qwen4-35b-a3b" });
+    check("post", "/api/prompts", 201, p.body);
+    expect(p.body).toMatchObject({ profile: "qwen4-35b-a3b" });
+  });
+});

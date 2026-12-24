@@ -84,10 +84,12 @@ test("images can be attached and the chat's controls persist", async ({ page }) 
   await page.getByRole("button", { name: "Remove dot.png" }).click();
   await expect(page.locator(".attachment img")).toHaveCount(0);
 
-  await page.getByLabel("Context mode").selectOption("128k");
+  // The model's largest mode (Inkling 128k, Qwen4 1m); "high" is an effort of both.
+  const mode = (await page.getByLabel("Context mode").locator("option").last().getAttribute("value"))!;
+  await page.getByLabel("Context mode").selectOption(mode);
   await page.getByLabel("Reasoning effort").selectOption("high");
-  await expect(page.getByLabel("Context mode")).toHaveValue("128k");
+  await expect(page.getByLabel("Context mode")).toHaveValue(mode);
   await page.reload();
-  await expect(page.getByLabel("Context mode")).toHaveValue("128k");
+  await expect(page.getByLabel("Context mode")).toHaveValue(mode);
   await expect(page.getByLabel("Reasoning effort")).toHaveValue("high");
 });

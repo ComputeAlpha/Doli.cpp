@@ -86,6 +86,8 @@ struct PromptSet {
 
 const char* default_persona();
 const char* default_summary_prompt();
-PromptSet load_prompts(db::PgConnection& c);
+// The active versions for a model profile: a version of that profile wins
+// over one for every model (profile NULL); the built-in text otherwise.
+PromptSet load_prompts(db::PgConnection& c, const std::string& profile = "inkling-2-mini");
 
 }  // namespace doli::server

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "common/json.h"
+#include "config/config.h"
 #include "db/pg.h"
 #include "eval/eval_set.h"
 #include "eval/scoring.h"
@@ -52,7 +53,9 @@ struct RunRequest {
 };
 
 // Parses {categories?, cases?, configs?}; throws std::invalid_argument.
-RunRequest parse_request(const json::Value& body, const EvalSet& set);
+// Configurations are checked against the served model's modes and KV precisions.
+RunRequest parse_request(const json::Value& body, const EvalSet& set,
+                         const ModelProfile& model = builtin_profiles().front());
 
 // Pass rates and means over the results of one configuration.
 struct CaseResult {

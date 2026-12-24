@@ -26,6 +26,7 @@ class Inkling2Format final : public Format {
   std::unique_ptr<Grammar> grammar(const json::Value& tools) const override;
   std::vector<std::int32_t> stop_tokens() const override;
   std::int32_t image_token() const override { return image_; }
+  std::vector<std::int32_t> turn_close() const override;
   json::Value reasoning() const override;
 
  private:

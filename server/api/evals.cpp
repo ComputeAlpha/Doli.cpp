@@ -63,7 +63,7 @@ void register_eval_routes(AppContext& ctx) {
         if (!body) return;
         eval::RunRequest r;
         try {
-          r = eval::parse_request(*body, ctx.evals->set());
+          r = eval::parse_request(*body, ctx.evals->set(), ctx.config.profile());
         } catch (const std::invalid_argument& e) {
           cb(json_error(drogon::k400BadRequest, "bad_request", e.what()));
           return;

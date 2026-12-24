@@ -7,7 +7,10 @@ import { chatKeys } from "../chat/streams";
 import { toast } from "../components/toasts";
 import { fmtAgo, fmtInt, fmtMs } from "../format";
 import { fetchRunFrames, type RunFrames } from "../telemetry/fetchFrames";
-import { STAGES, VISITS } from "../telemetry/frames";
+import { modelLabel, useModel } from "../api/model";
+import { stageKeys } from "../dashboard/ThroughputPanel";
+import { EntropyGrid, SelectBars, type QsaV2, type TiersV2 } from "../dashboard/Qwen4Panels";
+import { QSA_BINS, QSA_HEADS, QSA_LAYERS, qsaLayer, stagesOf } from "../telemetry/frames";
 import { MiniBars } from "./MiniBars";
 import { RoutingGrid } from "./RoutingGrid";
 import { runKeys, StopReason } from "./RunsPage";
@@ -64,6 +67,7 @@ export function RunDetail({ id }: { id: number }) {
 }
 
 function RunFacts({ r }: { r: Run }) {
+  const model = useModel();
   const t = r.timings as Obj;
   const spec = (t.speculative ?? null) as { drafted?: number; accepted?: number } | null;
   return (
@@ -81,6 +85,8 @@ function RunFacts({ r }: { r: Run }) {
         <summary className="small">Engine, sampling and timings</summary>
         <div className="run-more-body">
           <dl className="kv">
+            <dt>model</dt><dd>{modelLabel(model, r.model_id)}{model && r.model_id && r.model_id !== model.id ? <span className="muted"> (not the served model)</span> : null}</dd>
+            <dt>source</dt><dd>{r.source === "api" ? "OpenAI-compatible API" : "Doli"}</dd>
             <dt>engine run</dt><dd>{r.engine_run_id ?? "—"}</dd>
             <dt>engine build</dt><dd>{r.engine_build || "—"}</dd>
             <dt>plan</dt><dd>{r.plan_id ?? "—"}</dd>
@@ -213,10 +219,17 @@ function TokenPanel({ f, i }: { f: NonNullable<RunFrames["frames"]>; i: number }
           <dt>position</dt><dd>{fmtInt(f.pos[i])}</dd>
           <dt>token → next</dt><dd>{f.token[i]} → {f.next[i]}</dd>
           <dt>total</dt><dd>{total.toFixed(2)} ms · round {f.roundMs[i]!.toFixed(2)} ms</dd>
-          {STAGES.map((s, k) => (<Fragment key={s}><dt>{s}</dt><dd>{stages[k]!.toFixed(3)} ms</dd></Fragment>))}
+          {stagesOf(f.version).map((s, k) => (s === "reserved" ? null : <Fragment key={s}><dt>{s}</dt><dd>{stages[k]!.toFixed(3)} ms</dd></Fragment>))}
           <dt>hand-offs</dt><dd>{f.hopMs[i * 2]!.toFixed(3)} / {f.hopMs[i * 2 + 1]!.toFixed(3)} ms</dd>
           <dt>speculation</dt><dd>{f.mtpLen[i] ? `draft ${f.mtpLen[i]}, accepted ${f.mtpAccepted[i]}, row ${f.mtpRow[i]}` : "plain step"}</dd>
           <dt>host memory</dt><dd>{f.t2Layers[i] || f.kvHostBlocks[i] ? `${f.t2Layers[i]} expert layers · ${f.kvHostBlocks[i]} KV blocks` : "none"}</dd>
+          {f.version === 2 ? (
+            <>
+              <dt>cold experts</dt><dd>{Array.from(f.cold.subarray(i * f.visits, (i + 1) * f.visits)).reduce((a, b) => a + b, 0)} of {f.visits * 8} not in VRAM</dd>
+              <dt>QSA host rows</dt><dd>{fmtInt(Array.from(f.qsaHostRows.subarray(i * QSA_LAYERS, (i + 1) * QSA_LAYERS)).reduce((a, b) => a + b, 0))}</dd>
+              {tierB ? <><dt>K/V rows</dt><dd>{fmtInt(f.kvRowsVram[i])} VRAM · {fmtInt(f.kvRowsHost[i])} host</dd></> : null}
+            </>
+          ) : null}
           <dt>KV rows</dt><dd>{fmtInt(f.kvRows[i])}</dd>
           <dt>Tier B</dt><dd>{tierB ? "yes" : "no"}</dd>
         </dl>
@@ -224,7 +237,13 @@ function TokenPanel({ f, i }: { f: NonNullable<RunFrames["frames"]>; i: number }
       </div>
       <div className="token-routing">
         <RoutingGrid frames={f} index={i} />
-        {tierB ? (
+        {tierB && f.version === 2 ? (
+          <div>
+            <h3 className="small">QSA selection of token {i + 1}</h3>
+            <SelectBars select={Array.from(f.qsaSelect.subarray(i * QSA_LAYERS * QSA_BINS.length, (i + 1) * QSA_LAYERS * QSA_BINS.length))} bins={QSA_BINS} />
+          </div>
+        ) : null}
+        {tierB && f.version === 1 ? (
           <MiniBars label={`Loop change of token ${i + 1}`} labels={(k) => `L${k + 6}`} height={48}
             series={[
               { name: "pass 1 → 2", values: Array.from(f.loopDelta.subarray(i * 24, i * 24 + 12)), color: "#00e5ff" },
@@ -241,21 +260,22 @@ function Aggregates({ r }: { r: Run }) {
   if (!a) return r.frame_count ? <p className="muted small">Aggregates are being computed…</p> : null;
   const tb = a.throughput_breakdown;
   const ms = (tb.ms_per_token ?? {}) as Record<string, number>;
-  const order = ["prefix", "pass1", "pass2", "pass3", "suffix", "head", "sample", "hop_edge_core", "hop_core_edge"];
-  const sum = order.reduce((n, k) => n + (ms[k] ?? 0), 0);
+  const stages = stageKeys(ms);
+  const sum = stages.reduce((n, s) => n + Math.max(0, ms[s.key] ?? 0), 0);
   const ls = a.loop_stats;
   const ld = (ls.loop_delta ?? {}) as { pass12?: number[]; pass23?: number[] };
   const ro = (ls.routing_overlap ?? {}) as { pass12?: number[]; pass23?: number[]; pass13?: number[] };
   const ent = (ls.router_entropy ?? []) as number[];
   const spec = (tb.speculative ?? {}) as { rounds?: number; drafted?: number; accepted?: number };
-  const spill = (tb.spill ?? {}) as { t2_layers_mean?: number; kv_host_blocks_max?: number };
-  const colors = ["#3a3a3a", "#00e5ff", "#00b8d4", "#008ba3", "#3d5afe", "#d500f9", "#ffe600", "#ff8a00", "#ff8a00"];
+  const spill = (tb.spill ?? {}) as { t2_layers_mean?: number; kv_host_blocks_max?: number; cold_experts_per_token?: number };
+  const tiers = ls.frame_version === 2 ? (ls.tiers as TiersV2 | undefined) : undefined;
+  const qsa = ls.frame_version === 2 ? (ls.qsa as QsaV2 | undefined) : undefined;
   return (
     <section className="card aggregates" aria-label="Aggregates">
       <h2 className="section-title">Where the time went <span className="muted small">({fmtInt(num(tb.tokens))} tokens, {fmtInt(num(tb.rounds))} rounds)</span></h2>
       <div className="stage-bar" role="img" aria-label="Milliseconds per token by stage">
-        {order.filter((k) => (ms[k] ?? 0) > 0).map((k) => (
-          <div key={k} style={{ flexGrow: ms[k], background: colors[order.indexOf(k)] }} title={`${k}: ${ms[k]!.toFixed(3)} ms`}>
+        {stages.filter(({ key: k }) => (ms[k] ?? 0) > 0).map(({ key: k, color }) => (
+          <div key={k} style={{ flexGrow: ms[k], background: color }} title={`${k}: ${ms[k]!.toFixed(3)} ms`}>
             {(ms[k] ?? 0) / sum > 0.08 ? <span>{k} {ms[k]!.toFixed(2)}</span> : null}
           </div>
         ))}
@@ -264,6 +284,7 @@ function Aggregates({ r }: { r: Run }) {
         GPU {sum.toFixed(2)} ms per token · wall {num(tb.wall_ms_per_token)?.toFixed(2) ?? "—"} ms per token
         {spec.drafted ? ` · ${fmtInt(spec.accepted)} of ${fmtInt(spec.drafted)} drafts accepted` : " · no speculation"}
         {spill.t2_layers_mean || spill.kv_host_blocks_max ? ` · host spill: ${spill.t2_layers_mean?.toFixed(1)} expert layers, ${spill.kv_host_blocks_max} KV blocks` : ""}
+        {typeof spill.cold_experts_per_token === "number" ? ` · ${spill.cold_experts_per_token.toFixed(2)} cold experts per token` : ""}
       </p>
       <div className="agg-charts">
         {ld.pass12 ? (
@@ -281,7 +302,31 @@ function Aggregates({ r }: { r: Run }) {
               series={[{ name: "1 ↔ 2", values: ro.pass12, color: "#00e5ff" }, ...(ro.pass23 ? [{ name: "2 ↔ 3", values: ro.pass23, color: "#d500f9" }] : []), ...(ro.pass13 ? [{ name: "1 ↔ 3", values: ro.pass13, color: "#3d5afe" }] : [])]} />
           </div>
         ) : null}
-        {ent.length === VISITS ? (
+        {tiers?.cold_per_visit?.length ? (
+          <div>
+            <h3 className="small">Cold experts by layer <span className="muted">(not in VRAM, mean per token{typeof tiers.vram_share === "number" ? `; ${(tiers.vram_share * 100).toFixed(1)} % found in VRAM` : ""})</span></h3>
+            <MiniBars label="Cold experts by layer" labels={(k) => `L${k}`} height={48} series={[{ name: "cold", values: tiers.cold_per_visit, color: "#ff8a00" }]} />
+          </div>
+        ) : null}
+        {qsa?.select?.length ? (
+          <div>
+            <h3 className="small">QSA selection by distance <span className="muted">(Tier B tokens)</span></h3>
+            <SelectBars select={qsa.select} bins={qsa.bins?.length === QSA_BINS.length ? qsa.bins : QSA_BINS} />
+          </div>
+        ) : null}
+        {qsa?.attn_entropy?.length ? (
+          <div>
+            <h3 className="small">Attention entropy per QSA layer and head <span className="muted">(nats)</span></h3>
+            <EntropyGrid values={qsa.attn_entropy} heads={qsa.heads ?? QSA_HEADS} label="Attention entropy per QSA layer and head" />
+          </div>
+        ) : null}
+        {qsa?.host_rows?.some((x) => x > 0) ? (
+          <div>
+            <h3 className="small">Rows read from host RAM per QSA layer</h3>
+            <MiniBars label="Rows read from host RAM" labels={(k) => `L${qsaLayer(k)}`} height={40} format={(v) => v.toFixed(0)} series={[{ name: "rows", values: qsa.host_rows, color: "#ff8a00" }]} />
+          </div>
+        ) : null}
+        {ent.length === 48 || ent.length === 40 ? (
           <div>
             <h3 className="small">Router entropy by visit <span className="muted">(nats, mean over tokens)</span></h3>
             <MiniBars label="Router entropy by visit" labels={(k) => String(k)} height={48} series={[{ name: "entropy", values: ent, color: "#00ff9c" }]} />

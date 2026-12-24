@@ -209,7 +209,13 @@ TEST(EvalRunner, ParsesRequests) {
   };
   EXPECT_EQ(bad(R"({"categories": ["nope"]})"), "categories: unknown nope");
   EXPECT_EQ(bad(R"({"cases": ["fmt_json", 3]})"), "cases: an array of strings");
-  EXPECT_EQ(bad(R"({"configs": [{"kv_precision": "q4"}]})"), "configs.kv_precision: auto, f16 or q8_0");
+  EXPECT_EQ(bad(R"({"configs": [{"kv_precision": "q4"}]})"), "configs.kv_precision: auto, f16, q8_0 (inkling-2-mini)");
+  // Qwen4: each mode fixes its KV storage; its modes reach 1m.
+  const ModelProfile& q4 = builtin_profiles()[1];
+  EXPECT_THROW(parse_request(json::parse(R"({"configs": [{"kv_precision": "f16"}]})"), set, q4), std::invalid_argument);
+  EXPECT_EQ(parse_request(json::parse(R"({"configs": [{"context_mode": "1m"}, {"context_mode": "256k"}]})"), set, q4)
+                .configs.size(),
+            2u);
   EXPECT_EQ(bad(R"({"configs": [{"mode": "32k"}]})"), "configs: unknown field mode");
   EXPECT_EQ(bad(R"({"speed": 1})"), "unknown field speed");
 }
@@ -233,11 +239,25 @@ TEST(EvalRunner, Summaries) {
 
 TEST(EvalRunner, EngineArgsFollowKvPrecision) {
   auto s = settings::defaults();
-  EXPECT_EQ(llm_engine_args(s), (std::vector<std::string>{"--mode", "64k", "--tier-b", "16"}));
+  EXPECT_EQ(llm_engine_args(s),
+            (std::vector<std::string>{"--profile", "inkling-2-mini", "--mode", "64k", "--tier-b", "16"}));
   s.set("kv_precision", "q8_0");
   s.set("drafter", false);
-  EXPECT_EQ(llm_engine_args(s),
-            (std::vector<std::string>{"--mode", "64k", "--tier-b", "16", "--no-drafter", "--kv", "q8_0"}));
+  EXPECT_EQ(llm_engine_args(s), (std::vector<std::string>{"--profile", "inkling-2-mini", "--mode", "64k", "--tier-b",
+                                                          "16", "--no-drafter", "--kv", "q8_0"}));
+}
+
+TEST(EvalRunner, EngineArgsFollowTheModelProfile) {
+  const ModelProfile& q4 = builtin_profiles()[1];
+  const auto s = settings::defaults(q4);
+  const auto a = llm_engine_args(s, q4);
+  ASSERT_GE(a.size(), 6u);
+  EXPECT_EQ(a[0], "--model");
+  EXPECT_EQ(std::filesystem::path(a[1]).filename(), "Qwen4-35B-A3B-Q4_K_M.gguf");
+  EXPECT_EQ(a[2], "--profile");
+  EXPECT_EQ(a[3], "qwen4-35b-a3b");
+  EXPECT_EQ(a[4], "--mode");
+  EXPECT_EQ(a[5], "256k");  // Doli's chat runs 256k under Qwen4 (Q4 decision 1)
 }
 
 }  // namespace

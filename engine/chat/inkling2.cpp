@@ -136,6 +136,7 @@ class Inkling2Parser final : public Parser {
     d.index = static_cast<int>(calls_.size());
     d.name = c.name;
     d.arguments_delta = c.valid ? json::dump(c.arguments) : std::string();
+    d.valid = c.valid ? 1 : 0;
     out.push_back(std::move(d));
     calls_.push_back(std::move(c));
     name_.clear();
@@ -202,6 +203,10 @@ std::unique_ptr<Grammar> Inkling2Format::grammar(const json::Value& tools) const
 }
 
 std::vector<std::int32_t> Inkling2Format::stop_tokens() const { return {tok_.eos()}; }
+
+std::vector<std::int32_t> Inkling2Format::turn_close() const {
+  return {end_message_, tok_.find(ct::kEndSampling).value_or(tok_.eos())};
+}
 
 json::Value Inkling2Format::reasoning() const {
   json::Value r = json::Object{};

@@ -36,3 +36,4 @@
 .mem-card { display: flex; flex-direction: column; gap: 4px; }
 .mem-bar { position: relative; height: 16px; }
 .mem-now { position: absolute; top: -2px; bottom: -2px; width: 2px; background: #fff; box-shadow: 0 0 4px #fff; }
+

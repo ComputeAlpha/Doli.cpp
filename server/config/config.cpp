@@ -2,6 +2,7 @@
 
 #include <unistd.h>
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
@@ -108,7 +109,78 @@ json::Value role_json(const EngineRoleConfig& r) {
   return o;
 }
 
+json::Value strings_json(const std::vector<std::string>& v) {
+  json::Array a;
+  for (const auto& s : v) a.emplace_back(s);
+  return json::Value(std::move(a));
+}
+
+void apply_profile(ModelProfile& m, const json::Value& v, const std::string& where) {
+  Reader rd(v, where);
+  rd.on("model", [&](const json::Value& x, const std::string& w) { m.model = expand(get_string(x, w)); });
+  rd.on("drafter", [&](const json::Value& x, const std::string& w) { m.drafter = expand(get_string(x, w)); });
+  rd.on("mmproj", [&](const json::Value& x, const std::string& w) { m.mmproj = expand(get_string(x, w)); });
+  rd.on("default_mode", [&](const json::Value& x, const std::string& w) {
+    const std::string mode = get_string(x, w);
+    if (!m.has_mode(mode)) Reader::fail(w, "not a mode of " + m.id);
+    m.default_mode = mode;
+  });
+  rd.on("args", [&](const json::Value& x, const std::string& w) {
+    if (!x.is_array()) Reader::fail(w, "must be an array of strings");
+    m.args.clear();
+    for (const auto& a : x.as_array()) m.args.push_back(get_string(a, w));
+  });
+  rd.run();
+}
+
 }  // namespace
+
+bool ModelProfile::has_mode(const std::string& m) const {
+  return std::find(modes.begin(), modes.end(), m) != modes.end();
+}
+
+bool ModelProfile::has_effort(const std::string& e) const {
+  return std::find(efforts.begin(), efforts.end(), e) != efforts.end();
+}
+
+const std::vector<ModelProfile>& builtin_profiles() {
+  static const std::vector<ModelProfile> p = [] {
+    ModelProfile ink;
+    ink.id = "inkling-2-mini";
+    ink.label = "Inkling 2 Mini";
+    ink.modes = {"32k", "64k", "128k"};
+    ink.default_mode = "64k";
+    ink.kv = {"auto", "f16", "q8_0"};
+    ink.efforts = {"none", "minimal", "low", "medium", "high", "xhigh", "max"};
+    ink.numeric_effort = true;
+    ModelProfile q4;
+    q4.id = "qwen4-35b-a3b";
+    q4.label = "Qwen4 35B-A3B";
+    const char* d = std::getenv("DOLI_MODEL_DIR");
+    q4.model = (d != nullptr && *d != '\0' ? fs::path(d) : home_dir() / "models") / "qwen4" / "Qwen4-35B-A3B-Q4_K_M.gguf";
+    q4.modes = {"64k", "256k", "1m"};
+    q4.default_mode = "256k";
+    q4.kv = {"auto"};  // each mode fixes its KV storage (qwen4_spec 6.7)
+    q4.efforts = {"off", "low", "high", "xhigh"};
+    q4.image_pixels_per_token = 32;
+    q4.image_max_tokens = 2116;  // Q6 decision 1
+    q4.image_nearest = true;
+    return std::vector<ModelProfile>{ink, q4};
+  }();
+  return p;
+}
+
+const ModelProfile* Config::find_profile(const std::string& id) const {
+  for (const auto& p : profiles)
+    if (p.id == id) return &p;
+  return nullptr;
+}
+
+const ModelProfile& Config::profile() const {
+  const ModelProfile* p = find_profile(model);
+  if (p == nullptr) throw ConfigError("config model: unknown profile " + model);
+  return *p;
+}
 
 Config default_config() {
   Config c;
@@ -130,6 +202,23 @@ Config default_config() {
 
 void apply_json(Config& cfg, const json::Value& doc) {
   Reader top(doc, "");
+  top.on("model", [&](const json::Value& v, const std::string& w) {
+    const std::string id = get_string(v, w);
+    if (cfg.find_profile(id) == nullptr) {
+      std::string names;
+      for (const auto& p : cfg.profiles) names += (names.empty() ? "" : ", ") + p.id;
+      Reader::fail(w, "unknown model profile " + id + " (" + names + ")");
+    }
+    cfg.model = id;
+  });
+  top.on("profiles", [&](const json::Value& v, const std::string& w) {
+    if (!v.is_object()) Reader::fail(w, "must be an object");
+    for (const auto& [id, x] : v.as_object()) {
+      auto it = std::find_if(cfg.profiles.begin(), cfg.profiles.end(), [&](const ModelProfile& p) { return p.id == id; });
+      if (it == cfg.profiles.end()) Reader::fail(w + "." + id, "unknown model profile");
+      apply_profile(*it, x, w + "." + id);
+    }
+  });
   top.on("host", [&](const json::Value& v, const std::string& w) { cfg.host = get_string(v, w); });
   top.on("port", [&](const json::Value& v, const std::string& w) { cfg.port = get_int(v, w, 1, 65535); });
   top.on("http_threads",
@@ -211,6 +300,7 @@ void validate(const Config& cfg) {
     throw ConfigError("config host: must be a loopback address (127.0.0.1 or ::1), got " + cfg.host);
   }
   if (cfg.port < 1 || cfg.port > 65535) throw ConfigError("config port: out of range");
+  (void)cfg.profile();  // throws for an unknown model
   const auto& e = cfg.engines;
   if (e.llm.enabled || e.aux.enabled) {
     if (::access(e.binary.c_str(), X_OK) != 0) {
@@ -259,7 +349,23 @@ json::Value to_json(const Config& cfg) {
   db.set("timeout_ms", cfg.db_timeout_ms);
   db.set("startup_wait_ms", cfg.db_startup_wait_ms);
 
+  json::Value profiles = json::Object{};
+  for (const auto& p : cfg.profiles) {
+    json::Value x = json::Object{};
+    x.set("label", p.label);
+    x.set("model", p.model.string());
+    x.set("drafter", p.drafter.string());
+    x.set("mmproj", p.mmproj.string());
+    x.set("modes", strings_json(p.modes));
+    x.set("default_mode", p.default_mode);
+    x.set("kv", strings_json(p.kv));
+    x.set("args", strings_json(p.args));
+    profiles.set(p.id, std::move(x));
+  }
+
   json::Value o = json::Object{};
+  o.set("model", cfg.model);
+  o.set("profiles", std::move(profiles));
   o.set("host", cfg.host);
   o.set("port", cfg.port);
   o.set("http_threads", cfg.http_threads);

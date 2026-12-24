@@ -2,10 +2,11 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
+import { modelLabel, useModel } from "../api/model";
 import { keys } from "../api/queries";
 import { toast } from "../components/toasts";
 import { Evaluation } from "./Evaluation";
-import { diffPatch, EFFORTS, fieldError, GENERAL, getPath, RETRIEVAL, setPath, WEB, type Field, type Group } from "./fields";
+import { diffPatch, EFFORTS, fieldError, generalGroups, getPath, RETRIEVAL, setPath, WEB, type Field, type Group } from "./fields";
 import { Prompts } from "./Prompts";
 import "./settings.css";
 
@@ -24,6 +25,8 @@ const TABS = [
 export function SettingsPage() {
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") ?? "general";
+  const model = useModel();
+  const general = useMemo(() => generalGroups(model), [model]);
   return (
     <section className="page wide settings-page">
       <div className="page-head"><h1>Settings</h1></div>
@@ -34,7 +37,12 @@ export function SettingsPage() {
           </button>
         ))}
       </div>
-      {tab === "general" ? <SettingsForm groups={GENERAL} /> : null}
+      {tab === "general" ? (
+        <>
+          {model ? <p className="muted small">Sampling, output length, context mode, KV precision, reasoning effort and images are <strong>{modelLabel(model, model.id)}</strong>'s; the other model keeps its own.</p> : null}
+          <SettingsForm groups={general} />
+        </>
+      ) : null}
       {tab === "retrieval" ? <SettingsForm groups={RETRIEVAL} /> : null}
       {tab === "web" ? <><WebKey /><SettingsForm groups={WEB} /></> : null}
       {tab === "prompts" ? <Prompts /> : null}
@@ -122,13 +130,14 @@ function FieldInput({ f, value, orig, error, onChange }: { f: Field; value: unkn
   } else if (f.kind === "select") {
     input = (
       <select id={id} className="input" value={String(value)} onChange={(e) => onChange(e.target.value)}>
-        {f.options.map((o) => <option key={o}>{o}</option>)}
+        {(f.options.includes(String(value)) ? f.options : [...f.options, String(value)]).map((o) => <option key={o}>{o}</option>)}
       </select>
     );
   } else if (f.kind === "effort") {
-    const opts = typeof value === "number" ? [...EFFORTS, String(value)] : EFFORTS;
+    const names = f.options ?? EFFORTS;
+    const opts = names.includes(String(value)) ? names : [...names, String(value)];
     input = (
-      <select id={id} className="input" value={String(value)} onChange={(e) => onChange(EFFORTS.includes(e.target.value) ? e.target.value : Number(e.target.value))}>
+      <select id={id} className="input" value={String(value)} onChange={(e) => onChange(names.includes(e.target.value) || Number.isNaN(Number(e.target.value)) ? e.target.value : Number(e.target.value))}>
         {opts.map((o) => <option key={o}>{o}</option>)}
       </select>
     );

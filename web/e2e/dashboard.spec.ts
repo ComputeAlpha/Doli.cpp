@@ -35,6 +35,14 @@ test("history, token classes and the expert graph's layer visits", async ({ page
   await page.getByLabel("Token class").selectOption("reasoning");
   if (!REAL) await expect(page.getByLabel("Routing grid", { exact: true }).locator(".dash-head .mono")).toContainText("582 tokens");
   const graph = page.getByLabel("Expert graph", { exact: true });
+  const { model } = (await (await page.request.get("/api/system")).json()) as { model?: { loop?: boolean } };
+  if (model?.loop === false) {
+    // Qwen4: no loop, one visit per layer, no pass buttons.
+    await graph.getByLabel("Layer", { exact: true }).selectOption("33");
+    await expect(graph.getByRole("group", { name: "Pass" })).toHaveCount(0);
+    await expect(graph).toContainText("visit 33");
+    return;
+  }
   await graph.getByLabel("Layer", { exact: true }).selectOption("9");
   await graph.getByRole("button", { name: "pass 3" }).click();
   await expect(graph).toContainText("visit 33");

@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Fragment, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { kvChoices, modeNames, useModel } from "../api/model";
 import { api, type Schemas } from "../api/client";
 import { toast } from "../components/toasts";
 import { fmtAgo, fmtMs } from "../format";
@@ -108,6 +109,7 @@ function Progress({ status }: { status: Schemas["EvalStatus"] }) {
 }
 
 function StartForm({ disabled, onStarted, cases }: { disabled: boolean; onStarted: (id: number) => void; cases: Schemas["EvalSet"]["cases"] }) {
+  const model = useModel();
   const qc = useQueryClient();
   const present = CATEGORIES.filter((c) => cases.some((x) => x.category === c));
   const [cats, setCats] = useState<string[]>(present);
@@ -137,7 +139,7 @@ function StartForm({ disabled, onStarted, cases }: { disabled: boolean; onStarte
             <span className="small muted">Configuration {i + 1}</span>
             <label className="small muted">KV{" "}
               <select className="input" value={c.kv_precision ?? "auto"} onChange={(e) => setCfg(i, { ...c, kv_precision: e.target.value as NonNullable<Config["kv_precision"]> })}>
-                <option value="auto">auto</option><option value="f16">f16</option><option value="q8_0">q8_0</option>
+                {kvChoices(model).map((k) => <option key={k} value={k}>{k}</option>)}
               </select>
             </label>
             <label className="small muted">Mode{" "}
@@ -145,7 +147,7 @@ function StartForm({ disabled, onStarted, cases }: { disabled: boolean; onStarte
                 const { context_mode: _m, ...rest } = c;
                 setCfg(i, e.target.value ? { ...rest, context_mode: e.target.value as Schemas["ContextMode"] } : rest);
               }}>
-                <option value="">current</option><option>32k</option><option>64k</option><option>128k</option>
+                <option value="">current</option>{modeNames(model).map((m) => <option key={m}>{m}</option>)}
               </select>
             </label>
             {configs.length > 1 ? <button type="button" className="linkish small" onClick={() => setConfigs(configs.filter((_, k) => k !== i))}>remove</button> : null}

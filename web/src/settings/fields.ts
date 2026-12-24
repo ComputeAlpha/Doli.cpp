@@ -1,10 +1,16 @@
 // The settings the app edits, with the server's ranges (server/store/settings.cpp
 // check_leaf). The server validates again; these give inputs their limits.
+// The model settings (sampler, max_tokens, context_mode, drafter,
+// kv_precision, reasoning_effort, vision) are the served profile's, and
+// their choices come from the served model (generalGroups).
+
+import { effortChoices, hasCap, imageMaxTokens, kvChoices, modeNames, type ModelInfo } from "../api/model";
 
 export type Field =
   | { path: string; label: string; help?: string; kind: "number" | "int"; min: number; max: number; step?: number; effect?: Effect }
   | { path: string; label: string; help?: string; kind: "select"; options: string[]; effect?: Effect }
-  | { path: string; label: string; help?: string; kind: "effort" | "drafter" | "bool" | "text" | "url"; effect?: Effect; max?: number };
+  | { path: string; label: string; help?: string; kind: "effort"; effect?: Effect; options?: string[]; numeric?: boolean }
+  | { path: string; label: string; help?: string; kind: "drafter" | "bool" | "text" | "url"; effect?: Effect; max?: number };
 
 /** What saving a change does besides storing it. */
 export type Effect = "mode switch" | "engine restart" | "live" | "reindex";
@@ -12,6 +18,22 @@ export type Effect = "mode switch" | "engine restart" | "live" | "reindex";
 export const EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 export interface Group { title: string; note?: string; fields: Field[] }
+
+/** The General tab for the served model: its modes, KV precisions, efforts, drafter and image cap. */
+export function generalGroups(m: ModelInfo | undefined): Group[] {
+  return GENERAL.map((g) => ({
+    ...g,
+    fields: g.fields
+      .filter((f) => (f.path !== "drafter" || hasCap(m, "drafter")) && (f.path !== "vision.max_image_tokens" || hasCap(m, "vision")))
+      .map((f): Field => {
+        if (f.path === "context_mode" && f.kind === "select") return { ...f, options: modeNames(m) };
+        if (f.path === "kv_precision" && f.kind === "select") return { ...f, options: kvChoices(m) };
+        if (f.path === "vision.max_image_tokens" && f.kind === "int") return { ...f, max: imageMaxTokens(m) };
+        if (f.kind === "effort") return { ...f, options: effortChoices(m), numeric: m ? m.reasoning.numeric : true };
+        return f;
+      }),
+  })).filter((g) => g.fields.length);
+}
 
 export const GENERAL: Group[] = [
   {
@@ -152,6 +174,11 @@ export function fieldError(f: Field, v: unknown): string | null {
     if (v < f.min || v > f.max) return `must be in [${f.min}, ${f.max}]`;
   }
   if (f.kind === "url" && !/^(https:\/\/|http:\/\/127\.0\.0\.1|http:\/\/localhost)/.test(String(v))) return "must be an https:// URL";
+  if (f.kind === "effort" && f.options) {
+    const ok = (typeof v === "string" && f.options.includes(v)) || (typeof v === "number" && f.numeric !== false && v >= 0 && v <= 0.99);
+    if (!ok) return `must be ${f.options.join(", ")}${f.numeric !== false ? " or a number in [0, 0.99]" : ""}`;
+  }
+  if (f.kind === "select" && v !== undefined && !f.options.includes(String(v))) return `must be ${f.options.join(", ")}`;
   if (f.kind === "text" && f.max !== undefined && String(v).length > f.max) return `at most ${f.max} characters`;
   return null;
 }

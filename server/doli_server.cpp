@@ -3,7 +3,7 @@
 //   doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]
 //               [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR] [--web-root DIR]
 //               [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]
-//               [--print-config] [--migrate-only]
+//               [--print-config] [--migrate-only] [--model PROFILE]
 //
 // Start-up order: configuration, database migrations, engine supervisor,
 // HTTP listener on 127.0.0.1. SIGTERM / SIGINT stop the listener, then the
@@ -70,14 +70,14 @@ namespace log = doli::log;
   std::cerr << "usage: doli-server [--config FILE] [--port N] [--db CONNINFO] [--engine-bin PATH]\n"
                "                   [--socket-dir DIR] [--log-dir DIR] [--runs-dir DIR] [--web-root DIR]\n"
                "                   [--no-engines | --no-llm | --no-aux] [--log-level LEVEL]\n"
-               "                   [--print-config] [--migrate-only]\n";
+               "                   [--print-config] [--migrate-only] [--model PROFILE]\n";
   std::exit(2);
 }
 
 struct Args {
   std::optional<std::string> config_file;
   std::optional<int> port;
-  std::optional<std::string> db, engine_bin, socket_dir, log_dir, runs_dir, web_root, log_level;
+  std::optional<std::string> db, engine_bin, socket_dir, log_dir, runs_dir, web_root, log_level, model;
   bool no_llm = false, no_aux = false, print_config = false, migrate_only = false;
 };
 
@@ -104,6 +104,7 @@ Args parse_args(int argc, char** argv) {
     else if (arg == "--runs-dir") a.runs_dir = value();
     else if (arg == "--web-root") a.web_root = value();
     else if (arg == "--log-level") a.log_level = value();
+    else if (arg == "--model") a.model = value();
     else if (arg == "--no-engines") a.no_llm = a.no_aux = true;
     else if (arg == "--no-llm") a.no_llm = true;
     else if (arg == "--no-aux") a.no_aux = true;
@@ -127,6 +128,7 @@ srv::Config load_config(const Args& a) {
   if (a.web_root) cfg.web_root = *a.web_root;
   if (cfg.upload_dir.empty()) cfg.upload_dir = cfg.engines.runs_dir.parent_path() / "uploads";
   if (a.log_level) cfg.log_level = *a.log_level;
+  if (a.model) cfg.model = *a.model;  // validate() rejects an unknown profile
   if (a.no_llm) cfg.engines.llm.enabled = false;
   if (a.no_aux) cfg.engines.aux.enabled = false;
   srv::validate(cfg);
@@ -230,7 +232,8 @@ int main(int argc, char** argv) {
   }
   if (args.migrate_only) return 0;
 
-  srv::SettingsStore settings(cfg.db_conninfo);
+  srv::SettingsStore settings(cfg.db_conninfo, cfg.profile());
+  log::info("model: {} ({})", cfg.profile().label, cfg.model);
   try {
     settings.load();
   } catch (const srv::db::PgError& e) {
@@ -244,7 +247,7 @@ int main(int argc, char** argv) {
   remove_stale_rings();
   srv::Supervisor supervisor(cfg.engines);
   supervisor.get("llm")->set_args_provider([&settings, ring] {
-    std::vector<std::string> extra = srv::llm_engine_args(settings.get());
+    std::vector<std::string> extra = srv::llm_engine_args(settings.get(), settings.profile());
     extra.insert(extra.end(), {"--shm", ring});
     ::shm_unlink(("/" + ring).c_str());
     return extra;

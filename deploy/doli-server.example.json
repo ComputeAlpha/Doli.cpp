@@ -1,4 +1,5 @@
 {
+  "model": "inkling-2-mini",
   "port": 8420,
   "http_threads": 4,
   "log_level": "info",

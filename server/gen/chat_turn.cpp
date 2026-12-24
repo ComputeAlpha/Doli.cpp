@@ -12,7 +12,7 @@
 #include "agent/tools.h"
 #include "agent/web.h"
 #include "chat/images.h"
-#include "chat/output_parser.h"
+#include "chat/structured.h"
 #include "common/log.h"
 #include "db/pg.h"
 #include "gen/worker_db.h"
@@ -30,7 +30,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using Params = std::vector<std::optional<std::string>>;
 
-constexpr const char* kCloseTurn = "<|end_message|><|content_model_end_sampling|>";
 constexpr std::int64_t kMinOutputTokens = 256;  // below this, a turn is refused rather than clamped
 constexpr const char* kSummaryHeading = "Summary of the earlier conversation:\n";
 
@@ -180,21 +179,22 @@ struct RunRecord {
   std::int64_t seed = 0, prompt_tokens = 0, output_tokens = 0, reused = 0;
   json::Value sampler = json::Object{}, timings = json::Object{};
   std::optional<std::string> effort, error;
+  std::string model_id;  // the profile that produced it
 };
 
 std::int64_t insert_run(db::PgConnection& db, std::int64_t chat, const RunRecord& r) {
   const auto res = db.exec(
       "INSERT INTO runs (chat_id, prompt_version_id, engine_run_id, engine_build, seed, sampler, plan_id, "
       "context_mode, stop_reason, prompt_tokens, output_tokens, timings, trace_path, kind, reused_tokens, "
-      "reasoning_effort, error, turn_of, round, prompt_versions) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, "
-      "$10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20::jsonb) RETURNING id",
+      "reasoning_effort, error, turn_of, round, prompt_versions, model_id) VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, "
+      "$8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21) RETURNING id",
       Params{std::to_string(chat),
              r.prompt_version_id ? std::optional<std::string>(std::to_string(*r.prompt_version_id)) : std::nullopt,
              r.engine_run_id, r.engine_build, std::to_string(r.seed), json::dump(r.sampler), r.plan_id, r.mode,
              r.stop_reason, std::to_string(r.prompt_tokens), std::to_string(r.output_tokens), json::dump(r.timings),
              r.trace_path, r.kind, std::to_string(r.reused), r.effort, r.error, opt_id(r.turn_of),
              r.round > 0 ? std::optional<std::string>(std::to_string(r.round)) : std::nullopt,
-             json::dump(r.prompt_versions)});
+             json::dump(r.prompt_versions), opt(r.model_id)});
   return std::stoll(res.at(0, 0));
 }
 
@@ -333,11 +333,12 @@ json::Value system_messages(const std::string& persona, const std::string& summa
 }
 
 // Runs one generate to its end, feeding the parser; checks `cancelled` every 20 ms.
-GenOutcome run_generate(const std::shared_ptr<EngineClient>& client, const json::Value& gen, OutputParser& parser,
+GenOutcome run_generate(const std::shared_ptr<EngineClient>& client, json::Value gen, StructuredOutput& parser,
                         const std::function<bool()>& cancelled, const std::function<void(const json::Value&)>& started,
                         const std::function<void()>& first_token, Clock::time_point t_start) {
   GenOutcome o;
   EngineStream es(client);
+  gen.set("events", "structured");  // the engine's chat module splits the output (qwen4_spec 9.2)
   es.start(gen);
   bool first = true;
   for (;;) {
@@ -351,15 +352,16 @@ GenOutcome run_generate(const std::shared_ptr<EngineClient>& client, const json:
     if (type == "started") {
       if (const auto* p = m->find("prompt_tokens"); p && p->is_number()) o.prompt_tokens = p->as_int();
       if (started) started(*m);
-    } else if (type == "token") {
+    } else if (type == "delta") {
       if (first) {
         first = false;
         o.ttft_ms = ms_since(t_start);
         if (first_token) first_token();
       }
-      parser.feed(static_cast<std::int32_t>(m->at("token").as_int()), m->at("text").as_string());
+      parser.delta(*m);
     } else if (type == "done") {
       o.done = *m;
+      parser.done(*m);
       break;
     } else if (type == "error") {
       o.error = *m;
@@ -487,8 +489,9 @@ void ChatTurnJob::build_prompt(Turn& t, Prompt& p) {
   auto& client = *t.st->client;
   const auto t0 = Clock::now();
   const json::Value sys = system_messages(t.prompts.persona, t.summary_content);
-  auto render = [&](const json::Value& m) {
+  auto render = [&](const json::Value& m, bool generation_prompt = true) {
     json::Value req = obj({{"type", "render"}, {"messages", m}, {"reasoning_effort", t.effort.effort}});
+    if (!generation_prompt) req.set("add_generation_prompt", false);
     if (!t.declarations.is_null()) req.set("tools", t.declarations);
     return client.call(req, std::chrono::seconds(30));
   };
@@ -507,10 +510,20 @@ void ChatTurnJob::build_prompt(Turn& t, Prompt& p) {
     // whole rendering has past the cached messages' rendering. Tokens, not
     // text: text that spells a control token stays text only when the
     // engine encodes it as content (tok::encode_chat).
-    const auto before = ids(render(messages_upto(cached->message_count)).at("tokens"));
+    // The cached conversation rendered without a generation prompt (Qwen4
+    // adds one; Inkling has none), so it is a prefix of the longer one.
+    const auto before = ids(render(messages_upto(cached->message_count), false).at("tokens"));
     auto after = ids(render(all).at("tokens"));
     if (after.size() >= before.size() && std::equal(before.begin(), before.end(), after.begin())) {
       p.tokens = cached->tokens;
+      // What the template puts after the token the engine's sequence ends
+      // with (Qwen4: "\n" after <|im_end|>; Inkling: nothing).
+      std::size_t tail = before.size();
+      if (!p.tokens.empty()) {
+        const auto it = std::find(before.rbegin(), before.rend(), p.tokens.back());
+        if (it != before.rend()) tail = static_cast<std::size_t>(before.rend() - it);
+      }
+      p.tokens.insert(p.tokens.end(), before.begin() + static_cast<std::ptrdiff_t>(tail), before.end());
       p.tokens.insert(p.tokens.end(), after.begin() + static_cast<std::ptrdiff_t>(before.size()), after.end());
       p.from_cache = true;
     } else {
@@ -587,19 +600,18 @@ bool ChatTurnJob::summarise(Turn& t) {
     json::Value sampling = obj({{"temperature", 0.3}, {"top_p", 0.95}, {"seed", static_cast<std::int64_t>(random_seed())}});
     json::Value gen = obj({{"type", "generate"},
                            {"messages", msgs},
-                           {"reasoning_effort", "none"},
+                           {"reasoning_effort", t.st->model->effort_off()},
                            {"sampling", sampling},
                            {"max_tokens", summary_tokens},
                            {"reuse_prefix", false}});
     const auto t0 = Clock::now();
-    OutputParser parser;
+    StructuredOutput parser;
     const auto o = run_generate(t.st->client, gen, parser, [this] { return cancelled(); }, nullptr, nullptr, t0);
     if (o.done.is_null()) {
       throw EngineError(o.error.is_null() ? std::string(kErrDisconnected) : o.error.at("code").as_string(),
                         o.error.is_null() ? "the engine stream ended while summarising"
                                           : o.error.at("message").as_string());
     }
-    parser.finish(o.done.at("text_tail").as_string());
     const std::string stop = o.done.at("stop_reason").as_string();
     if (stop == "cancelled") return false;
     RunRecord r;
@@ -616,7 +628,8 @@ bool ChatTurnJob::summarise(Turn& t) {
     r.prompt_tokens = o.done.at("prompt_tokens").as_int();
     r.output_tokens = static_cast<std::int64_t>(o.done.at("output").size());
     r.timings = o.done.at("timings");
-    r.effort = "none";
+    r.effort = t.st->model->effort_off();
+    r.model_id = t.st->model->id;
     engine_record(o.done, s_.config.engines.runs_dir, r);
     last_run = insert_run(db, req_.chat_id, r);
     t.summary_runs.push_back(last_run);
@@ -668,7 +681,7 @@ void ChatTurnJob::run_turn() {
   t.web_enabled = chat.at(0, 3) == "t";
   t.effort = choose_effort(req_.reasoning_effort, req_.think_harder, parse_effort(chat.at(0, 2)),
                            t.project_id.has_value(), t.settings);
-  t.prompts = load_prompts(db);
+  t.prompts = load_prompts(db, s_.settings->profile().id);
   const int max_rounds = static_cast<int>(t.settings.at("agent").at("max_tool_rounds").as_int());
   if (max_rounds > 0) {
     if (t.web_enabled && s_.web && !t.settings.at("web_search").at("api_key").as_string().empty()) {
@@ -725,14 +738,20 @@ void ChatTurnJob::run_turn() {
     dropped();
     return;
   }
+  // The chat's effort in this model's terms (a chat is not tied to a model:
+  // Inkling's "medium" runs as Qwen4's "high", and so on).
+  t.effort.effort = t.st->model->effort(t.effort.effort);
   // A chat that needs a larger context than the engine holds switches it up
-  // (32k chats run fine in 64k; switching down would only cost a reload).
-  auto rank = [](const std::string& m) { return m == "32k" ? 0 : m == "64k" ? 1 : m == "128k" ? 2 : -1; };
-  if (rank(t.chat_mode) > rank(t.st->mode)) {
-    emit("status", obj({{"state", "switching_mode"}, {"from", t.st->mode}, {"to", t.chat_mode}}));
-    t.st->client->call(obj({{"type", "set_mode"}, {"mode", t.chat_mode}}), std::chrono::minutes(5));
+  // (32k chats run fine in 64k; switching down would only cost a reload). A
+  // chat's mode from another model runs in the smallest mode that holds it.
+  const std::string target = t.st->model->ctx_of(t.chat_mode) > t.st->model->ctx_of(t.st->mode)
+                                 ? t.st->model->mode_for(t.st->model->ctx_of(t.chat_mode))
+                                 : std::string();
+  if (!target.empty() && target != t.st->mode) {
+    emit("status", obj({{"state", "switching_mode"}, {"from", t.st->mode}, {"to", target}}));
+    t.st->client->call(obj({{"type", "set_mode"}, {"mode", target}}), std::chrono::minutes(5));
     s_.tokens.clear();
-    s_.settings->update(obj({{"context_mode", t.chat_mode}}));
+    s_.settings->update(obj({{"context_mode", target}}));
     t.st = wait_for_llm(s_, std::chrono::seconds(30), [this] { return cancelled(); }, nullptr);
     if (!t.st) {
       dropped();
@@ -843,7 +862,7 @@ void ChatTurnJob::run_turn() {
     if (!t.declarations.is_null()) gen.set("tools", t.declarations);  // the engine grammar's tool names
 
     const auto t_round = Clock::now();
-    OutputParser parser(
+    StructuredOutput parser(
         {
             .reasoning = [this](const std::string& x) { emit("reasoning", obj({{"text", x}})); },
             .answer = [this](const std::string& x) { emit("token", obj({{"text", x}})); },
@@ -875,12 +894,10 @@ void ChatTurnJob::run_turn() {
     std::vector<std::int32_t> output;
     const std::int64_t engine_prompt_tokens = o.prompt_tokens > 0 ? o.prompt_tokens : prompt.length;
     if (!o.done.is_null()) {
-      parser.finish(o.done.at("text_tail").as_string());
       stop_reason = o.done.at("stop_reason").as_string();
       output = ids(o.done.at("output"));
       if (stop_reason == "cancelled") status = "cancelled";
     } else {
-      parser.finish();
       status = "error";
       stop_reason = "error";
       err_code = o.error.is_null() ? std::string(kErrDisconnected) : o.error.at("code").as_string();
@@ -915,6 +932,7 @@ void ChatTurnJob::run_turn() {
     rr.timings = timings;
     rr.reused = o.done.is_null() ? 0 : o.done.at("reused_tokens").as_int();
     rr.effort = effort_text(t.effort.effort);
+    rr.model_id = t.st->model->id;
     if (!err_message.empty()) rr.error = err_code + ": " + err_message;
     engine_record(o.done, s_.config.engines.runs_dir, rr);
 
@@ -932,12 +950,12 @@ void ChatTurnJob::run_turn() {
     try {
       run_id = insert_run(db, req_.chat_id, rr);
       const auto m = db.exec(
-          "INSERT INTO messages (chat_id, role, content, reasoning, tool_calls, status, error, run_id, turn_of, round) "
-          "VALUES ($1, 'assistant', $2, $3, $4::jsonb, $5, $6, $7, $8, $9) RETURNING id",
+          "INSERT INTO messages (chat_id, role, content, reasoning, tool_calls, status, error, run_id, turn_of, round, "
+          "model_id) VALUES ($1, 'assistant', $2, $3, $4::jsonb, $5, $6, $7, $8, $9, $10) RETURNING id",
           Params{std::to_string(req_.chat_id), parser.answer(), opt(parser.reasoning()),
                  calls.size() > 0 ? std::optional<std::string>(json::dump(calls)) : std::nullopt, status,
                  opt(err_message), std::to_string(run_id), std::to_string(req_.user_message_id),
-                 std::to_string(round)});
+                 std::to_string(round), t.st->model->id});
       message_id = std::stoll(m.at(0, 0));
       db.exec("UPDATE chats SET updated_at = now() WHERE id = $1", Params{std::to_string(req_.chat_id)});
       db.exec("COMMIT");
@@ -973,14 +991,10 @@ void ChatTurnJob::run_turn() {
       cc.tokens = prompt.tokens;
       cc.tokens.insert(cc.tokens.end(), output.begin(), output.end());
       if (stop_reason != "stop") {
-        try {
-          const auto close = ids(client.call(obj({{"type", "tokenize"}, {"text", kCloseTurn}, {"special", true}}),
-                                             std::chrono::seconds(10))
-                                     .at("tokens"));
-          cc.tokens.insert(cc.tokens.end(), close.begin(), close.end());
-        } catch (const EngineError&) {
-          cc.tokens.clear();
-        }
+        // The turn the output left open, closed the model's way (hello.turn_close).
+        const auto& close = t.st->model->turn_close;
+        if (close.empty()) cc.tokens.clear();
+        else cc.tokens.insert(cc.tokens.end(), close.begin(), close.end());
       }
       cc.last_message_id = message_id;
       cc.message_count = t.history.size();

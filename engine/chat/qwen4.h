@@ -77,6 +77,7 @@ class Qwen4Format final : public Format {
   std::unique_ptr<Grammar> grammar(const json::Value& tools) const override;
   std::vector<std::int32_t> stop_tokens() const override { return {im_end_, eot_}; }
   std::int32_t image_token() const override { return image_; }
+  std::vector<std::int32_t> turn_close() const override { return {im_end_}; }
   json::Value reasoning() const override;
 
   // Declared tools and their parameters' JSON types, from OpenAI tool

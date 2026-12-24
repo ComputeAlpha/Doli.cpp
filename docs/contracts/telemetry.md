@@ -81,6 +81,12 @@ Notes:
 - **Tier B** as version 1: every 16th token (`--tier-b`), all rows of a verify chunk. `resid_norm` is 0 on frames without it.
 - Speculative rounds and the generator's header fields (`next`, `flags`, `mtp_*`, `stage_ms[6]`, `round_ms`) are as version 1.
 
+**Server readers (Q7).** The server reads both versions, choosing by the frame header's `version`, not by the trace header:
+
+- **Run aggregates.** `run_aggregates` rows hold the version they came from: `loop_stats.frame_version`, and the shape of `expert_hist` (`visits` × `experts`: 40 × 256 for version 2). Version 2 rows replace the loop's `loop_delta` and `routing_overlap` with `tiers` and `qsa`, and use the version-2 stage names in `throughput_breakdown.ms_per_token`.
+- **Merging across runs.** The first row's shape or version wins, and rows of another shape are skipped. The analytics endpoints filter by the served model by default (`model_id`), so a merge across models happens only when a client asks for one with `model_id=`.
+- **Live frames.** `/api/live` frames carry `version` and the version's own fields.
+
 ## Trace file
 
 `doli-engine --runs DIR` writes one directory per `generate` job, `DIR/<run_id>/`, holding `run.json` and `frames.trace`. The `run_id` is reported in the job's `done` event (`ipc.md`). `doli-run` writes the same pair. The metadata JSON holds `engine_build`, `mode` and `prompt_tokens`, and (`doli-engine`) `model`: the model's `hello` description (`id`, `architecture`, `file`, `quant`), which names the model behind the frames. Readers select the frame layout by each frame's `version`, not by the metadata. Layout:

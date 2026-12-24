@@ -18,7 +18,7 @@
 #include <string>
 #include <vector>
 
-#include "chat/output_parser.h"
+#include "chat/structured.h"
 #include "common/json.h"
 #include "telemetry/frame.h"
 
@@ -26,7 +26,8 @@ namespace doli::server::analytics {
 
 namespace tel = doli::telemetry;
 
-inline constexpr int kExperts = 128;  // routed experts per layer (Inkling 2 Mini)
+inline constexpr int kExperts = 128;       // routed experts per layer (Inkling 2 Mini, frame version 1)
+inline constexpr int kExpertsQwen4 = 256;  // Qwen4-35B-A3B (frame version 2)
 inline constexpr int kFrameSize = static_cast<int>(sizeof(tel::TokenFrame));
 
 class TraceError : public std::runtime_error {
@@ -54,12 +55,16 @@ std::vector<tel::TokenFrame> read_frames(const std::filesystem::path& path);
 // The three run_aggregates columns.
 struct RunAggregates {
   json::Value expert_hist;           // {"visits", "experts", "classes": {name: [visits * experts counts]}}
-  json::Value loop_stats;            // loop deltas, pass-to-pass routing overlap, entropy, residual norms
+  // Version 1 (Inkling): loop deltas, pass-to-pass routing overlap, entropy,
+  // residual norms. Version 2 (Qwen4, no loop): entropy, residual norms,
+  // tier hits and QSA statistics. `frame_version` says which.
+  json::Value loop_stats;
   json::Value throughput_breakdown;  // per-token time by stage, hop, rounds, speculative, spill
 };
 
-// `classes` are the output tokens' classes (OutputParser::classes()); may
-// be empty, then every frame counts as answer.
+// `classes` are the output tokens' classes (StructuredOutput::classes());
+// may be empty, then every frame counts as answer. The layout follows the
+// frames' version.
 RunAggregates aggregate_run(const std::vector<tel::TokenFrame>& frames,
                             const std::vector<TokenClass>& classes);
 
@@ -75,7 +80,8 @@ json::Value merge_throughput(const std::vector<json::Value>& rows);
 // `top` most frequent pairs.
 json::Value coactivation(const std::vector<std::filesystem::path>& traces, int visit, int top);
 
-// Layer and pass of a visit (0..47): layers 0-5, 6-17 three times, 18-23.
+// Layer and pass of an Inkling visit (0..47): layers 0-5, 6-17 three times,
+// 18-23. (Qwen4: a visit is its layer, pass 0.)
 void visit_layer(int visit, int& layer, int& pass) noexcept;
 
 }  // namespace doli::server::analytics

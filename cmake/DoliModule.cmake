@@ -58,6 +58,13 @@ function(doli_add_test name)
   target_compile_definitions(${name} PRIVATE DOLI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   set_target_properties(${name} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/tests")
   gtest_discover_tests(${name}
-    PROPERTIES LABELS "${T_LABELS}" ${T_PROPERTIES}
+    PROPERTIES ${T_PROPERTIES}
     DISCOVERY_MODE PRE_TEST)
+  # Labels after discovery: CMake 3.28's GoogleTest module splits a label
+  # list passed through PROPERTIES (it writes the values unquoted), so a test
+  # with several labels (gpu gpu1 gpu2, qwen4 spec 17.6) would lose all but
+  # the first. The module's include sets ${name}_TESTS; this one runs after it.
+  set(fix "${CMAKE_CURRENT_BINARY_DIR}/${name}_labels.cmake")
+  file(WRITE "${fix}" "foreach(t IN LISTS ${name}_TESTS)\n  set_tests_properties(\"\${t}\" PROPERTIES LABELS \"${T_LABELS}\")\nendforeach()\n")
+  set_property(DIRECTORY APPEND PROPERTY TEST_INCLUDE_FILES "${fix}")
 endfunction()

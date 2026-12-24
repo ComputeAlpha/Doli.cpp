@@ -390,6 +390,11 @@ TEST_F(Contract, Qwen4HelloDescribesTheModel) {
   EXPECT_EQ(c.at("reasoning").at("default").as_string(), "high");
   EXPECT_EQ(h.at("layout").at("layers").as_int(), 40);
   EXPECT_EQ(h.at("layout").at("attention_layers").as_array().size(), 10u);
+  // Q7 revision: the turn-closing tokens (<|im_end|>) for cancelled turns.
+  ASSERT_EQ(h.at("turn_close").as_array().size(), 1u);
+  if (const auto* img = h.find("image")) {
+    EXPECT_EQ(img->at("resize").as_string(), "nearest");
+  }
 }
 
 // A tool-call turn with structured events: reasoning and the call arrive
@@ -416,12 +421,16 @@ TEST_F(Contract, Qwen4StructuredToolCallTurn) {
   {
     std::lock_guard lk(s.mu);
     bool saw_call_name = false;
+    int closing = 0;
     for (const auto& m : s.msgs) {
       EXPECT_NE(m.at("type").as_string(), "token");
-      if (m.at("type").as_string() == "delta" && m.at("channel").as_string() == "tool_call" && m.find("name"))
-        saw_call_name = m.at("name").as_string() == "get_weather";
+      if (m.at("type").as_string() != "delta" || m.at("channel").as_string() != "tool_call") continue;
+      if (m.find("name")) saw_call_name = m.at("name").as_string() == "get_weather";
+      // Q7 revision: the call's last delta says whether it parsed.
+      if (const auto* v = m.find("valid")) closing += v->as_bool();
     }
     EXPECT_TRUE(saw_call_name);
+    EXPECT_EQ(closing, 1);
   }
   const auto& message = d.at("message");
   ASSERT_EQ(message.at("tool_calls").as_array().size(), 1u) << json::dump(message);
@@ -430,6 +439,11 @@ TEST_F(Contract, Qwen4StructuredToolCallTurn) {
   EXPECT_EQ(call.at("name").as_string(), "get_weather");
   EXPECT_EQ(call.at("arguments").at("city").as_string(), "Paris");
   EXPECT_EQ(d.at("grammar_violations").as_int(), 0);
+  // One channel letter per output token, the call's tokens among them.
+  const std::string ch = d.at("token_channels").as_string();
+  EXPECT_EQ(ch.size(), d.at("output").as_array().size());
+  EXPECT_NE(ch.find('k'), std::string::npos) << ch;
+  EXPECT_EQ(ch.find_first_not_of("crtk"), std::string::npos) << ch;
 
   // Turn 2: the assistant's call and the tool's answer.
   json::Value fn = json::Object{};

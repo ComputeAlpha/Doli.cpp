@@ -72,6 +72,7 @@
 #include <vector>
 
 #include "common/json.h"
+#include "fake_chat.h"
 #include "ipc/ipc.h"
 #include "telemetry/recorder.h"
 
@@ -86,6 +87,7 @@ namespace {
 
 struct Opts {
   std::string role = "llm", socket, mode = "64k", shm, args_file, kv;
+  std::string profile = "inkling-2-mini";  // hello.model.id (--profile)
   int load_ms = 0, protocol = 1, exit_after_ms = -1, exit_code = 0;
   int fail_times = 0, fail_code = 3, hang_after_ms = -1, token_ms = 5, tier_b = 16, aux_ms = 0;
   std::int64_t max_ctx = 0;
@@ -520,6 +522,18 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
   std::string utf8;
   std::string reason = "length";
   const bool crash = user.find("[crash]") != std::string::npos;
+  const json::Value* evs = j->msg.find("events");
+  const bool structured = evs && evs->is_string() && evs->as_string() == "structured";
+  doli::fake::ChatModule chat;
+  std::vector<json::Value> deltas;
+  auto send_deltas = [&] {
+    for (auto& d : deltas) {
+      auto ev = ipc::make("delta", id);
+      for (const auto& [k, v] : d.as_object()) ev.set(k, v);
+      j->conn->send(ev);
+    }
+    deltas.clear();
+  };
   for (std::size_t k = 0; static_cast<std::int64_t>(k) < max; ++k) {
     if (j->cancel.load() || j->conn->closed() || g_stop.load()) {
       reason = "cancelled";
@@ -546,7 +560,12 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
       utf8 += token_text(t);
       ev.set("text", take_utf8(utf8));
     }
-    j->conn->send(ev);
+    if (structured) {
+      chat.feed(t >= kControlBase, ev.at("text").as_string(), deltas);
+      send_deltas();
+    } else {
+      j->conn->send(ev);
+    }
     if (t == kEos) {
       reason = "stop";
       break;
@@ -587,7 +606,14 @@ void run_generate(const std::shared_ptr<Job>& j, const Opts& o) {
   json::Array out;
   for (auto t : output) out.emplace_back(static_cast<std::int64_t>(t));
   d.set("output", json::Value(std::move(out)));
-  d.set("text_tail", take_utf8(utf8) + utf8);
+  const std::string tail = take_utf8(utf8) + utf8;
+  d.set("text_tail", tail);
+  if (structured) {
+    chat.finish(tail, deltas);
+    send_deltas();
+    d.set("message", chat.message());
+    d.set("token_channels", chat.channels());
+  }
   d.set("prompt_tokens", prompt_tokens);
   d.set("reused_tokens", reused);
   json::Value tm = json::Object{};
@@ -731,6 +757,62 @@ json::Value hello_fields(const Opts& o) {
     r.set("eos", static_cast<std::int64_t>(kEos));
     r.set("vision", true);
     r.set("tier_b_every", o.tier_b);
+    // Revision 2026-12-18 (Q6) and Q7: the model, its modes, format and capabilities.
+    json::Value model = json::Object{};
+    model.set("id", o.profile);
+    model.set("architecture", "inkling2_loop");
+    model.set("file", "fake.gguf");
+    model.set("quant", "Q4_K_M");
+    r.set("model", model);
+    json::Value modes = json::Array{};
+    for (const auto& [n, c] : {std::pair<const char*, std::int64_t>{"32k", 32768}, {"64k", 65536}, {"128k", 131072}}) {
+      json::Value md = json::Object{};
+      md.set("name", n);
+      md.set("max_ctx", c);
+      md.set("kv", "f16");
+      modes.push_back(md);
+    }
+    r.set("modes", modes);
+    r.set("chat_format", "inkling2");
+    json::Value tc = json::Array{};
+    tc.push_back(static_cast<std::int64_t>(control_id("<|end_message|>")));
+    tc.push_back(static_cast<std::int64_t>(kEos));
+    r.set("turn_close", tc);
+    json::Value reasoning = json::Object{};
+    reasoning.set("option", "reasoning_effort");
+    json::Value values = json::Array{};
+    for (const char* e : {"none", "minimal", "low", "medium", "high", "xhigh", "max"}) values.push_back(e);
+    reasoning.set("values", values);
+    reasoning.set("numeric", true);
+    reasoning.set("default", "high");
+    json::Value caps = json::Object{};
+    caps.set("vision", true);
+    caps.set("drafter", false);
+    caps.set("structured_output", true);
+    caps.set("rewind", false);
+    caps.set("parked_sessions", false);
+    caps.set("tool_calls", true);
+    caps.set("reasoning", reasoning);
+    r.set("capabilities", caps);
+    json::Value layout = json::Object{};
+    layout.set("layers", 24);
+    layout.set("visits", 48);
+    layout.set("experts", 256);
+    layout.set("experts_used", 8);
+    json::Value loop = json::Object{};
+    loop.set("start", 6);
+    loop.set("end", 18);
+    loop.set("passes", 3);
+    layout.set("loop", loop);
+    r.set("layout", layout);
+    json::Value image = json::Object{};
+    image.set("max_tokens", 4096);
+    image.set("patch", 20);
+    image.set("merge", 2);
+    image.set("pixels_per_token", 40);
+    image.set("oversize", "rejected");
+    image.set("resize", "pad");
+    r.set("image", image);
   } else {
     r.set("embedding_dim", 1024);
   }
@@ -882,6 +964,8 @@ int main(int argc, char** argv) {
     else if (a == "--shm") o.shm = next();
     else if (a == "--tier-b") o.tier_b = std::stoi(next());
     else if (a == "--args-file") o.args_file = next();
+    else if (a == "--profile") o.profile = next();
+    else if (a == "--model" || a == "--drafter" || a == "--mmproj") (void)next();
     else if (a == "--drafter-on" || a == "--no-drafter" || a == "--no-vision") {
     } else {
       std::cerr << "doli-fake-engine: unknown argument " << a << "\n";

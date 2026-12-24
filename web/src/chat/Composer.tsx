@@ -9,11 +9,17 @@ interface Props {
   busy: boolean;
   disabled?: string | undefined;
   imagesInChat: number;
+  /** The served model reads images (capabilities.vision). */
+  vision?: boolean | undefined;
+  /** Most tokens one image takes (settings vision.max_image_tokens). */
+  imageTokens?: number | undefined;
+  /** The think-harder effort; null: the model has no reasoning control, so no toggle. */
+  thinkHarder?: string | null | undefined;
   onSend: (input: SendInput) => void;
   onCancel: () => void;
 }
 
-export function Composer({ busy, disabled, imagesInChat, onSend, onCancel }: Props) {
+export function Composer({ busy, disabled, imagesInChat, vision = true, imageTokens, thinkHarder: harderEffort = "", onSend, onCancel }: Props) {
   const [text, setText] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [previews, setPreviews] = useState<string[]>([]);
@@ -38,6 +44,7 @@ export function Composer({ busy, disabled, imagesInChat, onSend, onCancel }: Pro
   const room = MAX_CHAT_IMAGES - imagesInChat - files.length;
 
   function addFiles(list: Iterable<File>) {
+    if (!vision) return;
     const incoming = [...list].filter((f) => IMAGE_TYPES.includes(f.type));
     if (!incoming.length) return;
     if (incoming.length > room) toast(`A chat holds at most ${MAX_CHAT_IMAGES} images; ${Math.max(room, 0)} more can be added.`, "warn");
@@ -47,7 +54,7 @@ export function Composer({ busy, disabled, imagesInChat, onSend, onCancel }: Pro
   function send() {
     const content = text.trim();
     if (busy || disabled || (!content && !files.length)) return;
-    onSend({ content, files, options: thinkHarder ? { think_harder: true } : {} });
+    onSend({ content, files, options: thinkHarder && harderEffort !== null ? { think_harder: true } : {} });
     setText("");
     setFiles([]);
     setThinkHarder(false);
@@ -101,13 +108,18 @@ export function Composer({ busy, disabled, imagesInChat, onSend, onCancel }: Pro
       />
       <div className="composer-bar">
         <input ref={picker} type="file" accept={IMAGE_TYPES.join(",")} multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = ""; }} />
-        <button type="button" className="btn ghost" onClick={() => picker.current?.click()} disabled={room <= 0 || !!disabled} title={room <= 0 ? "This chat has no room for more images" : "Attach images"}>
-          Attach image
-        </button>
-        <label className="toggle" title="Use the think-harder effort for this message only">
-          <input type="checkbox" checked={thinkHarder} onChange={(e) => setThinkHarder(e.target.checked)} />
-          Think harder
-        </label>
+        {vision ? (
+          <button type="button" className="btn ghost" onClick={() => picker.current?.click()} disabled={room <= 0 || !!disabled}
+            title={room <= 0 ? "This chat has no room for more images" : `Attach images${imageTokens ? ` (each scaled to at most ${imageTokens} tokens)` : ""}`}>
+            Attach image
+          </button>
+        ) : null}
+        {harderEffort !== null ? (
+          <label className="toggle" title={`Use the think-harder effort${harderEffort ? ` (${harderEffort})` : ""} for this message only`}>
+            <input type="checkbox" checked={thinkHarder} onChange={(e) => setThinkHarder(e.target.checked)} />
+            Think harder
+          </label>
+        ) : null}
         <span className="spacer" />
         {busy ? (
           <button type="button" className="btn danger" onClick={onCancel}>Stop</button>

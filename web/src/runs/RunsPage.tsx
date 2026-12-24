@@ -1,6 +1,7 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
+import { shortLabel, modelLabel, useModel } from "../api/model";
 import { fmtAgo, fmtInt, fmtMs } from "../format";
 import { RunDetail } from "./RunDetail";
 import "../chat/chat.css";
@@ -24,6 +25,8 @@ function RunList() {
   const navigate = useNavigate();
   const kind = params.get("kind") ?? "";
   const chat = params.get("chat") ?? "";
+  const modelFilter = params.get("model") ?? "";
+  const model = useModel();
   const runs = useInfiniteQuery({
     queryKey: runKeys.list(kind, chat),
     initialPageParam: 0,
@@ -35,7 +38,9 @@ function RunList() {
     getNextPageParam: (last, all) => (last.runs.length < PAGE ? undefined : all.length * PAGE),
     refetchInterval: 10_000,
   });
-  const rows = runs.data?.pages.flatMap((p) => p.runs) ?? [];
+  // GET /api/runs has no model filter: filter the loaded pages here.
+  const rows = (runs.data?.pages.flatMap((p) => p.runs) ?? []).filter((r) => !modelFilter || r.model_id === modelFilter);
+  const profiles = model?.profiles ?? [];
   const set = (k: string, v: string) => {
     const p = new URLSearchParams(params);
     if (v) p.set(k, v);
@@ -61,13 +66,20 @@ function RunList() {
           <input className="input" aria-label="Chat id" inputMode="numeric" placeholder="any" value={chat} style={{ width: 80 }}
             onChange={(e) => set("chat", e.target.value.replace(/\D/g, ""))} />
         </label>
-        {kind || chat ? <button className="linkish small" onClick={() => setParams({}, { replace: true })}>Clear</button> : null}
+        <label className="small muted">
+          Model{" "}
+          <select className="input" aria-label="Model" value={modelFilter} onChange={(e) => set("model", e.target.value)}>
+            <option value="">all</option>
+            {profiles.map((p) => <option key={p.id} value={p.id}>{p.label}{p.id === model?.id ? " (served)" : ""}</option>)}
+          </select>
+        </label>
+        {kind || chat || modelFilter ? <button className="linkish small" onClick={() => setParams({}, { replace: true })}>Clear</button> : null}
       </div>
       {runs.isError ? <p className="danger">{runs.error.message}</p> : null}
       <table className="data-table runs-table">
         <thead>
           <tr>
-            <th className="num">Run</th><th>When</th><th>Kind</th><th>Chat</th><th>Mode</th><th>Effort</th><th>Stop</th>
+            <th className="num">Run</th><th>When</th><th>Kind</th><th>Model</th><th>Chat</th><th>Mode</th><th>Effort</th><th>Stop</th>
             <th className="num">Prompt</th><th className="num">Output</th><th className="num">Reused</th><th className="num">TTFT</th><th className="num">tok/s</th><th className="num">Frames</th>
           </tr>
         </thead>
@@ -77,6 +89,10 @@ function RunList() {
               <td className="num mono"><Link to={`/runs/${r.id}`}>#{r.id}</Link></td>
               <td className="small" title={r.created_at}>{fmtAgo(r.created_at)}</td>
               <td><span className="status-badge">{r.kind}</span>{r.replay_of !== null ? <span className="small muted"> of <Link to={`/runs/${r.replay_of}`}>#{r.replay_of}</Link></span> : null}</td>
+              <td className="small" title={modelLabel(model, r.model_id)}>
+                <span className={model && r.model_id && r.model_id !== model.id ? "muted" : ""}>{shortLabel(model, r.model_id)}</span>
+                {r.source === "api" ? <span className="status-badge" title="OpenAI-compatible API"> api</span> : null}
+              </td>
               <td className="mono small">{r.chat_id !== null ? <Link to={`/chat/${r.chat_id}`}>{r.chat_id}</Link> : "—"}</td>
               <td className="mono small">{r.context_mode ?? "—"}</td>
               <td className="mono small">{r.reasoning_effort ?? "—"}</td>
@@ -92,7 +108,7 @@ function RunList() {
         </tbody>
       </table>
       {runs.isPending ? <div className="skeleton" style={{ height: 120 }} /> : null}
-      {!runs.isPending && !rows.length ? <p className="muted">No runs{kind || chat ? " match these filters" : " yet"}.</p> : null}
+      {!runs.isPending && !rows.length ? <p className="muted">No runs{kind || chat || modelFilter ? " match these filters" : " yet"}{modelFilter && runs.hasNextPage ? " among those loaded" : ""}.</p> : null}
       {runs.hasNextPage ? (
         <button className="btn" disabled={runs.isFetchingNextPage} onClick={() => void runs.fetchNextPage()}>
           {runs.isFetchingNextPage ? "Loading…" : "Load more"}

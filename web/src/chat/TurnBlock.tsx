@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { modelLabel, type ModelInfo } from "../api/model";
 import { Markdown } from "./Markdown";
 import { ToolCardView } from "./ToolCard";
 import { describePhase, finalAnswer, fmtInt, fmtMs, isProcessing, type Round, type TurnView } from "./turn";
@@ -39,7 +40,9 @@ function RoundView({ r, turn, isLast }: { r: Round; turn: TurnView; isLast: bool
   );
 }
 
-export function TurnBlock({ turn, onDismiss, onSwitchMode }: { turn: TurnView; onDismiss?: (() => void) | undefined; onSwitchMode?: (() => void) | undefined }) {
+export function TurnBlock({ turn, onDismiss, onSwitchMode, servedModel }: { turn: TurnView; onDismiss?: (() => void) | undefined; onSwitchMode?: (() => void) | undefined; servedModel?: ModelInfo | undefined }) {
+  // A badge when another model than the served one wrote the answer.
+  const otherModel = turn.modelId && servedModel && turn.modelId !== servedModel.id ? modelLabel(servedModel, turn.modelId) : null;
   const answer = finalAnswer(turn);
   const streaming = turn.status === "streaming";
   const phase = describePhase(turn);
@@ -93,8 +96,9 @@ export function TurnBlock({ turn, onDismiss, onSwitchMode }: { turn: TurnView; o
 
         {turn.stopReason && turn.stopReason !== "stop" ? <div className="stop-note muted">{STOP_NOTES[turn.stopReason] ?? turn.stopReason}</div> : null}
 
-        {!streaming && (stats || turn.runIds.length) ? (
+        {!streaming && (stats || turn.runIds.length || otherModel) ? (
           <div className="turn-foot mono muted">
+            {otherModel ? <span className="tag model-tag" title={`Written by ${otherModel}; this server now serves ${servedModel!.label}`}>{otherModel}</span> : null}
             {stats ? (
               <>
                 <span title="time to first token">ttft {fmtMs(stats.timings.ttft_ms as number | undefined)}</span>

@@ -27,8 +27,9 @@ int main(int argc, char** argv) {
     else if (a == "--threads" && i + 1 < argc) opt.n_threads = std::stoi(argv[++i]);
     else if (a == "--reps" && i + 1 < argc) reps = std::stoi(argv[++i]);
     else if (a == "--q8") opt.precision = vis::Precision::kQ8;
+    else if (a == "--gpu" && i + 1 < argc) opt.gpu_device = std::stoi(argv[++i]);
     else if (a == "-h" || a == "--help") {
-      std::cout << "usage: doli-vision --mmproj FILE [--q8] [--threads N] [--reps N] [--oracle DIR] IMG.ppm...\n";
+      std::cout << "usage: doli-vision --mmproj FILE [--q8] [--gpu N] [--threads N] [--reps N] [--oracle DIR] IMG.ppm...\n";
       return 0;
     } else images.push_back(a);
   }

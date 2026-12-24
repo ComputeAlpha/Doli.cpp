@@ -445,7 +445,7 @@ export interface paths {
         };
         /**
          * Expert pairs chosen together at one layer visit (from trace files)
-         * @description Give `visit` (0-47), or `layer` (0-23) with `pass` (1-3 for the looped layers 6-17, else 0).
+         * @description Give `visit`, or `layer` with `pass`. Inkling: visit 0-47, or layer 0-23 with pass 1-3 for the looped layers 6-17, else 0. Qwen4: visit 0-39, or layer 0-39 with pass 0 (layer = visit). Ranges follow the model of the first matching run.
          */
         get: operations["analyticsCoactivation"];
         put?: never;
@@ -694,10 +694,72 @@ export interface components {
         Timestamp: string;
         /** Format: date-time */
         NullableTimestamp: string | null;
-        /** @enum {string} */
-        ContextMode: "32k" | "64k" | "128k";
-        /** @description A named effort or a number in [0, 0.99]. */
-        Effort: ("none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | number;
+        /**
+         * @description Every model's mode names; the served model offers some (System.model.modes).
+         * @enum {string}
+         */
+        ContextMode: "32k" | "64k" | "128k" | "256k" | "1m";
+        /**
+         * @description A named effort or a number in [0, 0.99]. The served model takes some
+         *     of them (System.model.reasoning): Inkling none ... max and numbers,
+         *     Qwen4 off, low, high, xhigh. A chat's stored effort from another
+         *     model is mapped to the nearest one the served model has.
+         */
+        Effort: ("none" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | number;
+        /** @description The served model (qwen4_spec 4, 9.1), from the profile and, once the engine is ready, its hello. */
+        ModelInfo: {
+            /** @description profile id: inkling-2-mini, qwen4-35b-a3b */
+            id: string;
+            label: string;
+            /** @description empty until the engine is ready */
+            architecture: string;
+            file: string;
+            quant: string;
+            /** @description inkling2, qwen4; empty until the engine is ready */
+            chat_format: string;
+            /** @description dual, gpu0, gpu1, cpu */
+            configuration: string;
+            modes: {
+                name: string;
+                max_ctx: number;
+                kv?: string;
+            }[];
+            default_mode: string;
+            /** @description values the kv_precision setting takes */
+            kv_precisions: string[];
+            reasoning: {
+                values: string[];
+                /** @description a number in [0, 0.99] is accepted too */
+                numeric: boolean;
+                default: string;
+                /** @description the value that turns reasoning off */
+                off: string;
+            };
+            /** @description hello.capabilities (ipc.md) */
+            capabilities: {
+                [key: string]: unknown;
+            };
+            /** @description hello.layout: layers, visits, experts, experts_used, attention_layers, loop or stages */
+            layout: {
+                [key: string]: unknown;
+            } | null;
+            /** @description hello.image: max_tokens, pixels_per_token, resize, ... */
+            image: {
+                [key: string]: unknown;
+            } | null;
+            /** @description the model has a loop (Inkling); the loop views apply */
+            loop: boolean;
+            from_engine: boolean;
+            /** @description a chatLanguageModels.json entry (qwen4_spec 9.3) */
+            vscode_entry: {
+                [key: string]: unknown;
+            };
+            /** @description the profiles this server knows; switching takes a restart with another config `model` */
+            profiles: {
+                id: string;
+                label: string;
+            }[];
+        };
         Health: {
             /** @enum {string} */
             status: "ok" | "degraded";
@@ -792,6 +854,7 @@ export interface components {
             storage?: components["schemas"]["Storage"];
             live?: components["schemas"]["LiveStats"];
             context_mode?: components["schemas"]["ContextMode"];
+            model?: components["schemas"]["ModelInfo"];
         };
         QueueEntry: {
             job_id: number;
@@ -899,6 +962,8 @@ export interface components {
             tool_result: components["schemas"]["StoredToolResult"] | null;
             /** @description summaries: the last message summarised */
             summary_through: number | null;
+            /** @description assistant messages: the model profile that wrote it */
+            model_id: string | null;
             images: components["schemas"]["Image"][];
         };
         Project: {
@@ -1057,6 +1122,13 @@ export interface components {
             frame_count: number | null;
             error: string | null;
             created_at: components["schemas"]["Timestamp"];
+            /** @description the model profile that produced it */
+            model_id: string | null;
+            /**
+             * @description Doli's interface, or the OpenAI-compatible endpoint
+             * @enum {string}
+             */
+            source: "web" | "api";
             has_aggregates: boolean;
         };
         Run: {
@@ -1087,6 +1159,9 @@ export interface components {
             trace_path: string | null;
             frame_count: number | null;
             created_at: components["schemas"]["Timestamp"];
+            model_id: string | null;
+            /** @enum {string} */
+            source: "web" | "api";
             message_id: number | null;
             replays: number[];
             aggregates: {
@@ -1148,6 +1223,8 @@ export interface components {
             from: string | null;
             to: string | null;
             kind: string | null;
+            /** @description null: all models */
+            model_id?: string | null;
             limit: number;
         };
         AnalyticsExperts: {
@@ -1165,6 +1242,8 @@ export interface components {
             filter: components["schemas"]["AnalyticsFilter"];
         };
         AnalyticsLoop: {
+            /** @description 1: Inkling (loop_delta, routing_overlap); 2: Qwen4 (tiers, qsa) */
+            frame_version?: number;
             runs: number;
             frames?: number;
             tier_b_frames?: number;
@@ -1174,6 +1253,14 @@ export interface components {
                 [key: string]: unknown;
             };
             routing_overlap?: {
+                [key: string]: unknown;
+            };
+            /** @description version 2: cold_per_visit, vram_share, cold_per_token, classes */
+            tiers?: {
+                [key: string]: unknown;
+            };
+            /** @description version 2: layers, heads, bins, select, attn_entropy, host_rows, kv_rows_vram, kv_rows_host */
+            qsa?: {
                 [key: string]: unknown;
             };
             filter: components["schemas"]["AnalyticsFilter"];
@@ -1245,13 +1332,25 @@ export interface components {
             stage_ms?: number[];
             hop_ms?: number[];
             round_ms?: number;
-            /** @description 48 layer visits x top-k */
+            /** @description frame version: 1 Inkling (48 visits, loop), 2 Qwen4 (40 visits, QSA) */
+            version?: number;
+            /** @description layer visits x top-k (48 or 40) */
             experts: number[][];
             gates?: number[][];
             router_entropy?: number[];
             resid_norm?: number[];
+            /** @description version 1 */
             loop_delta?: number[][];
+            /** @description 8 x 24 (version 1) or 10 QSA layers x 16 (version 2) */
             attn_entropy?: number[][];
+            /** @description version 2: experts of each visit's top-8 not resident in VRAM */
+            cold?: number[];
+            /** @description version 2: selected rows read from host RAM per QSA layer */
+            qsa_host_rows?: number[];
+            /** @description version 2, Tier B: share of selected blocks within 4K, 32K, 256K, beyond */
+            qsa_select?: number[][];
+            kv_rows_vram?: number;
+            kv_rows_host?: number;
             kv_rows?: number;
             skipped: number;
         };
@@ -1431,7 +1530,10 @@ export interface components {
             context_mode: components["schemas"]["ContextMode"];
             /** @description null: the mode's default */
             drafter: boolean | null;
-            /** @enum {string} */
+            /**
+             * @description the served model's (System.model.kv_precisions)
+             * @enum {string}
+             */
             kv_precision: "auto" | "f16" | "q8_0";
             reasoning_effort: {
                 adhoc: components["schemas"]["Effort"];
@@ -1489,7 +1591,10 @@ export interface components {
             max_tokens?: number;
             context_mode?: components["schemas"]["ContextMode"];
             drafter?: boolean | null;
-            /** @enum {string} */
+            /**
+             * @description the served model's (System.model.kv_precisions)
+             * @enum {string}
+             */
             kv_precision?: "auto" | "f16" | "q8_0";
             reasoning_effort?: Record<string, never>;
             agent?: Record<string, never>;
@@ -1512,6 +1617,8 @@ export interface components {
             body: string;
             active: boolean;
             note: string;
+            /** @description the model profile it belongs to; null: every model */
+            profile?: string | null;
             created_at: components["schemas"]["Timestamp"];
         };
         EvalSet: {
@@ -1536,7 +1643,10 @@ export interface components {
             total?: number;
         };
         EvalConfig: {
-            /** @enum {string} */
+            /**
+             * @description the served model's (System.model.kv_precisions)
+             * @enum {string}
+             */
             kv_precision?: "auto" | "f16" | "q8_0";
             context_mode?: components["schemas"]["ContextMode"];
         };
@@ -1636,6 +1746,8 @@ export interface components {
         RunFilterTo: string;
         /** @description run kind; empty: all */
         RunFilterKind: string;
+        /** @description model profile id; default: the served model; empty: all models (ignored when run_id is given) */
+        RunFilterModel: string;
         RunFilterLimit: number;
     };
     requestBodies: never;
@@ -2381,6 +2493,8 @@ export interface operations {
             query?: {
                 chat_id?: number;
                 kind?: components["schemas"]["RunKind"];
+                /** @description model profile id; absent or empty: all models */
+                model_id?: string;
                 limit?: number;
                 offset?: number;
             };
@@ -2514,6 +2628,8 @@ export interface operations {
                 to?: components["parameters"]["RunFilterTo"];
                 /** @description run kind; empty: all */
                 kind?: components["parameters"]["RunFilterKind"];
+                /** @description model profile id; default: the served model; empty: all models (ignored when run_id is given) */
+                model_id?: components["parameters"]["RunFilterModel"];
                 limit?: components["parameters"]["RunFilterLimit"];
             };
             header?: never;
@@ -2545,6 +2661,8 @@ export interface operations {
                 to?: components["parameters"]["RunFilterTo"];
                 /** @description run kind; empty: all */
                 kind?: components["parameters"]["RunFilterKind"];
+                /** @description model profile id; default: the served model; empty: all models (ignored when run_id is given) */
+                model_id?: components["parameters"]["RunFilterModel"];
                 limit?: components["parameters"]["RunFilterLimit"];
             };
             header?: never;
@@ -2576,6 +2694,8 @@ export interface operations {
                 to?: components["parameters"]["RunFilterTo"];
                 /** @description run kind; empty: all */
                 kind?: components["parameters"]["RunFilterKind"];
+                /** @description model profile id; default: the served model; empty: all models (ignored when run_id is given) */
+                model_id?: components["parameters"]["RunFilterModel"];
                 limit?: components["parameters"]["RunFilterLimit"];
             };
             header?: never;
@@ -2606,6 +2726,8 @@ export interface operations {
                 to?: string;
                 kind?: string;
                 limit?: number;
+                /** @description model profile id; default: the served model; empty: all models (ignored when run_id is given) */
+                model_id?: components["parameters"]["RunFilterModel"];
                 visit?: number;
                 layer?: number;
                 pass?: number;
@@ -2840,6 +2962,8 @@ export interface operations {
                     note?: string;
                     /** @default false */
                     activate?: boolean;
+                    /** @description a model profile id; absent or null: every model */
+                    profile?: string | null;
                 };
             };
         };

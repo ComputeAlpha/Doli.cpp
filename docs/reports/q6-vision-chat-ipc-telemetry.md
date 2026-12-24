@@ -103,6 +103,8 @@ Branch `engine-build/qwen4`, 2026-12-18. Spec: `docs/qwen4_spec.md` 9 (chat modu
 
 ## Decisions for you
 
+**Decided 2026-12-24:** all four as recommended: the image cap stays at 2,116 tokens; the GPU vision encoder is ported in Q7, with 16 encode threads until then; the vision gate stays on the position scheme; no telemetry on the CPU configuration.
+
 1. **Qwen4 image cap: 2,116 tokens (llama.cpp's default) or 4,096 (the model's limit)?** 4,096 costs about 4× the encode time of a 2,116-token image, because attention grows with the square of the patches. It also takes more context. Recommendation: **keep 2,116**. It covers a 1080p screenshot at full resolution.
 2. **A GPU vision encoder for Qwen4.** A 1080p screenshot takes 11–21 s on the CPU before prefill starts, which is too slow for the VS Code agent's screenshots. Recommendation: **port the encoder to CUDA in Q7** (on the 3080 Ti, before prefill; attention is most of the time), and until then encode with 16 threads instead of 6, since nothing else runs during encoding.
 3. **Vision agreement criterion.** The end-to-end check gates the position scheme (grid vs sequential) and reports the per-step bands, as Q1 decided for text. The encoder gate allows a few tokens below 0.9999 where llama.cpp itself is unstable. Recommendation: **accept**.

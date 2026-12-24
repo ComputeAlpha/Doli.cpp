@@ -5,7 +5,8 @@ import { defineConfig } from "vite";
 import { mockApi } from "./mock/mockApi.ts";
 
 // `vite` proxies /api to doli-server (127.0.0.1:8420, or DOLI_SERVER).
-// `vite --mode mock` answers /api from the recorded fixtures instead.
+// `vite --mode mock` answers /api from the recorded fixtures instead
+// (DOLI_MOCK_MODEL=qwen4-35b-a3b serves the Qwen4 profile).
 export default defineConfig(({ mode }) => {
   const mock = mode === "mock";
   const target = process.env.DOLI_SERVER ?? "http://127.0.0.1:8420";
@@ -16,7 +17,9 @@ export default defineConfig(({ mode }) => {
         ? [mockApi({
             fixturesDir: path.resolve(import.meta.dirname, "../docs/contracts/fixtures"),
             referenceDir: path.resolve(import.meta.dirname, "../eval/doli/reference"),
-            speed: Number(process.env.DOLI_MOCK_SPEED ?? 1) })]
+            speed: Number(process.env.DOLI_MOCK_SPEED ?? 1),
+            // inkling-2-mini (default) or qwen4-35b-a3b; a `doli_mock_model` cookie overrides it per browser.
+            model: process.env.DOLI_MOCK_MODEL })]
         : []),
     ],
     server: {

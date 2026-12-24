@@ -48,13 +48,14 @@ add_library(doli_server_base STATIC
   supervisor/engine_client.cpp
   supervisor/restart_policy.cpp
   supervisor/supervisor.cpp
-  chat/output_parser.cpp
+  chat/structured.cpp
   chat/images.cpp
   store/settings.cpp
   store/retention.cpp
   gen/queue.cpp
   gen/caches.cpp
   gen/serving.cpp
+  gen/model_info.cpp
   gen/chat_turn.cpp
   gen/control_jobs.cpp
   telemetry/analytics.cpp

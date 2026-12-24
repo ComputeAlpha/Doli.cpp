@@ -57,7 +57,44 @@ struct EnginesConfig {
   }
 };
 
+// A model the server can serve (qwen4_spec 4): the files, the context modes
+// it offers and how settings map to engine flags. Built in per supported
+// model; the config file can override the paths and add engine arguments,
+// not add profiles (the engine's chat format and the settings' defaults
+// belong to the model).
+struct ModelProfile {
+  std::string id;     // "inkling-2-mini", "qwen4-35b-a3b": hello.model.id, the settings key
+  std::string label;  // for the interface
+  std::filesystem::path model;    // GGUF; empty: the engine's default
+  std::filesystem::path drafter;  // empty: the engine's default
+  std::filesystem::path mmproj;   // empty: the engine's default (next to the model)
+  std::vector<std::string> modes;  // context modes, as the engine names them
+  std::string default_mode;        // Doli's chat (Q4 decision 1: Qwen4 runs 256k)
+  std::vector<std::string> kv;     // kv_precision values; "auto" (the mode's) first
+  std::vector<std::string> args;   // extra doli-engine arguments
+  // Reasoning control (hello.capabilities.reasoning): the effort names, in
+  // rising order, and whether a number in [0, 0.99] is accepted too.
+  std::vector<std::string> efforts;
+  bool numeric_effort = false;
+  // Image geometry before the engine reports it (hello.image).
+  int image_pixels_per_token = 40;
+  int image_max_tokens = 4096;
+  bool image_nearest = false;
+  bool has_mode(const std::string& m) const;
+  bool has_effort(const std::string& e) const;
+};
+
+// The built-in profiles, by id.
+const std::vector<ModelProfile>& builtin_profiles();
+
 struct Config {
+  // The model this server serves (qwen4_spec 4): a profile id. Changing it
+  // takes a restart.
+  std::string model = "inkling-2-mini";
+  std::vector<ModelProfile> profiles = builtin_profiles();
+  const ModelProfile& profile() const;  // the served one (validate() checks it exists)
+  const ModelProfile* find_profile(const std::string& id) const;
+
   std::string host = "127.0.0.1";  // loopback only (spec 4)
   int port = 8420;
   int http_threads = 4;

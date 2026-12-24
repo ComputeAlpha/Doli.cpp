@@ -2,18 +2,19 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
+import { hasCap, modeNames, shapeOf, type ModelInfo } from "../api/model";
 import { keys, useSystem } from "../api/queries";
 import { Sparkline } from "../components/Sparkline";
 import { toast } from "../components/toasts";
 import { fmtAgo, fmtBytes, fmtInt, fmtMs } from "../format";
 import { useLive, useLiveStore } from "../stores/live";
-import { deviceSegments, isPlan, layerMap, type Plan, type PlanDevice } from "./plan";
+import { deviceSegments, isPlan, isStagePlan, layerMap, type Plan, type PlanDevice, type StagePlan } from "./plan";
 import "./system.css";
 
 type Device = Schemas["Device"];
 type Engine = Schemas["EngineStatus"];
 type Mode = Schemas["ContextMode"];
-const MODES: Mode[] = ["32k", "64k", "128k"];
+type Obj = Record<string, unknown>;
 const HISTORY = 90;
 
 function fmtUptime(s: number) {
@@ -48,6 +49,7 @@ export function SystemPage() {
   const { devices, history, live } = useDevices(s?.devices);
   const llm = (s?.llm ?? null) as Record<string, unknown> | null;
   const plan = llm && isPlan(llm.plan) ? (llm.plan as Plan) : null;
+  const stagePlan = llm && !plan && isStagePlan(llm.plan) ? llm.plan : null;
 
   return (
     <section className="page wide system">
@@ -78,11 +80,14 @@ export function SystemPage() {
         </section>
       </div>
 
-      <ModeCard mode={s?.context_mode} llm={llm} busy={!!s?.queue?.active} />
+      {s?.model ? <ModelCard m={s.model} /> : null}
+
+      <ModeCard mode={s?.context_mode} llm={llm} busy={!!s?.queue?.active} model={s?.model} />
+      <EngineCaches llm={llm} />
 
       <section className="card" aria-label="Placement plan">
         <h2 className="section-title">Placement plan</h2>
-        {plan ? <PlanView plan={plan} devices={s?.devices ?? []} /> : <p className="muted small">{llm ? "The engine reported no plan." : "The LLM engine is not connected."}</p>}
+        {plan ? <PlanView plan={plan} devices={s?.devices ?? []} /> : stagePlan ? <StagePlanView plan={stagePlan} experts={shapeOf(s?.model).experts} /> : <p className="muted small">{llm ? "The engine reported no plan." : "The LLM engine is not connected."}</p>}
       </section>
 
       <div className="system-grid">
@@ -210,7 +215,9 @@ function EngineCard({ e }: { e: Engine }) {
   );
 }
 
-function ModeCard({ mode, llm, busy }: { mode: Mode | undefined; llm: Record<string, unknown> | null; busy: boolean }) {
+function ModeCard({ mode, llm, busy, model }: { mode: Mode | undefined; llm: Record<string, unknown> | null; busy: boolean; model: ModelInfo | undefined }) {
+  const MODES = modeNames(model);
+  const drafterCap = hasCap(model, "drafter");
   const qc = useQueryClient();
   const [want, setWant] = useState<Mode | null>(null);
   const [drafter, setDrafter] = useState<"default" | "on" | "off">("default");
@@ -235,19 +242,21 @@ function ModeCard({ mode, llm, busy }: { mode: Mode | undefined; llm: Record<str
             <button key={m} aria-pressed={target === m} disabled={sw.isPending} onClick={() => setWant(m === mode ? null : m)}>{m}</button>
           ))}
         </div>
-        <label className="small muted">
-          Drafter{" "}
-          <select className="input" value={drafter} disabled={sw.isPending} onChange={(e) => setDrafter(e.target.value as typeof drafter)}>
-            <option value="default">mode default</option>
-            <option value="on">on</option>
-            <option value="off">off</option>
-          </select>
-        </label>
+        {drafterCap ? (
+          <label className="small muted">
+            Drafter{" "}
+            <select className="input" value={drafter} disabled={sw.isPending} onChange={(e) => setDrafter(e.target.value as typeof drafter)}>
+              <option value="default">mode default</option>
+              <option value="on">on</option>
+              <option value="off">off</option>
+            </select>
+          </label>
+        ) : null}
         <button className="btn primary" disabled={sw.isPending || !target || (target === mode && drafter === "default")} onClick={() => target && sw.mutate(target)}>
           {sw.isPending ? "Switching…" : "Switch"}
         </button>
         <span className="mono small muted">
-          {llm ? `now ${String(llm.mode ?? mode)} · ${fmtInt(llm.max_ctx as number)} tokens · drafter ${llm.drafter ? "on" : "off"} · global KV ${String(llm.global_kv ?? "—")}` : null}
+          {llm ? `now ${String(llm.mode ?? mode)} · ${fmtInt(llm.max_ctx as number)} tokens${drafterCap ? ` · drafter ${llm.drafter ? "on" : "off"}` : ""}${llm.global_kv !== undefined ? ` · global KV ${String(llm.global_kv)}` : ""}` : null}
         </span>
       </div>
       <p className="muted small">
@@ -255,6 +264,152 @@ function ModeCard({ mode, llm, busy }: { mode: Mode | undefined; llm: Record<str
         same way when the chat sends. The default for new chats is in <Link to="/settings">Settings</Link>.
       </p>
     </section>
+  );
+}
+
+/** The served model (qwen4_spec 4, 9.1): profile, engine, modes, capabilities, and the VS Code entry (9.3). */
+function ModelCard({ m }: { m: ModelInfo }) {
+  const caps = Object.entries((m.capabilities ?? {}) as Obj).filter(([, v]) => typeof v === "boolean") as [string, boolean][];
+  const layout = (m.layout ?? null) as Obj | null;
+  const image = (m.image ?? null) as Obj | null;
+  const entry = JSON.stringify(m.vscode_entry, null, 2);
+  const copy = () => {
+    void navigator.clipboard?.writeText(entry).then(() => toast("VS Code entry copied"), () => toast("Copying failed; select the text instead", "error"));
+  };
+  const others = m.profiles.filter((p) => p.id !== m.id);
+  return (
+    <section className="card model-card" aria-label="Model">
+      <h2 className="section-title">Model <span className="mono small muted">{m.id}</span></h2>
+      <div className="model-grid">
+        <dl className="kv">
+          <dt>served</dt><dd><strong>{m.label}</strong>{m.from_engine ? null : <span className="warn small"> · the engine has not reported yet; showing the profile</span>}</dd>
+          <dt>architecture</dt><dd className="mono">{m.architecture || "—"}</dd>
+          <dt>file</dt><dd className="mono small">{m.file || "—"}</dd>
+          <dt>quantisation</dt><dd className="mono">{m.quant || "—"}</dd>
+          <dt>chat format</dt><dd className="mono">{m.chat_format || "—"}</dd>
+          <dt>configuration</dt><dd className="mono">{m.configuration || "—"}</dd>
+          <dt>KV precision</dt><dd className="mono">{m.kv_precisions.join(", ")}</dd>
+          <dt>reasoning</dt><dd className="mono">{m.reasoning.values.join(", ")}{m.reasoning.numeric ? " or 0–0.99" : ""} · default {m.reasoning.default || "—"} · off {m.reasoning.off}</dd>
+          {layout ? (
+            <><dt>layout</dt><dd className="mono small">{[
+              layout.layers !== undefined ? `${String(layout.layers)} layers` : null,
+              layout.visits !== undefined ? `${String(layout.visits)} visits` : null,
+              layout.experts !== undefined ? `${String(layout.experts)} experts (top ${String(layout.experts_used ?? "?")})` : null,
+              m.loop ? "loop" : null,
+              layout.stages !== undefined ? `stages ${JSON.stringify(layout.stages)}` : null,
+            ].filter(Boolean).join(" · ")}</dd></>
+          ) : null}
+          {image ? <><dt>images</dt><dd className="mono small">up to {String(image.max_tokens ?? "?")} tokens · {String(image.pixels_per_token ?? "?")} px per token{image.resize ? ` · ${String(image.resize)}` : ""}</dd></> : null}
+        </dl>
+        <div>
+          <table className="data-table compact" aria-label="Context modes">
+            <thead><tr><th>Mode</th><th className="num">Tokens</th><th>KV</th></tr></thead>
+            <tbody>
+              {m.modes.map((x) => (
+                <tr key={x.name}><td className="mono">{x.name}{x.name === m.default_mode ? <span className="muted small"> default</span> : null}</td><td className="num mono small">{fmtInt(x.max_ctx)}</td><td className="mono small">{x.kv ?? "—"}</td></tr>
+              ))}
+            </tbody>
+          </table>
+          <div className="row cap-badges">
+            {caps.map(([k, v]) => <span key={k} className={`status-badge${v ? " ok" : ""}`} title={v ? "available" : "not available"}>{k.replace(/_/g, " ")}</span>)}
+          </div>
+          {others.length ? (
+            <p className="muted small">Also configured: {others.map((p) => p.label).join(", ")}. Switching takes a server restart with another <code>model</code> in the config.</p>
+          ) : null}
+        </div>
+      </div>
+      <details className="vscode-entry">
+        <summary className="small">VS Code entry <span className="muted">(chatLanguageModels.json)</span></summary>
+        <pre className="mono small" aria-label="VS Code entry">{entry}</pre>
+        <button className="btn" type="button" onClick={copy}>Copy</button>
+      </details>
+    </section>
+  );
+}
+
+/** The drafter's running statistics and the engine's session cache (llm status; absent with Inkling or without a drafter). */
+function EngineCaches({ llm }: { llm: Obj | null }) {
+  const ds = llm?.drafter_stats as { rounds?: number; acceptance?: number; best_length?: number; pays?: boolean } | undefined;
+  const sc = llm?.session_cache as { snapshots?: number; snapshot_bytes?: number; parked?: number; parked_bytes?: number } | undefined;
+  if (!ds && !sc) return null;
+  return (
+    <div className="system-grid">
+      {ds ? (
+        <section className="card" aria-label="Drafter">
+          <h2 className="section-title">Drafter</h2>
+          <dl className="kv">
+            <dt>rounds</dt><dd>{fmtInt(ds.rounds)}</dd>
+            <dt>acceptance</dt><dd>{typeof ds.acceptance === "number" ? `${(ds.acceptance * 100).toFixed(1)} %` : "—"}</dd>
+            <dt>best length</dt><dd>{ds.best_length ?? "—"}</dd>
+            <dt>pays</dt><dd>{ds.pays === false ? <span className="warn">no</span> : ds.pays ? <span className="ok">yes</span> : "—"}</dd>
+          </dl>
+          {ds.pays === false ? (
+            <p className="warn small">The drafter costs more than it saves here. Turn it off in <Link to="/settings">Settings</Link> (MTP drafter: off); it applies at the next mode switch or engine restart.</p>
+          ) : null}
+        </section>
+      ) : null}
+      {sc ? (
+        <section className="card" aria-label="Session cache">
+          <h2 className="section-title">Session cache</h2>
+          <dl className="kv">
+            <dt>snapshots</dt><dd>{fmtInt(sc.snapshots)}{typeof sc.snapshot_bytes === "number" ? ` · ${fmtBytes(sc.snapshot_bytes)}` : ""}</dd>
+            <dt>parked sessions</dt><dd>{fmtInt(sc.parked)}{typeof sc.parked_bytes === "number" ? ` · ${fmtBytes(sc.parked_bytes)}` : ""}</dd>
+          </dl>
+          <p className="muted small">Prompt prefixes kept to resume from, and conversations parked in host memory.</p>
+        </section>
+      ) : null}
+    </div>
+  );
+}
+
+function StagePlanView({ plan, experts }: { plan: StagePlan; experts: number }) {
+  const perLayer = plan.resident_per_layer ?? [];
+  const stageOf = (l: number) => plan.stages.find((st) => l >= st.layers[0] && l <= st.layers[1]);
+  return (
+    <div className="plan">
+      <p className="small">
+        <span className="status-badge ok">feasible</span>{" "}
+        <span className="mono muted">
+          {plan.stages.length} stage{plan.stages.length === 1 ? "" : "s"} · {(plan.resident_decode_share * 100).toFixed(1)}% of expert evaluations from VRAM ·{" "}
+          {fmtInt(plan.host_experts)} experts on the CPU ({fmtInt(plan.host_expert_mib)} MiB)
+        </span>
+      </p>
+      <h3 className="tier-title">Stages</h3>
+      <table className="table small" aria-label="Stages">
+        <thead><tr><th>card</th><th>layers</th><th>budget</th><th>fixed</th><th>experts in VRAM</th><th>margin</th></tr></thead>
+        <tbody>
+          {plan.stages.map((st) => (
+            <tr key={st.device}>
+              <td><span className="device-swatch" style={{ background: `var(--device-${st.device % 2})` }} /> {st.name}{st.head ? " · output head" : ""}</td>
+              <td className="mono">{st.layers[0]}–{st.layers[1]}</td>
+              <td className="mono">{fmtInt(st.budget_mib)} MiB</td>
+              <td className="mono">{fmtInt(st.fixed_mib)} MiB</td>
+              <td className="mono">{fmtInt(st.resident_experts)}</td>
+              <td className="mono">{fmtInt(st.margin_mib)} MiB</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {perLayer.length ? (
+        <>
+          <h3 className="tier-title">Layers</h3>
+          <div className="layer-map" aria-label="Layer placement">
+            {perLayer.map((n, i) => {
+              const st = stageOf(i);
+              const c = st ? `var(--device-${st.device % 2})` : undefined;
+              return (
+                <div key={i} className={`layer${n < experts ? " host" : ""}`}
+                  style={c ? { borderColor: c, color: c, backgroundColor: `color-mix(in srgb, ${c} 14%, transparent)` } : undefined}
+                  title={`layer ${i}: ${st?.name ?? "CPU"}, ${n} of ${experts} experts in VRAM`}>
+                  {i}
+                </div>
+              );
+            })}
+          </div>
+          <p className="muted small">Colour: the card a layer runs on. Hatched layers keep some experts in host memory, run on the CPU during decode (the least used first, from the usage table).</p>
+        </>
+      ) : null}
+    </div>
   );
 }
 

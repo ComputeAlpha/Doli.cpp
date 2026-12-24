@@ -1,10 +1,20 @@
 openapi: 3.1.0
 info:
   title: Doli server API
-  version: "1.0.0"
+  version: "1.1.0"
   description: |
     The HTTP API of `doli-server` (spec 7.3), frozen at the end of Phase 2
     (M2.5). The server binds to 127.0.0.1 and has no authentication.
+
+    Revision 1.1.0 (2026-12-24, Q7; additive, qwen4_spec 4 and 11): the
+    server serves one model profile (config `model`: `inkling-2-mini` or
+    `qwen4-35b-a3b`). `GET /api/system` adds `model` (the profile, the
+    engine's capabilities, modes, layout, image geometry and a VS Code
+    entry); context modes and efforts take the served model's values
+    (`ContextMode` and `Effort` list every model's, the server accepts the
+    served model's and answers 400 for others); settings are the served
+    profile's; runs add `model_id` and `source`, assistant messages
+    `model_id`, prompt versions `profile`.
 
     Conventions:
     - Bodies are JSON (`application/json; charset=utf-8`) unless stated.
@@ -587,6 +597,7 @@ paths:
       parameters:
         - {name: chat_id, in: query, schema: {type: integer}}
         - {name: kind, in: query, schema: {$ref: "#/components/schemas/RunKind"}}
+        - {name: model_id, in: query, schema: {type: string}, description: "model profile id; absent or empty: all models"}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 50}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
       responses:
@@ -671,6 +682,7 @@ paths:
         - {$ref: "#/components/parameters/RunFilterFrom"}
         - {$ref: "#/components/parameters/RunFilterTo"}
         - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterModel"}
         - {$ref: "#/components/parameters/RunFilterLimit"}
       responses:
         "200":
@@ -691,6 +703,7 @@ paths:
         - {$ref: "#/components/parameters/RunFilterFrom"}
         - {$ref: "#/components/parameters/RunFilterTo"}
         - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterModel"}
         - {$ref: "#/components/parameters/RunFilterLimit"}
       responses:
         "200":
@@ -711,6 +724,7 @@ paths:
         - {$ref: "#/components/parameters/RunFilterFrom"}
         - {$ref: "#/components/parameters/RunFilterTo"}
         - {$ref: "#/components/parameters/RunFilterKind"}
+        - {$ref: "#/components/parameters/RunFilterModel"}
         - {$ref: "#/components/parameters/RunFilterLimit"}
       responses:
         "200":
@@ -724,7 +738,7 @@ paths:
       tags: [Analytics]
       operationId: analyticsCoactivation
       summary: Expert pairs chosen together at one layer visit (from trace files)
-      description: Give `visit` (0-47), or `layer` (0-23) with `pass` (1-3 for the looped layers 6-17, else 0).
+      description: "Give `visit`, or `layer` with `pass`. Inkling: visit 0-47, or layer 0-23 with pass 1-3 for the looped layers 6-17, else 0. Qwen4: visit 0-39, or layer 0-39 with pass 0 (layer = visit). Ranges follow the model of the first matching run."
       parameters:
         - {name: run_id, in: query, schema: {type: integer}}
         - {name: chat_id, in: query, schema: {type: integer}}
@@ -733,8 +747,9 @@ paths:
         - {name: to, in: query, schema: {type: string, format: date-time}}
         - {name: kind, in: query, schema: {type: string, default: chat}}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, default: 50}}
+        - {$ref: "#/components/parameters/RunFilterModel"}
         - {name: visit, in: query, schema: {type: integer, minimum: 0, maximum: 47}}
-        - {name: layer, in: query, schema: {type: integer, minimum: 0, maximum: 23}}
+        - {name: layer, in: query, schema: {type: integer, minimum: 0, maximum: 39}}
         - {name: pass, in: query, schema: {type: integer, minimum: 0, maximum: 3}}
         - {name: top, in: query, schema: {type: integer, default: 200}}
       responses:
@@ -926,6 +941,7 @@ paths:
                 body: {type: string}
                 note: {type: string}
                 activate: {type: boolean, default: false}
+                profile: {type: [string, "null"], description: "a model profile id; absent or null: every model"}
       responses:
         "201":
           description: The new version.
@@ -1059,6 +1075,7 @@ components:
     RunFilterFrom: {name: from, in: query, schema: {type: string, format: date-time}}
     RunFilterTo: {name: to, in: query, schema: {type: string, format: date-time}}
     RunFilterKind: {name: kind, in: query, schema: {type: string, default: chat}, description: "run kind; empty: all"}
+    RunFilterModel: {name: model_id, in: query, schema: {type: string}, description: "model profile id; default: the served model; empty: all models (ignored when run_id is given)"}
     RunFilterLimit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100000, default: 1000}}
 
   responses:
@@ -1102,12 +1119,66 @@ components:
 
     Timestamp: {type: string, format: date-time}
     NullableTimestamp: {type: [string, "null"], format: date-time}
-    ContextMode: {type: string, enum: [32k, 64k, 128k]}
+    ContextMode:
+      description: "Every model's mode names; the served model offers some (System.model.modes)."
+      type: string
+      enum: [32k, 64k, 128k, 256k, 1m]
     Effort:
-      description: "A named effort or a number in [0, 0.99]."
+      description: |
+        A named effort or a number in [0, 0.99]. The served model takes some
+        of them (System.model.reasoning): Inkling none ... max and numbers,
+        Qwen4 off, low, high, xhigh. A chat's stored effort from another
+        model is mapped to the nearest one the served model has.
       oneOf:
-        - {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}
+        - {type: string, enum: [none, off, minimal, low, medium, high, xhigh, max]}
         - {type: number, minimum: 0, maximum: 0.99}
+    ModelInfo:
+      description: The served model (qwen4_spec 4, 9.1), from the profile and, once the engine is ready, its hello.
+      type: object
+      required: [id, label, architecture, file, quant, chat_format, configuration, modes, default_mode, kv_precisions,
+                 reasoning, capabilities, layout, image, loop, from_engine, vscode_entry, profiles]
+      properties:
+        id: {type: string, description: "profile id: inkling-2-mini, qwen4-35b-a3b"}
+        label: {type: string}
+        architecture: {type: string, description: empty until the engine is ready}
+        file: {type: string}
+        quant: {type: string}
+        chat_format: {type: string, description: "inkling2, qwen4; empty until the engine is ready"}
+        configuration: {type: string, description: "dual, gpu0, gpu1, cpu"}
+        modes:
+          type: array
+          items:
+            type: object
+            required: [name, max_ctx]
+            properties:
+              name: {type: string}
+              max_ctx: {type: integer}
+              kv: {type: string}
+        default_mode: {type: string}
+        kv_precisions: {type: array, items: {type: string}, description: "values the kv_precision setting takes"}
+        reasoning:
+          type: object
+          required: [values, numeric, default, "off"]
+          properties:
+            values: {type: array, items: {type: string}}
+            numeric: {type: boolean, description: "a number in [0, 0.99] is accepted too"}
+            default: {type: string}
+            "off": {type: string, description: the value that turns reasoning off}
+        capabilities: {type: object, additionalProperties: true, description: "hello.capabilities (ipc.md)"}
+        layout: {type: [object, "null"], additionalProperties: true, description: "hello.layout: layers, visits, experts, experts_used, attention_layers, loop or stages"}
+        image: {type: [object, "null"], additionalProperties: true, description: "hello.image: max_tokens, pixels_per_token, resize, ..."}
+        loop: {type: boolean, description: the model has a loop (Inkling); the loop views apply}
+        from_engine: {type: boolean}
+        vscode_entry: {type: object, additionalProperties: true, description: "a chatLanguageModels.json entry (qwen4_spec 9.3)"}
+        profiles:
+          type: array
+          description: the profiles this server knows; switching takes a restart with another config `model`
+          items:
+            type: object
+            required: [id, label]
+            properties:
+              id: {type: string}
+              label: {type: string}
 
     # --- Health / system ------------------------------------------------------
     Health:
@@ -1218,6 +1289,7 @@ components:
         storage: {$ref: "#/components/schemas/Storage"}
         live: {$ref: "#/components/schemas/LiveStats"}
         context_mode: {$ref: "#/components/schemas/ContextMode"}
+        model: {$ref: "#/components/schemas/ModelInfo"}
     QueueEntry:
       type: object
       required: [job_id, kind]
@@ -1312,7 +1384,7 @@ components:
     Message:
       type: object
       required: [id, role, content, reasoning, tool_calls, citations, status, error, pinned, run_id, created_at,
-                 turn_of, round, tool_call_id, tool_name, tool_result, summary_through, images]
+                 turn_of, round, tool_call_id, tool_name, tool_result, summary_through, model_id, images]
       properties:
         id: {type: integer}
         role: {type: string, enum: [system, user, assistant, tool]}
@@ -1334,6 +1406,7 @@ components:
         tool_result:
           oneOf: [{$ref: "#/components/schemas/StoredToolResult"}, {type: "null"}]
         summary_through: {type: [integer, "null"], description: "summaries: the last message summarised"}
+        model_id: {type: [string, "null"], description: "assistant messages: the model profile that wrote it"}
         images: {type: array, items: {$ref: "#/components/schemas/Image"}}
 
     # --- Projects, tables, documents -----------------------------------------
@@ -1492,7 +1565,7 @@ components:
       type: object
       required: [id, chat_id, kind, replay_of, engine_run_id, engine_build, plan_id, context_mode, stop_reason,
                  prompt_tokens, output_tokens, reused_tokens, reasoning_effort, decode_tps, ttft_ms, frame_count,
-                 error, created_at, has_aggregates]
+                 error, created_at, model_id, source, has_aggregates]
       properties:
         id: {type: integer}
         chat_id: {type: [integer, "null"]}
@@ -1512,12 +1585,14 @@ components:
         frame_count: {type: [integer, "null"]}
         error: {type: [string, "null"]}
         created_at: {$ref: "#/components/schemas/Timestamp"}
+        model_id: {type: [string, "null"], description: the model profile that produced it}
+        source: {type: string, enum: [web, api], description: "Doli's interface, or the OpenAI-compatible endpoint"}
         has_aggregates: {type: boolean}
     Run:
       type: object
       required: [id, chat_id, kind, replay_of, prompt_version_id, engine_run_id, engine_build, seed, sampler, plan_id,
                  context_mode, reasoning_effort, stop_reason, prompt_tokens, output_tokens, reused_tokens, timings,
-                 error, trace_path, frame_count, created_at, message_id, replays, aggregates]
+                 error, trace_path, frame_count, created_at, model_id, source, message_id, replays, aggregates]
       properties:
         id: {type: integer}
         chat_id: {type: [integer, "null"]}
@@ -1543,6 +1618,8 @@ components:
         trace_path: {type: [string, "null"]}
         frame_count: {type: [integer, "null"]}
         created_at: {$ref: "#/components/schemas/Timestamp"}
+        model_id: {type: [string, "null"]}
+        source: {type: string, enum: [web, api]}
         message_id: {type: [integer, "null"]}
         replays: {type: array, items: {type: integer}}
         aggregates:
@@ -1605,6 +1682,7 @@ components:
         from: {type: [string, "null"]}
         to: {type: [string, "null"]}
         kind: {type: [string, "null"]}
+        model_id: {type: [string, "null"], description: "null: all models"}
         limit: {type: integer}
     AnalyticsExperts:
       type: object
@@ -1623,6 +1701,7 @@ components:
       type: object
       required: [runs, filter]
       properties:
+        frame_version: {type: integer, description: "1: Inkling (loop_delta, routing_overlap); 2: Qwen4 (tiers, qsa)"}
         runs: {type: integer}
         frames: {type: integer}
         tier_b_frames: {type: integer}
@@ -1630,6 +1709,8 @@ components:
         resid_norm: {type: array, items: {type: number}}
         loop_delta: {type: object, additionalProperties: true}
         routing_overlap: {type: object, additionalProperties: true}
+        tiers: {type: object, additionalProperties: true, description: "version 2: cold_per_visit, vram_share, cold_per_token, classes"}
+        qsa: {type: object, additionalProperties: true, description: "version 2: layers, heads, bins, select, attn_entropy, host_rows, kv_rows_vram, kv_rows_host"}
         filter: {$ref: "#/components/schemas/AnalyticsFilter"}
     AnalyticsThroughput:
       type: object
@@ -1695,12 +1776,18 @@ components:
         stage_ms: {type: array, items: {type: number}}
         hop_ms: {type: array, items: {type: number}}
         round_ms: {type: number}
-        experts: {type: array, items: {type: array, items: {type: integer}}, description: 48 layer visits x top-k}
+        version: {type: integer, description: "frame version: 1 Inkling (48 visits, loop), 2 Qwen4 (40 visits, QSA)"}
+        experts: {type: array, items: {type: array, items: {type: integer}}, description: "layer visits x top-k (48 or 40)"}
         gates: {type: array, items: {type: array, items: {type: number}}}
         router_entropy: {type: array, items: {type: number}}
         resid_norm: {type: array, items: {type: number}}
-        loop_delta: {type: array, items: {type: array, items: {type: number}}}
-        attn_entropy: {type: array, items: {type: array, items: {type: number}}}
+        loop_delta: {type: array, items: {type: array, items: {type: number}}, description: version 1}
+        attn_entropy: {type: array, items: {type: array, items: {type: number}}, description: "8 x 24 (version 1) or 10 QSA layers x 16 (version 2)"}
+        cold: {type: array, items: {type: integer}, description: "version 2: experts of each visit's top-8 not resident in VRAM"}
+        qsa_host_rows: {type: array, items: {type: integer}, description: "version 2: selected rows read from host RAM per QSA layer"}
+        qsa_select: {type: array, items: {type: array, items: {type: number}}, description: "version 2, Tier B: share of selected blocks within 4K, 32K, 256K, beyond"}
+        kv_rows_vram: {type: integer}
+        kv_rows_host: {type: integer}
         kv_rows: {type: integer}
         skipped: {type: integer}
 
@@ -1883,7 +1970,7 @@ components:
         max_tokens: {type: integer}
         context_mode: {$ref: "#/components/schemas/ContextMode"}
         drafter: {type: [boolean, "null"], description: "null: the mode's default"}
-        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        kv_precision: {type: string, enum: [auto, f16, q8_0], description: "the served model's (System.model.kv_precisions)"}
         reasoning_effort:
           type: object
           required: [adhoc, project, think_harder]
@@ -1958,7 +2045,7 @@ components:
         max_tokens: {type: integer}
         context_mode: {$ref: "#/components/schemas/ContextMode"}
         drafter: {type: [boolean, "null"]}
-        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        kv_precision: {type: string, enum: [auto, f16, q8_0], description: "the served model's (System.model.kv_precisions)"}
         reasoning_effort: {type: object}
         agent: {type: object}
         budget: {type: object}
@@ -1985,6 +2072,7 @@ components:
         body: {type: string}
         active: {type: boolean}
         note: {type: string}
+        profile: {type: [string, "null"], description: "the model profile it belongs to; null: every model"}
         created_at: {$ref: "#/components/schemas/Timestamp"}
 
     # --- Evaluation ---------------------------------------------------------------
@@ -2018,7 +2106,7 @@ components:
     EvalConfig:
       type: object
       properties:
-        kv_precision: {type: string, enum: [auto, f16, q8_0]}
+        kv_precision: {type: string, enum: [auto, f16, q8_0], description: "the served model's (System.model.kv_precisions)"}
         context_mode: {$ref: "#/components/schemas/ContextMode"}
     EvalRequest:
       type: object

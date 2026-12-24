@@ -56,6 +56,14 @@
 // per-token cosine against llama.cpp's CPU encoder is >= 0.9999 except on
 // tokens next to massive activations, where llama.cpp's own flash-attention
 // on/off results differ as much (engine/tests/test_vision.cpp).
+//
+// Qwen4 on CUDA: with Options::gpu_device set (and a CUDA build), the
+// encoder blocks and the merger run on that card (backend/cuda/
+// vision_cuda.h: weights streamed from pinned host memory, nothing resident
+// between images); resize and patch extraction stay on the CPU. Same math
+// to about 2^-22 per activation (FP16 high + low parts on the tensor
+// cores). When the card cannot take the tower (no memory at load or for an
+// image, or an activation beyond FP16) the image is encoded on the CPU.
 
 #include <array>
 #include <cstdint>
@@ -125,11 +133,14 @@ enum class Precision { kF32, kQ8 };
 class Encoder {
  public:
   struct Options {
-    int n_threads = 6;
+    int n_threads = 16;
     Precision precision = Precision::kF32;
     // Qwen4 only: llama.cpp's image_max_tokens (--image-max-tokens); 0 keeps
     // its default (2116 merged tokens).
     int image_max_tokens = 0;
+    // Qwen4 only: CUDA device for the encoder (-1: the CPU). Ignored for
+    // kQ8 and in builds without CUDA.
+    int gpu_device = -1;
   };
   static std::unique_ptr<Encoder> load(const std::filesystem::path& mmproj, const Options& opt);
   static std::unique_ptr<Encoder> load(const std::filesystem::path& mmproj) {
@@ -145,6 +156,13 @@ class Encoder {
   // the image cannot be encoded (empty, or a side above 65536 px after it).
   std::array<int, 2> grid(int width, int height) const;
   Encoded encode(const Image& image);
+  // CUDA device the Qwen4 tower runs on (-1: the CPU), and where the last
+  // encode() ran (false: the CPU, e.g. after a GPU allocation failure).
+  int gpu_device() const noexcept;
+  bool last_on_gpu() const noexcept;
+  // Device memory the CUDA tower allocates while encoding an image of this
+  // size (0 on the CPU).
+  std::size_t gpu_workspace_bytes(int width, int height) const;
 
  private:
   Encoder();
