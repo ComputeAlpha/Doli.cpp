@@ -95,12 +95,14 @@ void register_system_routes(AppContext& ctx) {
             // Agent requests run in the API mode (this engine's largest when it lacks it).
             std::string mode = m.modes.empty() ? m.default_mode : m.modes.back().name;
             std::int64_t max_output = 8192;
+            std::string effort;
             if (ctx.settings) {
               const json::Value st = ctx.settings->get();
               if (m.has_mode(st.at("api").at("context_mode").as_string())) mode = st.at("api").at("context_mode").as_string();
               max_output = st.at("api").at("max_tokens").as_int();
+              if (const auto* e = st.at("api").find("reasoning_effort"); e && e->is_string()) effort = e->as_string();
             }
-            mj.set("vscode_entry", m.vscode_entry(mode, ctx.config.port, max_output));
+            mj.set("vscode_entry", m.vscode_entry(mode, ctx.config.port, max_output, effort));
             json::Value others = json::Array{};
             for (const auto& p : ctx.config.profiles) {
               json::Value o = json::Object{};

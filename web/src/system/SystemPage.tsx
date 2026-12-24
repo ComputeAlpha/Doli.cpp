@@ -1,4 +1,4 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, type Schemas } from "../api/client";
@@ -233,6 +233,10 @@ function ModeCard({ mode, llm, busy, model }: { mode: Mode | undefined; llm: Rec
     onError: (err) => toast(`Mode switch failed: ${err.message}`, "error"),
   });
   const target = want ?? mode;
+  const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api("get", "/api/settings", { signal }), staleTime: 60_000 });
+  const chatDefault = settings.data?.context_mode;
+  const agentMode = settings.data?.api.context_mode;
+  const running = typeof llm?.mode === "string" ? llm.mode : mode;
   return (
     <section className={`card mode-card${sw.isPending ? " spectrum-border" : ""}`} aria-label="Context mode">
       <h2 className="section-title">Context mode</h2>
@@ -259,6 +263,12 @@ function ModeCard({ mode, llm, busy, model }: { mode: Mode | undefined; llm: Rec
           {llm ? `now ${String(llm.mode ?? mode)} · ${fmtInt(llm.max_ctx as number)} tokens${drafterCap ? ` · drafter ${llm.drafter ? "on" : "off"}` : ""}${llm.global_kv !== undefined ? ` · global KV ${String(llm.global_kv)}` : ""}` : null}
         </span>
       </div>
+      {running && chatDefault && running !== chatDefault && running === agentMode ? (
+        <p className="small agent-mode-note" role="note">
+          Running in <span className="mono">{running}</span> for agent requests (the API&apos;s mode). New chats default to{" "}
+          <span className="mono">{chatDefault}</span>; while the engine holds the larger mode, chats run in it too.
+        </p>
+      ) : null}
       <p className="muted small">
         The switch goes through the queue{busy ? ", after the turn that is running," : ""} and reloads the engine's caches; chats wait meanwhile. Per-chat modes switch the
         same way when the chat sends. The default for new chats is in <Link to="/settings">Settings</Link>.
@@ -270,8 +280,8 @@ function ModeCard({ mode, llm, busy, model }: { mode: Mode | undefined; llm: Rec
 /** The served model (qwen4_spec 4, 9.1): profile, engine, modes, capabilities, and the VS Code entry (9.3). */
 function ModelCard({ m }: { m: ModelInfo }) {
   const caps = Object.entries((m.capabilities ?? {}) as Obj).filter(([, v]) => typeof v === "boolean") as [string, boolean][];
-  const layout = (m.layout ?? null) as Obj | null;
-  const image = (m.image ?? null) as Obj | null;
+  const layout = m.layout ?? null;
+  const image = m.image ?? null;
   const entry = JSON.stringify(m.vscode_entry, null, 2);
   const copy = () => {
     void navigator.clipboard?.writeText(entry).then(() => toast("VS Code entry copied"), () => toast("Copying failed; select the text instead", "error"));
@@ -320,6 +330,7 @@ function ModelCard({ m }: { m: ModelInfo }) {
       </div>
       <details className="vscode-entry">
         <summary className="small">VS Code entry <span className="muted">(chatLanguageModels.json)</span></summary>
+        <p className="muted small">In VS Code: Chat: Manage Language Models → Add Models → Custom Endpoint (any API key, API type Chat Completions). Then put this entry in that group's <span className="mono">"models"</span> list in chatLanguageModels.json.</p>
         <pre className="mono small" aria-label="VS Code entry">{entry}</pre>
         <button className="btn" type="button" onClick={copy}>Copy</button>
       </details>
@@ -364,7 +375,7 @@ function EngineCaches({ llm }: { llm: Obj | null }) {
 
 function StagePlanView({ plan, experts }: { plan: StagePlan; experts: number }) {
   const perLayer = plan.resident_per_layer ?? [];
-  const stageOf = (l: number) => plan.stages.find((st) => l >= st.layers[0] && l <= st.layers[1]);
+  const stageOf = (l: number) => plan.stages.find((st) => l >= (st.layers[0] ?? 0) && l <= (st.layers[1] ?? -1));
   return (
     <div className="plan">
       <p className="small">

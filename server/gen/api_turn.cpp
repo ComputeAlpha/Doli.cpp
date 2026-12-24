@@ -30,6 +30,12 @@ openai::ReasoningMemo& reasoning_memo() {
   return memo;
 }
 
+// Agent sessions (migration 0008), shared the same way.
+openai::SessionIndex& sessions() {
+  static openai::SessionIndex index;
+  return index;
+}
+
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 
 json::Value error_body(const std::string& message, const std::string& type, const std::string& code) {
@@ -112,6 +118,10 @@ void ApiTurnJob::run_request() {
   std::int64_t max_tokens = req_.max_tokens ? *req_.max_tokens : api.at("max_tokens").as_int();
   if (st->max_ctx > 0) max_tokens = std::min(max_tokens, st->max_ctx);
 
+  const auto session = sessions().find(req_.messages);
+  int round = 1;
+  for (const auto& m : req_.messages.as_array())
+    if (const auto* r = m.find("role"); r && r->is_string() && r->as_string() == "assistant") ++round;
   if (const int n = reasoning_memo().restore(req_.messages); n > 0)
     log::debug("api: restored the reasoning of {} earlier answers", n);
   json::Value gen = obj({{"type", "generate"},
@@ -167,8 +177,12 @@ void ApiTurnJob::run_request() {
     if (const auto* rf = o.done.find("reused_from")) timings.set("reused_from", *rf);
   }
   if (image_tokens_ > 0) timings.set("image_tokens", image_tokens_);
+  const json::Value usage = openai::usage_json(o.done);
+  timings.set("reasoning_tokens", usage.at("completion_tokens_details").at("reasoning_tokens"));
   RunRecord rr;
   rr.source = "api";
+  rr.session_of = session;
+  rr.round = round;
   rr.engine_build = st->engine_build;
   rr.plan_id = st->plan_id;
   rr.mode = st->mode;
@@ -187,6 +201,7 @@ void ApiTurnJob::run_request() {
   try {
     auto& db = worker_db(s_.config.db_conninfo);
     const auto run_id = insert_run(db, std::nullopt, rr);
+    sessions().remember(builder.key(), session.value_or(run_id));
     if (rr.trace_path && s_.aggregator) s_.aggregator->enqueue(run_id, *rr.trace_path, parser.classes());
   } catch (const std::exception& e) {
     log::error("api: recording the run: {}", e.what());  // the client still gets its answer
@@ -199,7 +214,6 @@ void ApiTurnJob::run_request() {
     out_->end();
     return;
   }
-  const json::Value usage = openai::usage_json(o.done);
   if (req_.stream) {
     send(builder.finish(stop_reason, usage, req_.include_usage));
   } else {

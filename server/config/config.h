@@ -76,6 +76,9 @@ struct ModelProfile {
   // rising order, and whether a number in [0, 0.99] is accepted too.
   std::vector<std::string> efforts;
   bool numeric_effort = false;
+  // VS Code's editTools for the model (qwen4_spec 9.3): the edit tools it is
+  // known to drive reliably; empty: VS Code tries several and picks.
+  std::vector<std::string> edit_tools;
   // Image geometry before the engine reports it (hello.image).
   int image_pixels_per_token = 40;
   int image_max_tokens = 4096;

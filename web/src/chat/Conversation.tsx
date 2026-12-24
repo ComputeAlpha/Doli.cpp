@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, type Schemas } from "../api/client";
 import { effortChoices, hasCap, imageMaxTokens, modeCtx, modeNames, nextMode as nextModeOf, useModel } from "../api/model";
+import { keys } from "../api/queries";
 import { toast } from "../components/toasts";
 import { useLive, useLiveStore } from "../stores/live";
 import { chatTitle } from "./ChatList";
@@ -47,6 +48,11 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
   });
   const model = useModel();
   const settings = useQuery({ queryKey: ["settings"], queryFn: ({ signal }) => api("get", "/api/settings", { signal }), staleTime: 60_000 });
+  // The engine's mode: an agent request may have switched it above this chat's (V0).
+  const engineMode = useQuery({
+    queryKey: keys.system, queryFn: ({ signal }) => api("get", "/api/system", { signal }),
+    refetchInterval: 30_000, staleTime: 10_000, select: (x) => x.context_mode,
+  }).data;
   const live = useStreams((s) => s.live[chatId]);
   const liveTps = useLiveStore((s) => (s.conn === "open" ? (s.stats?.tps ?? 0) : 0));
 
@@ -145,6 +151,11 @@ export function Conversation({ chatId, projects }: { chatId: number; projects: S
                     {modes.map((m) => <option key={m} value={m}>{m}</option>)}
                     {!modes.includes(c.context_mode) ? <option value={c.context_mode}>{c.context_mode} (another model's)</option> : null}
                   </select>
+                  {engineMode && modeCtx(model, engineMode) > modeCtx(model, c.context_mode) ? (
+                    <span className="muted small mono" title={`The engine is in ${engineMode} (switched up for a larger chat or an agent request); this chat runs in it until something switches it back.`}>
+                      engine {engineMode}
+                    </span>
+                  ) : null}
                 </label>
                 <label className="ctl">
                   <span className="muted small">Effort</span>

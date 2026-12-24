@@ -48,6 +48,7 @@ ModelInfo ModelInfo::from_profile(const ModelProfile& p) {
   m.default_mode = p.default_mode;
   m.kv = p.kv;
   m.efforts = p.efforts;
+  m.edit_tools = p.edit_tools;
   m.numeric_effort = p.numeric_effort;
   m.default_effort = p.has_effort("high") ? "high" : (p.efforts.empty() ? "" : p.efforts.back());
   m.geometry.pixels_per_token = p.image_pixels_per_token;
@@ -201,16 +202,17 @@ json::Value ModelInfo::to_json() const {
   return m;
 }
 
-json::Value ModelInfo::vscode_entry(const std::string& mode, int port, std::int64_t max_output) const {
-  // qwen4_spec 9.3 (V0): one entry per model profile. The url is the base:
-  // VS Code appends /v1/chat/completions. The window is the API mode's
+json::Value ModelInfo::vscode_entry(const std::string& mode, int port, std::int64_t max_output,
+                                    const std::string& first_effort) const {
+  // qwen4_spec 9.3 (V0): one model entry for the "models" list of a
+  // customendpoint provider group (VS Code puts vendor and apiKey on the
+  // group). The url is the full path, as VS Code's docs recommend. The window is the API mode's
   // length (agent requests switch the engine up to it); the input may use
   // what the output cap leaves.
   json::Value e = json::Object{};
   e.set("id", id);
   e.set("name", "Doli " + label);
-  e.set("vendor", "customendpoint");
-  e.set("url", "http://127.0.0.1:" + std::to_string(port));
+  e.set("url", "http://127.0.0.1:" + std::to_string(port) + "/v1/chat/completions");
   e.set("apiType", "chat-completions");
   e.set("streaming", true);
   e.set("toolCalling", true);
@@ -223,10 +225,19 @@ json::Value ModelInfo::vscode_entry(const std::string& mode, int port, std::int6
   e.set("maxOutputTokens", max_output);
   e.set("thinking", true);
   json::Value efforts_j = json::Array{};
-  for (const auto& x : efforts) efforts_j.push_back(x);
+  // The agent default first (VS Code sends the first until the user picks),
+  // then the rest in rising order.
+  if (std::find(efforts.begin(), efforts.end(), first_effort) != efforts.end()) efforts_j.push_back(first_effort);
+  for (const auto& x : efforts)
+    if (x != first_effort) efforts_j.push_back(x);
   if (!efforts.empty()) {
     e.set("supportsReasoningEffort", efforts_j);
     e.set("reasoningEffortFormat", "chat-completions");
+  }
+  if (!edit_tools.empty()) {
+    json::Value tools = json::Array{};
+    for (const auto& x : edit_tools) tools.push_back(x);
+    e.set("editTools", tools);
   }
   return e;
 }

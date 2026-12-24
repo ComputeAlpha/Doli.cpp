@@ -1,0 +1,46 @@
+{
+  "runs": 9,
+  "tokens": 1079,
+  "rounds": 551,
+  "ms_per_token": {
+    "head": 0.8177660238532914,
+    "sample": 0.002810303982566486,
+    "stage1": 3.7687537663506623,
+    "stage2": 5.9594693170641175,
+    "mtp_draft": 1.1954714849770787,
+    "cpu_experts": 2.709770220755647,
+    "hop_stage12": 0.023679664333384833
+  },
+  "gpu_share": {
+    "head": 0.05649541150073475,
+    "stage1": 0.2603645647585896,
+    "stage2": 0.41171027112021646,
+    "mtp_draft": 0.08258921440992888,
+    "cpu_experts": 0.18720462727550496,
+    "hop_stage12": 0.001635910935025408
+  },
+  "stage_ms_total": 15621.460723040771,
+  "round_ms_total": 14645.693910598755,
+  "wall_ms_per_token": 13.573395653937679,
+  "tokens_per_s": 73.67353206932395,
+  "speculative": {
+    "rounds": 513,
+    "drafted": 720,
+    "accepted": 528,
+    "acceptance": 0.7333333333333333
+  },
+  "spill": {
+    "t2_layers_mean": 0.0,
+    "kv_host_blocks_max": 0
+  },
+  "filter": {
+    "run_id": null,
+    "chat_id": null,
+    "project_id": null,
+    "from": null,
+    "to": null,
+    "kind": "chat",
+    "model_id": "qwen4-35b-a3b",
+    "limit": 1000
+  }
+}

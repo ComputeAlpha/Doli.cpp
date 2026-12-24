@@ -1,0 +1,46 @@
+{
+  "messages": [
+    {
+      "id": 1,
+      "role": "user",
+      "content": "In three short bullet points: why do bicycle chains wear out?",
+      "reasoning": null,
+      "tool_calls": null,
+      "citations": null,
+      "status": "complete",
+      "error": null,
+      "pinned": false,
+      "run_id": null,
+      "created_at": "2026-12-24T16:45:50.633579+05:30",
+      "turn_of": null,
+      "round": null,
+      "tool_call_id": null,
+      "tool_name": null,
+      "tool_result": null,
+      "summary_through": null,
+      "model_id": null,
+      "images": []
+    },
+    {
+      "id": 2,
+      "role": "assistant",
+      "content": "- **Friction at the pins and rollers** — each pedal stroke grinds the pins against the inner plates, slowly widening the holes and lengthening the chain (the \"stretch\" you measure with a wear gauge).\n- **Grit and lack of lubrication** — dirt mixed with dry lube forms an abrasive paste that accelerates wear far faster than a clean, properly lubed chain.\n- **Wear on the mating parts** — the cassette and chainrings polish and hook their teeth; a worn chain speeds up sprocket wear too, and the pair should be replaced together.",
+      "reasoning": "The user asks a general question about bicycle chains — not project documents. This isn't a project chat question about documents. Hmm, my instructions say to ground in project documents, but this is a general knowledge question. I can answer general knowledge for everyday questions — my role is a local assistant helping with day-to-day tasks and questions. The grounding rules apply to project document questions. This is general, so I can answer, but I shouldn't cite ids.\n\nThree short bullets.",
+      "tool_calls": null,
+      "citations": null,
+      "status": "complete",
+      "error": null,
+      "pinned": false,
+      "run_id": 1,
+      "created_at": "2026-12-24T16:45:54.756423+05:30",
+      "turn_of": 1,
+      "round": 1,
+      "tool_call_id": null,
+      "tool_name": null,
+      "tool_result": null,
+      "summary_through": null,
+      "model_id": "qwen4-35b-a3b",
+      "images": []
+    }
+  ]
+}

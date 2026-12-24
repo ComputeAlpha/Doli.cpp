@@ -1,0 +1,116 @@
+: doli
+
+event: queue
+data: {"job_id":4,"position":1,"waiting":1}
+
+event: status
+data: {"state":"prompt"}
+
+event: status
+data: {"state":"prefill","prompt_tokens":330}
+
+event: status
+data: {"state":"generating","ttft_ms":600.696892}
+
+event: token
+data: {"text":"I"}
+
+event: token
+data: {"text":"'d"}
+
+event: token
+data: {"text":" be"}
+
+event: token
+data: {"text":" happy"}
+
+event: token
+data: {"text":" to"}
+
+event: token
+data: {"text":" help"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" but"}
+
+event: token
+data: {"text":" I"}
+
+event: token
+data: {"text":" should"}
+
+event: token
+data: {"text":" be"}
+
+event: token
+data: {"text":" upfront"}
+
+event: token
+data: {"text":":"}
+
+event: token
+data: {"text":" my"}
+
+event: token
+data: {"text":" role"}
+
+event: token
+data: {"text":" here"}
+
+event: token
+data: {"text":" is"}
+
+event: token
+data: {"text":" to"}
+
+event: token
+data: {"text":" help"}
+
+event: token
+data: {"text":" you"}
+
+event: token
+data: {"text":" with"}
+
+event: token
+data: {"text":" **"}
+
+event: token
+data: {"text":"your"}
+
+event: token
+data: {"text":" own"}
+
+event: token
+data: {"text":" documents"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" data"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" projects"}
+
+event: token
+data: {"text":"**"}
+
+event: status
+data: {"state":"saving"}
+
+event: stats
+data: {"prompt_tokens":330,"reused_tokens":0,"prompt_from_cache":false,"output_tokens":31,"reasoning_tokens":0,"answer_tokens":31,"tool_call_tokens":0,"max_tokens":16384,"max_tokens_clamped":false,"context_mode":"256k","max_ctx":262144,"timings":{"queue_ms":0.015379999999999998,"prefill_ms":555.695167,"generate_ms":484.745406,"prefill_tps":593.8507649464585,"decode_tps":61.88815743000564,"server_queue_ms":0.00816,"render_ms":0.211573,"ttft_ms":600.695692,"total_ms":1099.3503680000001,"speculative":{"drafted":4,"accepted":2}},"turn":{"rounds":1,"output_tokens":31,"tool_calls":0,"tool_ms":0.0,"tool_result_tokens":0,"history_tokens":15,"total_ms":1100.123478},"effort":{"value":"off","source":"message"},"budget":{"context":262144,"system_tools":3072,"retrieved":49152,"output":16384,"history":193536},"tools":[]}
+
+event: done
+data: {"job_id":4,"citations":[],"user_message_id":21,"message_id":22,"run_id":9,"run_ids":[9],"rounds":1,"stop_reason":"cancelled"}
+

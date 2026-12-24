@@ -77,8 +77,10 @@ function RunFacts({ r }: { r: Run }) {
         <Tile label="decode" value={num(t.decode_tps) !== undefined ? `${num(t.decode_tps)!.toFixed(1)} tok/s` : "—"} />
         <Tile label="prefill" value={num(t.prefill_tps) !== undefined ? `${fmtInt(Math.round(num(t.prefill_tps)!))} tok/s` : "—"} />
         <Tile label="total" value={fmtMs(num(t.total_ms))} />
-        <Tile label="prompt tokens" value={fmtInt(r.prompt_tokens)} sub={r.reused_tokens ? `${fmtInt(r.reused_tokens)} reused` : undefined} />
-        <Tile label="output tokens" value={fmtInt(r.output_tokens)} />
+        <Tile label="prompt tokens" value={fmtInt(r.prompt_tokens)}
+          sub={r.reused_tokens ? `${fmtInt(r.reused_tokens)} reused${r.prompt_tokens ? ` (${Math.round((r.reused_tokens / r.prompt_tokens) * 100)} %)` : ""}` : undefined} />
+        <Tile label="output tokens" value={fmtInt(r.output_tokens)}
+          sub={num(t.reasoning_tokens) ? `${fmtInt(num(t.reasoning_tokens))} reasoning` : undefined} />
         {spec && spec.drafted ? <Tile label="drafts accepted" value={`${(((spec.accepted ?? 0) / spec.drafted) * 100).toFixed(0)} %`} sub={`${fmtInt(spec.accepted)} of ${fmtInt(spec.drafted)}`} /> : null}
       </div>
       <details className="card run-more">
@@ -87,6 +89,12 @@ function RunFacts({ r }: { r: Run }) {
           <dl className="kv">
             <dt>model</dt><dd>{modelLabel(model, r.model_id)}{model && r.model_id && r.model_id !== model.id ? <span className="muted"> (not the served model)</span> : null}</dd>
             <dt>source</dt><dd>{r.source === "api" ? "OpenAI-compatible API" : "Doli"}</dd>
+            {r.session_of !== null ? (
+              <><dt>agent session</dt><dd>
+                <Link to={`/runs?source=api&session=${r.session_of}`}>#{r.session_of}</Link>
+                {r.round ? `, round ${r.round}` : ""} · {fmtInt(r.session_runs)} request{r.session_runs === 1 ? "" : "s"}
+              </dd></>
+            ) : null}
             <dt>engine run</dt><dd>{r.engine_run_id ?? "—"}</dd>
             <dt>engine build</dt><dd>{r.engine_build || "—"}</dd>
             <dt>plan</dt><dd>{r.plan_id ?? "—"}</dd>

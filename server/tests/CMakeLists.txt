@@ -66,6 +66,10 @@ doli_server_test(test_retention      SOURCES test_retention.cpp      LABELS db)
 doli_server_test(test_fixtures_engine SOURCES test_fixtures_engine.cpp LABELS gpu gpu1 gpu2 NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"
                  PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 3600)
+# The same for Qwen4 (fixtures/qwen4/, the mock's Qwen4 mode).
+doli_server_test(test_fixtures_qwen4 SOURCES test_fixtures_engine.cpp LABELS gpu gpu1 gpu2 NEEDS_HTTP
+                 DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract" DOLI_FIXTURES_QWEN4=1
+                 PROPERTIES RESOURCE_LOCK doli_gpus TIMEOUT 3600)
 # The latency report of the Phase 2 gate (M2.5).
 doli_server_test(test_latency_engine SOURCES test_latency_engine.cpp LABELS gpu gpu1 gpu2 NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract"

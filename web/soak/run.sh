@@ -4,8 +4,11 @@
 # analysis. The server is stopped at the end; the database is kept for a look.
 #
 #   web/soak/run.sh OUT_DIR [HOURS]      default 8 hours
+#   DOLI_SOAK_MODEL=qwen4-35b-a3b web/soak/run.sh OUT_DIR    the model to serve
+#                                        (default: the configuration's, Inkling)
 #
-# Needs both GPUs free (about 10 GB each), the models, and a built tree
+# Needs both GPUs free (Inkling about 10 GB each; Qwen4 all of both, with the
+# embedder's share of the Titan V), the models, and a built tree
 # (build/release) plus web/dist.
 set -euo pipefail
 
@@ -19,7 +22,9 @@ OUT="$(cd "$OUT" && pwd)"
 
 dropdb --if-exists --force "$DB"
 createdb "$DB"
-"$ROOT/build/release/bin/doli-server" --port "$PORT" --db "dbname=$DB" \
+MODEL_ARGS=()
+[ -n "${DOLI_SOAK_MODEL:-}" ] && MODEL_ARGS=(--model "$DOLI_SOAK_MODEL")
+"$ROOT/build/release/bin/doli-server" "${MODEL_ARGS[@]}" --port "$PORT" --db "dbname=$DB" \
   --runs-dir "$OUT/runs" --log-dir "$OUT/engine-logs" --socket-dir "$OUT" >"$OUT/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null; wait $SERVER 2>/dev/null || true' EXIT

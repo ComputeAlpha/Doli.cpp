@@ -67,8 +67,8 @@ export function modelInfo(p: Profile, _mode: string): Json {
       reasoning: { option: "reasoning_effort", values: [...p.efforts], default: "high" },
     },
     layout: q
-      ? { layers: 40, visits: 40, experts: 256, experts_used: 8, attention_layers: 10, stages: [[0, 22], [22, 40]] }
-      : { layers: 24, visits: 48, experts: 128, experts_used: 8, attention_layers: 8, loop: { first: 6, last: 17, passes: 3 } },
+      ? { layers: 40, visits: 40, experts: 256, experts_used: 8, attention_layers: [3, 7, 11, 15, 19, 23, 27, 31, 35, 39], stages: QWEN4_STAGES }
+      : { layers: 24, visits: 48, experts: 128, experts_used: 8, attention_layers: [5, 11, 17, 23], loop: { start: 6, end: 18, passes: 3 } },
     image: q
       ? { max_tokens: 2116, patch: 16, merge: 2, pixels_per_token: 32, min_tokens: 4, oversize: "resized", resize: "nearest" }
       : { max_tokens: 4096, patch: 20, merge: 2, pixels_per_token: 40, oversize: "resized", resize: "pad" },
@@ -85,9 +85,10 @@ function vscodeEntry(p: Profile): Json {
   const window = p.modes.at(-1)?.max_ctx ?? 0;
   const out = Math.min(q ? 32768 : 8192, window / 2);
   return {
-    id: p.id, name: `Doli ${p.label}`, vendor: "customendpoint", url: "http://127.0.0.1:8420", apiType: "chat-completions",
+    id: p.id, name: `Doli ${p.label}`, url: "http://127.0.0.1:8420/v1/chat/completions", apiType: "chat-completions",
     streaming: true, toolCalling: true, vision: true, contextWindow: window, maxInputTokens: window - out, maxOutputTokens: out,
-    thinking: true, supportsReasoningEffort: q ? ["off", "low", "high", "xhigh"] : EFFORT_NAMES, reasoningEffortFormat: "chat-completions",
+    thinking: true, supportsReasoningEffort: q ? ["high", "off", "low", "xhigh"] : ["medium", ...EFFORT_NAMES.filter((e) => e !== "medium")], reasoningEffortFormat: "chat-completions",
+    ...(q ? { editTools: ["find-replace"] } : {}),
   };
 }
 
@@ -118,12 +119,23 @@ export function qwen4System(system: Json): void {
     session_cache: { snapshots: 3, snapshot_bytes: 412_000_000, parked: 1, parked_bytes: 1_250_000_000 },
   });
   delete llm.global_kv;
-  // The Qwen4 placement plan is laid out by stages, not Inkling's core/edge plan.
-  delete llm.plan;
+  // The Qwen4 placement plan is laid out by stages, not Inkling's core/edge plan (openapi StagePlan).
+  llm.plan = QWEN4_PLAN;
   const engines = system.engines as Record<string, Json>;
   const hello = engines.llm!.hello as Json;
   Object.assign(hello, { models: llm.models, mode: "256k", max_ctx: 262144, drafter: true, eos: 151645 });
 }
+
+/** Qwen4's placement on both cards (the shape of the engine's status plan; values as Q3 measured). */
+const QWEN4_STAGES: Json[] = [
+  { device: 1, name: "TITAN V", layers: [0, 16], head: false, budget_mib: 11_430, fixed_mib: 2_480, resident_experts: 4_352, margin_mib: 442 },
+  { device: 0, name: "NVIDIA GeForce RTX 3080 Ti", layers: [17, 39], head: true, budget_mib: 11_280, fixed_mib: 3_610, resident_experts: 4_425, margin_mib: 310 },
+];
+const QWEN4_PLAN: Json = {
+  stages: QWEN4_STAGES,
+  resident_per_layer: Array.from({ length: 40 }, (_, l) => (l <= 16 ? 256 : 192)),
+  host_experts: 1_463, host_expert_mib: 2_468, resident_decode_share: 0.857, usage: "generated",
+};
 
 const CLASSES = ["reasoning", "answer", "tool_call"] as const;
 const classOf = (i: number) => (i % 20 < 12 ? "reasoning" : i % 20 < 19 ? "answer" : "tool_call");

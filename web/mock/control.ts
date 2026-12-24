@@ -5,7 +5,7 @@
 // (gen/control_jobs.cpp), evaluation runs progress case by case
 // (eval/runner.cpp), and a replay adds a run of kind `replay`.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { encodeV2Frames } from "./frames2.ts";
@@ -128,10 +128,27 @@ export function createControl(ctx: ControlCtx) {
   const profile = ctx.profile ?? PROFILES[INKLING];
   const q4 = profile.id === QWEN4;
   const later = (ms: number, f: () => void) => setTimeout(f, ms * speed);
+  // The recorded Qwen4 set (fixtures/qwen4, test_fixtures_qwen4): real engine data for the
+  // Qwen4-specific views; the chats, messages and runs stay the shared recorded set.
+  const q4dir = path.join(fixturesDir, "qwen4");
+  const q4rec = (name: string): Json | null =>
+    q4 && existsSync(path.join(q4dir, "rest", name)) ? (JSON.parse(readFileSync(path.join(q4dir, "rest", name), "utf8")) as Json) : null;
 
   // --- System ---
   const system = rest("system.json");
-  if (q4) qwen4System(system);
+  if (q4) {
+    qwen4System(system);
+    // After the recorded turns, so the drafter and cache statistics are real; else the first one.
+    const real = q4rec("system-after.json") ?? q4rec("system.json");
+    if (real) {
+      // The engine's own status: placement plan, drafter and cache statistics, modes, layout.
+      system.llm = { ...(real.llm as Json), mode: "256k", max_ctx: 262144 };
+      const hello = ((system.engines as Record<string, Json>).llm!.hello ?? {}) as Json;
+      const rl = real.llm as Json;
+      Object.assign(hello, { models: rl.models, mode: "256k", max_ctx: 262144, drafter: rl.drafter, eos: rl.eos });
+      if (Array.isArray(real.devices)) system.devices = real.devices;
+    }
+  }
   const engines = system.engines as Record<string, Json>;
   const llm = system.llm as Json;
   const started = Date.now();
@@ -150,12 +167,12 @@ export function createControl(ctx: ControlCtx) {
   // --- Runs ---
   // The recorded runs are Inkling's; serving Qwen4, the odd ones stand for Qwen4 runs (256k, its efforts).
   const runs: Json[] = (rest("runs.json").runs as Json[]).map((r) => {
-    const x: Json = { ...clone(r), model_id: INKLING, source: "web" };
+    const x: Json = { ...clone(r), model_id: INKLING, source: "web", session_of: null, round: null, reasoning_tokens: null };
     if (q4 && (r.id as number) % 2 === 1) {
       const eff = x.reasoning_effort as string | null;
       Object.assign(x, { model_id: QWEN4, context_mode: "256k", plan_id: null, reasoning_effort: eff === "none" ? "off" : eff && !profile.efforts.includes(eff) ? "high" : eff });
     }
-    if ((r.id as number) === 5) x.source = "api";
+    if ((r.id as number) === 5) Object.assign(x, { source: "api", chat_id: null, session_of: 5, round: 1, reasoning_tokens: 41 });
     return x;
   });
   const detailTemplate = rest("run.json");
@@ -172,9 +189,11 @@ export function createControl(ctx: ControlCtx) {
       context_mode: s.context_mode, reasoning_effort: s.reasoning_effort, stop_reason: s.stop_reason, prompt_tokens: s.prompt_tokens,
       output_tokens: s.output_tokens, reused_tokens: s.reused_tokens, frame_count: s.frame_count, error: s.error, created_at: s.created_at,
       trace_path: s.frame_count == null ? null : d.trace_path, message_id: s.kind === "chat" ? d.message_id : null,
-      replays: replaysOf.get(s.id as number) ?? [], aggregates: s.has_aggregates ? (s.model_id === QWEN4 ? qwen4Aggregates(d.aggregates as Json) : d.aggregates) : null,
-      model_id: s.model_id ?? null, source: s.source ?? "web",
+      replays: replaysOf.get(s.id as number) ?? [], aggregates: s.has_aggregates ? (s.model_id === QWEN4 ? (q4rec("run.json")?.aggregates as Json | undefined) ?? qwen4Aggregates(d.aggregates as Json) : d.aggregates) : null,
+      model_id: s.model_id ?? null, source: s.source ?? "web", session_of: s.session_of ?? null, round: s.round ?? null,
+      session_runs: s.session_of == null ? 0 : runs.filter((x) => x.session_of === s.session_of).length,
     });
+    if (s.reasoning_tokens != null) t.reasoning_tokens = s.reasoning_tokens;
     if (s.replay_result) t.replay = s.replay_result;
     return d;
   };
@@ -182,7 +201,7 @@ export function createControl(ctx: ControlCtx) {
     const r: Json = {
       id: runSeq++, chat_id: null, kind: "chat", replay_of: null, engine_run_id: `mock-${Date.now()}`, engine_build: "",
       plan_id: llm && (llm.plan as Json) ? `${String(settings.context_mode)}-50b8902e` : null, context_mode: settings.context_mode,
-      model_id: profile.id, source: "web",
+      model_id: profile.id, source: "web", session_of: null, round: null, reasoning_tokens: null,
       stop_reason: "stop", prompt_tokens: 342, output_tokens: 236, reused_tokens: 0, reasoning_effort: "low",
       decode_tps: 70 + Math.random() * 4, ttft_ms: 300 + Math.random() * 60, frame_count: 236, error: null,
       created_at: now(), has_aggregates: true, ...fields,
@@ -190,6 +209,21 @@ export function createControl(ctx: ControlCtx) {
     runs.unshift(r);
     return r;
   };
+
+  // An agent session over /v1 (V0): run 5 and two later rounds, which reuse most of the prompt.
+  {
+    const first = runs.find((r) => r.id === 5);
+    if (first) {
+      const at = runs.indexOf(first);
+      for (const round of [2, 3]) {  // newest first, as the list is
+        runs.splice(at, 0, {
+          ...clone(first), id: runSeq++, round, created_at: new Date(Date.parse(first.created_at as string) + round * 4000).toISOString(),
+          prompt_tokens: (first.prompt_tokens as number) + round * 400, reused_tokens: (first.prompt_tokens as number) + (round - 1) * 400,
+          ttft_ms: 420 + round * 30, has_aggregates: false, frame_count: null,
+        });
+      }
+    }
+  }
 
   // --- Evaluation ---
   const evals = rest("evals.json");
@@ -298,7 +332,8 @@ export function createControl(ctx: ControlCtx) {
     ["GET", /^\/api\/system$/, (_q, res) => {
       const s = clone(system);
       (s.server as Json).uptime_s = (Date.now() - started) / 1000;
-      s.context_mode = settings.context_mode;
+      // The engine's mode (an agent request may have switched it above the chats' default), as the server reports it.
+      s.context_mode = (llm.mode as string | undefined) ?? settings.context_mode;
       s.model = modelInfo(profile, settings.context_mode as string);
       s.storage = {
         runs_dir: "/home/doli/.local/state/doli/runs", runs_bytes: 1_843_200_000, run_dirs: 912, retention_days: 7,
@@ -324,6 +359,31 @@ export function createControl(ctx: ControlCtx) {
         else send(res, 200, { ok: true, state: "ready", pid: e.pid, restart_ms: Date.now() - t0 });
       });
     }],
+    // The OpenAI-compatible endpoint, enough for the interface (docs/contracts/openai.md): a
+    // non-streamed answer. Like the server, it switches the engine up to the agents' mode
+    // (settings api.context_mode) without changing the chats' default, and records an api run.
+    ["POST", /^\/v1\/chat\/completions$/, async (req, res) => {
+      const b = await jsonBody(req);
+      const msgs = (b.messages ?? []) as Json[];
+      if (!msgs.length) return send(res, 400, { error: { message: "messages: required", type: "invalid_request_error", param: "messages", code: null } });
+      const want = ((settings.api as Json | undefined)?.context_mode as string | undefined) ?? profile.modes.at(-1)!.name;
+      const ctxOf = (n: string) => profile.modes.find((m) => m.name === n)?.max_ctx ?? 0;
+      if (ctxOf(want) > ctxOf(llm.mode as string)) {
+        llm.mode = want;
+        llm.max_ctx = ctxOf(want);
+        ((engines.llm!.hello ?? {}) as Json).mode = want;
+      }
+      const prompt = 40 + JSON.stringify(msgs).length / 4;
+      const r = addRun({ kind: "chat", chat_id: null, source: "api", context_mode: llm.mode, prompt_tokens: Math.round(prompt), reused_tokens: 0,
+        output_tokens: 12, reasoning_tokens: 0, round: 1 + msgs.filter((m) => m.role === "assistant").length, frame_count: null, has_aggregates: false });
+      r.session_of = r.id;
+      later(300, () => send(res, 200, {
+        id: `chatcmpl-mock${String(r.id)}`, object: "chat.completion", created: Math.floor(Date.now() / 1000), model: profile.id,
+        choices: [{ index: 0, message: { role: "assistant", content: "Hello from the mock." }, finish_reason: "stop" }],
+        usage: { prompt_tokens: r.prompt_tokens, completion_tokens: 12, total_tokens: (r.prompt_tokens as number) + 12,
+          prompt_tokens_details: { cached_tokens: 0 }, completion_tokens_details: { reasoning_tokens: 0 } },
+      }));
+    }],
     ["POST", /^\/api\/system\/context-mode$/, async (req, res) => {
       const b = await jsonBody(req);
       const mode = profile.modes.find((m) => m.name === b.mode);
@@ -336,7 +396,8 @@ export function createControl(ctx: ControlCtx) {
         llm.mode = b.mode;
         llm.max_ctx = mode.max_ctx;
         ((engines.llm!.hello ?? {}) as Json).mode = b.mode;
-        if (!plan) return send(res, 200, { ok: true, switch_ms: Date.now() - t0, type: null });
+        // Qwen4's stage plan has no core to resize (the mock keeps its split).
+        if (!plan || !plan.core) return send(res, 200, { ok: true, switch_ms: Date.now() - t0, type: null });
         plan.mode = b.mode;
         const core = plan.core as Json;
         core.kv_mib = { "32k": 889, "64k": 1778, "128k": 3556 }[b.mode as string];
@@ -431,9 +492,13 @@ export function createControl(ctx: ControlCtx) {
     ["GET", /^\/api\/runs$/, (_q, res, _m, url) => {
       const chat = url.searchParams.get("chat_id");
       const kind = url.searchParams.get("kind");
+      const model = url.searchParams.get("model_id") ?? "";
+      const source = url.searchParams.get("source") ?? "";
+      const session = url.searchParams.get("session_of");
       const limit = Number(url.searchParams.get("limit") ?? 50);
       const offset = Number(url.searchParams.get("offset") ?? 0);
-      const list = runs.filter((r) => (chat === null || r.chat_id === Number(chat)) && (kind === null || r.kind === kind));
+      const list = runs.filter((r) => (chat === null || r.chat_id === Number(chat)) && (kind === null || r.kind === kind) &&
+        (!model || r.model_id === model) && (!source || r.source === source) && (session === null || r.session_of === Number(session)));
       send(res, 200, { runs: list.slice(offset, offset + limit).map(({ replay_result: _r, ...r }) => r) });
     }],
     ["GET", /^\/api\/runs\/(\d+)$/, (_q, res, m) => {
@@ -473,7 +538,7 @@ export function createControl(ctx: ControlCtx) {
       const s = runs.find((r) => r.id === Number(m[1]));
       if (!s) return error(res, 404, "not_found", "run not found");
       if (s.frame_count == null) return error(res, 404, "no_trace", "the run has no trace file");
-      if (s.model_id === QWEN4) {
+      if (s.model_id === QWEN4 && !existsSync(path.join(q4dir, "frames", "index.json"))) {
         const total = s.frame_count as number;
         const start = Math.max(0, Math.min(Number(url.searchParams.get("start") ?? 0), total));
         const count = Math.max(0, Math.min(Number(url.searchParams.get("count") ?? 16384), 16384, total - start));
@@ -485,9 +550,10 @@ export function createControl(ctx: ControlCtx) {
         });
         return res.end(Buffer.from(all.slice(start * 2000, (start + count) * 2000)));
       }
-      // The one recorded range, repeated to the run's length with positions renumbered.
-      const idx = JSON.parse(readFileSync(path.join(fixturesDir, "frames", "index.json"), "utf8")) as Json;
-      const bin = readFileSync(path.join(fixturesDir, "frames", idx.file as string));
+      // The one recorded range (the model's), repeated to the run's length with positions renumbered.
+      const fdir = path.join(s.model_id === QWEN4 ? q4dir : fixturesDir, "frames");
+      const idx = JSON.parse(readFileSync(path.join(fdir, "index.json"), "utf8")) as Json;
+      const bin = readFileSync(path.join(fdir, idx.file as string));
       const size = idx["x-frame-size"] as number;
       const have = bin.length / size;
       const total = s.frame_count as number;

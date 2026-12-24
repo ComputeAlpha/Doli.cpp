@@ -5,29 +5,15 @@
 // means over runs from /api/analytics/loop (frame_version 2).
 
 import { useQuery } from "@tanstack/react-query";
-import { api } from "../api/client";
+import { api, type Schemas } from "../api/client";
 import { fmtInt } from "../format";
 import { MiniBars } from "../runs/MiniBars";
 import { QSA_BINS, QSA_HEADS, QSA_LAYERS, qsaLayer, TOPK, type Frames } from "../telemetry/frames";
 import type { Scope } from "./DashboardPage";
 
-/** The version 2 parts of /api/analytics/loop (the contract types them as open objects). */
-export interface TiersV2 {
-  cold_per_visit?: number[];
-  vram_share?: number;
-  cold_per_token?: number;
-  classes?: Record<string, { frames?: number; cold_per_visit?: number[] }>;
-}
-export interface QsaV2 {
-  layers?: number;
-  heads?: number;
-  bins?: string[];
-  select?: number[];
-  attn_entropy?: number[];
-  host_rows?: number[];
-  kv_rows_vram?: number;
-  kv_rows_host?: number;
-}
+/** The version 2 parts of /api/analytics/loop (openapi 1.2.0). */
+export type TiersV2 = Schemas["LoopTiers"];
+export type QsaV2 = Schemas["LoopQsa"];
 
 export interface TierStats {
   tokens: number;

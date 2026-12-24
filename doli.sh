@@ -12,12 +12,17 @@
 #   --service       install to /opt/doli and run as the systemd service
 #                   doli-server@$USER (asks for sudo). Without it, the server
 #                   runs from the build tree as a background process.
+#   --model M       the model to serve: inkling (Inkling 2 Mini, the default)
+#                   or qwen4 (Qwen4 35B-A3B; needs 64 GB of RAM). Remembered
+#                   for the next up/restart. With --service it is written to
+#                   /etc/doli/server.json ("model").
 #   --port N        listen on another port (build-tree mode; default 8420)
 #   --no-build      start what is already built
 #   --test          run the unit tests after the build
 #
 # One-time machine setup (NVIDIA driver, CUDA 12.8, packages, Node.js 22,
-# PostgreSQL role, models) is in deploy/install.md, steps 1-4, 9 and 10. This
+# PostgreSQL role, models) is in deploy/install.md, steps 1-4, 9 and 10; the
+# model files come with deploy/fetch-models.sh inkling|qwen4. This
 # script checks for each and says which step is missing. It builds Drogon
 # (step 6) and creates the database itself when they are missing.
 #
@@ -34,20 +39,33 @@ PREFIX=/opt/doli
 UNIT="doli-server@$USER"
 MODELS="${DOLI_MODEL_DIR:-$HOME/models}"
 READY_TIMEOUT_S=420   # the LLM engine loads in about a minute; allow for a busy machine
+MODEL_FILE="$STATE/model"
 
-cmd=up; service=0; build=1; tests=0; port=""
+cmd=up; service=0; build=1; tests=0; port=""; model=""
 if [[ $# -gt 0 && $1 != -* ]]; then cmd=$1; shift; fi
 while [[ $# -gt 0 ]]; do
   case $1 in
     --service) service=1 ;;
     --port) port=${2:?--port needs a number}; shift ;;
+    --model)
+      case ${2:?--model needs inkling or qwen4} in
+        inkling|inkling-2-mini) model=inkling-2-mini ;;
+        qwen4|qwen4-35b-a3b) model=qwen4-35b-a3b ;;
+        *) echo "unknown model: $2 (inkling or qwen4)" >&2; exit 2 ;;
+      esac
+      shift ;;
     --no-build) build=0 ;;
     --test) tests=1 ;;
-    -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (see ./doli.sh --help)" >&2; exit 2 ;;
   esac
   shift
 done
+
+# The model: this run's --model, else the last one chosen, else Inkling 2 Mini.
+if [[ -z $model && -f $MODEL_FILE ]]; then model=$(<"$MODEL_FILE"); fi
+model=${model:-inkling-2-mini}
+case $model in qwen4-35b-a3b) short=qwen4; READY_TIMEOUT_S=900 ;; *) short=inkling ;; esac
 
 if [[ -t 1 ]]; then B=$'\e[1m'; G=$'\e[32m'; Y=$'\e[33m'; R=$'\e[31m'; N=$'\e[0m'; else B= G= Y= R= N=; fi
 step() { echo "${B}==> $*${N}"; }
@@ -148,20 +166,28 @@ check_machine() {
   else
     echo "  ${R}missing${N} Node.js 22 (step 4)"; missing=1
   fi
-  local f
-  for f in inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf inkling-2-mini/dspark-Inkling-2-Mini-Q8_0.gguf \
-           inkling-2-mini/mmproj-F16.gguf qwen3/Qwen3-Embedding-0.6B-Q8_0.gguf qwen3/qwen3-reranker-0.6b-q8_0.gguf; do
-    [[ -f $MODELS/$f ]] || { echo "  ${R}missing${N} model $MODELS/$f (step 10)"; missing=1; }
-  done
+  # The model's files (and the retrieval models), as deploy/fetch-models.sh lists them.
+  local report
+  if ! report=$(DOLI_MODEL_DIR=$MODELS "$ROOT/deploy/fetch-models.sh" --check "$short" 2>&1); then
+    echo "$report" | grep -v -E '^\s+present ' | sed 's/^/  /'
+    echo "  ${R}missing${N} model files for $model: fetch them with  deploy/fetch-models.sh $short  (step 10)"
+    missing=1
+  fi
   (( missing == 0 )) || die "set up what is missing above, then run ./doli.sh again"
 
   # The GPUs may be shared with other work: say so early rather than fail at load.
-  local free
+  local free ram
   free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | sort -n | head -1)
-  if [[ -n $free ]] && (( free < 10500 )); then
+  ram=$(awk '/^MemTotal:/ { print int($2 / 1048576) }' /proc/meminfo)
+  if [[ $short == qwen4 ]]; then
+    (( ram >= 60 )) || warn "Qwen4 keeps the experts that do not fit on the GPUs in RAM and needs 64 GB; this machine has ${ram} GB"
+    if [[ -n $free ]] && (( free < 8000 )); then
+      warn "a GPU has only ${free} MiB free; Qwen4's planner places what fits, so more experts run on the CPU and decode is slower. See nvidia-smi"
+    fi
+  elif [[ -n $free ]] && (( free < 10500 )); then
     warn "a GPU has only ${free} MiB free; the engines need about 10.5 GB on each card. See nvidia-smi"
   fi
-  echo "  ok: driver, CUDA 12.8, toolchain, Node.js $(node --version), PostgreSQL client, models in $MODELS"
+  echo "  ok: driver, CUDA 12.8, toolchain, Node.js $(node --version), PostgreSQL client, $model files in $MODELS"
 }
 
 check_database() {
@@ -230,14 +256,14 @@ up_local() {
   fi
 
   step "Migrating the database"
-  "$BIN/doli-server" --migrate-only ${port:+--port "$port"} >>"$LOG_FILE" 2>&1 ||
+  "$BIN/doli-server" --migrate-only --model "$model" ${port:+--port "$port"} >>"$LOG_FILE" 2>&1 ||
     { tail -n 20 "$LOG_FILE" >&2; die "migration failed; see $LOG_FILE"; }
 
-  step "Starting doli-server (log: $LOG_FILE)"
+  step "Starting doli-server with $model (log: $LOG_FILE)"
   mkdir -p "$STATE"
   echo "--- $(date -Is) ./doli.sh up" >>"$LOG_FILE"
   # setsid: the server outlives this shell and the terminal.
-  setsid "$BIN/doli-server" ${port:+--port "$port"} </dev/null >>"$LOG_FILE" 2>&1 &
+  setsid "$BIN/doli-server" --model "$model" ${port:+--port "$port"} </dev/null >>"$LOG_FILE" 2>&1 &
   pid=$!
   echo "$pid" >"$PID_FILE"
   echo "    pid $pid"
@@ -272,6 +298,18 @@ up_service() {
     sudo mkdir -p /etc/doli
     sudo cp "$PREFIX/share/doli/deploy/doli-server.example.json" /etc/doli/server.json
     echo "    wrote /etc/doli/server.json (defaults)"
+  fi
+  local configured
+  configured=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model", "inkling-2-mini"))' /etc/doli/server.json)
+  if [[ $configured != "$model" ]]; then
+    sudo python3 - "$model" <<'PY'
+import json, sys
+p = "/etc/doli/server.json"
+c = json.load(open(p))
+c["model"] = sys.argv[1]
+open(p, "w").write(json.dumps(c, indent=2) + "\n")
+PY
+    echo "    /etc/doli/server.json: model $configured -> $model"
   fi
   sudo cp "$PREFIX/share/doli/deploy/doli-server@.service" /etc/systemd/system/
   sudo systemctl daemon-reload
@@ -311,6 +349,8 @@ status() {
   fi
   line=$(health_line "${addr% *}:${addr#* }")
   echo "health: ${line:-no answer}"
+  curl -sf --max-time 3 "http://${addr% *}:${addr#* }/api/system" 2>/dev/null |
+    python3 -c 'import json,sys; s=json.load(sys.stdin); print("model:", s["model"]["label"], "· engine mode", s.get("context_mode"))' 2>/dev/null || true
 }
 
 # --- Main ------------------------------------------------------------------------------------
@@ -321,6 +361,7 @@ case $cmd in
     if [[ $cmd == restart ]]; then
       if (( service )); then down_service; else down_local; fi
     fi
+    echo "$model" >"$MODEL_FILE"
     check_machine
     check_database
     (( build )) && build_all

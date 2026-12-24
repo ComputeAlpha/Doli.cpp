@@ -168,6 +168,26 @@ TEST_F(OpenAiApi, ToolCallRoundTrip) {
       << r2.body;
   // The second request reused the first one's prefix.
   EXPECT_GT(J(r2).at("usage").at("prompt_tokens_details").at("cached_tokens").as_int(), 0);
+
+  // Both requests are one agent session (migration 0008): the second carries
+  // the first's call, so it continues the first run's session, in round 2.
+  const auto runs = J(request(s.port, "GET", "/api/runs?source=api")).at("runs");
+  ASSERT_EQ(runs.size(), 2u);
+  const auto first = runs.at(1).at("id").as_int();
+  EXPECT_EQ(runs.at(1).at("session_of").as_int(), first);
+  EXPECT_EQ(runs.at(1).at("round").as_int(), 1);
+  EXPECT_EQ(runs.at(0).at("session_of").as_int(), first);
+  EXPECT_EQ(runs.at(0).at("round").as_int(), 2);
+  EXPECT_EQ(J(request(s.port, "GET", "/api/runs?session_of=" + std::to_string(first))).at("runs").size(), 2u);
+  EXPECT_EQ(J(request(s.port, "GET", "/api/runs?source=web")).at("runs").size(), 0u);
+  const auto detail = J(request(s.port, "GET", "/api/runs/" + std::to_string(first)));
+  EXPECT_EQ(detail.at("session_runs").as_int(), 2);
+  EXPECT_TRUE(detail.at("timings").find("reasoning_tokens") != nullptr);
+  // A new conversation is a new session.
+  const auto r3 = request(s.port, "POST", "/v1/chat/completions", user_body("something else"));
+  ASSERT_EQ(r3.status, 200) << r3.body;
+  const auto newest = J(request(s.port, "GET", "/api/runs?source=api&limit=1")).at("runs").at(0);
+  EXPECT_EQ(newest.at("session_of").as_int(), newest.at("id").as_int());
 }
 
 TEST_F(OpenAiApi, StreamedToolCallHasIndexIdAndArguments) {

@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Doli server API
-  version: "1.1.0"
+  version: "1.2.0"
   description: |
     The HTTP API of `doli-server` (spec 7.3), frozen at the end of Phase 2
     (M2.5). The server binds to 127.0.0.1 and has no authentication.
@@ -15,6 +15,13 @@ info:
     served model's and answers 400 for others); settings are the served
     profile's; runs add `model_id` and `source`, assistant messages
     `model_id`, prompt versions `profile`.
+
+    Revision 1.2.0 (2026-12-24, after V0; additive): agent sessions over
+    the OpenAI-compatible endpoint. Runs add `session_of` (an `api` run's
+    session: the id of its first run), `round`, and in the list
+    `reasoning_tokens`; `GET /api/runs` filters by `source` and
+    `session_of`. The model block's open objects (capabilities, layout,
+    image) and the loop-stat tiers and QSA objects get schemas.
 
     Conventions:
     - Bodies are JSON (`application/json; charset=utf-8`) unless stated.
@@ -598,6 +605,8 @@ paths:
         - {name: chat_id, in: query, schema: {type: integer}}
         - {name: kind, in: query, schema: {$ref: "#/components/schemas/RunKind"}}
         - {name: model_id, in: query, schema: {type: string}, description: "model profile id; absent or empty: all models"}
+        - {name: source, in: query, schema: {type: string, enum: [web, api]}, description: "absent or empty: both"}
+        - {name: session_of, in: query, schema: {type: integer}, description: "the runs of one agent session (its first run's id)"}
         - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 1000, default: 50}}
         - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
       responses:
@@ -642,7 +651,7 @@ paths:
             X-Frame-Start: {schema: {type: integer}}
             X-Frame-Count: {schema: {type: integer}}
             X-Frame-Total: {schema: {type: integer}}
-            X-Frame-Version: {schema: {type: integer}}
+            X-Frame-Version: {schema: {type: integer}, description: "the frames' own version (1 Inkling, 2 Qwen4; before 1.2.0 always 1)"}
           content:
             application/octet-stream: {schema: {type: string, format: binary}}
         "400": {$ref: "#/components/responses/BadRequest"}
@@ -1130,8 +1139,82 @@ components:
         Qwen4 off, low, high, xhigh. A chat's stored effort from another
         model is mapped to the nearest one the served model has.
       oneOf:
-        - {type: string, enum: [none, off, minimal, low, medium, high, xhigh, max]}
+        - {type: string, enum: [none, "off", minimal, low, medium, high, xhigh, max]}
         - {type: number, minimum: 0, maximum: 0.99}
+    ModelCapabilities:
+      description: "hello.capabilities (ipc.md); `{}` before the engine reports."
+      type: object
+      additionalProperties: true
+      properties:
+        vision: {type: boolean}
+        drafter: {type: boolean}
+        structured_output: {type: boolean}
+        rewind: {type: boolean}
+        parked_sessions: {type: boolean}
+        tool_calls: {type: boolean}
+        reasoning:
+          type: object
+          additionalProperties: true
+          properties:
+            option: {type: string}
+            values: {type: array, items: {type: string}}
+            default: {type: string}
+    ModelLayout:
+      description: "hello.layout: the model's shape for the dashboards."
+      type: object
+      additionalProperties: true
+      properties:
+        layers: {type: integer}
+        visits: {type: integer, description: "layer visits per token (Inkling's loop repeats layers)"}
+        experts: {type: integer}
+        experts_used: {type: integer}
+        attention_layers: {type: array, items: {type: integer}, description: "layers with full or QSA attention"}
+        loop:
+          type: object
+          description: Inkling
+          properties:
+            start: {type: integer}
+            end: {type: integer}
+            passes: {type: integer}
+        stages: {type: array, items: {$ref: "#/components/schemas/PlanStage"}, description: "Qwen4: the placement split"}
+    ImageGeometry:
+      description: "hello.image, with vision."
+      type: object
+      additionalProperties: true
+      properties:
+        max_tokens: {type: integer}
+        min_tokens: {type: integer}
+        patch: {type: integer}
+        merge: {type: integer}
+        pixels_per_token: {type: integer}
+        oversize: {type: string, enum: [resized, rejected]}
+        resize: {type: string, enum: [pad, nearest]}
+    PlanStage:
+      description: "One card's stage of Qwen4's placement plan (llm status `plan.stages`)."
+      type: object
+      additionalProperties: true
+      required: [device, name, layers, head, budget_mib, fixed_mib, resident_experts, margin_mib]
+      properties:
+        device: {type: integer}
+        name: {type: string}
+        layers: {type: array, items: {type: integer}, minItems: 2, maxItems: 2, description: "first and last layer"}
+        head: {type: boolean}
+        budget_mib: {type: number}
+        fixed_mib: {type: number}
+        resident_experts: {type: integer}
+        margin_mib: {type: number}
+    StagePlan:
+      description: "Qwen4's placement plan, the LLM engine's status `plan` (qwen4_spec 6): one stage per card, experts by usage."
+      type: object
+      additionalProperties: true
+      required: [stages, host_experts, host_expert_mib, resident_decode_share]
+      properties:
+        stages: {type: array, items: {$ref: "#/components/schemas/PlanStage"}}
+        resident_per_layer: {type: array, items: {type: integer}}
+        host_experts: {type: integer}
+        host_expert_mib: {type: number}
+        resident_decode_share: {type: number}
+        usage: {type: string}
     ModelInfo:
       description: The served model (qwen4_spec 4, 9.1), from the profile and, once the engine is ready, its hello.
       type: object
@@ -1164,9 +1247,15 @@ components:
             numeric: {type: boolean, description: "a number in [0, 0.99] is accepted too"}
             default: {type: string}
             "off": {type: string, description: the value that turns reasoning off}
-        capabilities: {type: object, additionalProperties: true, description: "hello.capabilities (ipc.md)"}
-        layout: {type: [object, "null"], additionalProperties: true, description: "hello.layout: layers, visits, experts, experts_used, attention_layers, loop or stages"}
-        image: {type: [object, "null"], additionalProperties: true, description: "hello.image: max_tokens, pixels_per_token, resize, ..."}
+        capabilities: {$ref: "#/components/schemas/ModelCapabilities"}
+        layout:
+          oneOf:
+            - {$ref: "#/components/schemas/ModelLayout"}
+            - {type: "null"}
+        image:
+          oneOf:
+            - {$ref: "#/components/schemas/ImageGeometry"}
+            - {type: "null"}
         loop: {type: boolean, description: the model has a loop (Inkling); the loop views apply}
         from_engine: {type: boolean}
         vscode_entry: {type: object, additionalProperties: true, description: "a chatLanguageModels.json entry (qwen4_spec 9.3)"}
@@ -1565,7 +1654,7 @@ components:
       type: object
       required: [id, chat_id, kind, replay_of, engine_run_id, engine_build, plan_id, context_mode, stop_reason,
                  prompt_tokens, output_tokens, reused_tokens, reasoning_effort, decode_tps, ttft_ms, frame_count,
-                 error, created_at, model_id, source, has_aggregates]
+                 error, created_at, model_id, source, session_of, round, reasoning_tokens, has_aggregates]
       properties:
         id: {type: integer}
         chat_id: {type: [integer, "null"]}
@@ -1587,12 +1676,16 @@ components:
         created_at: {$ref: "#/components/schemas/Timestamp"}
         model_id: {type: [string, "null"], description: the model profile that produced it}
         source: {type: string, enum: [web, api], description: "Doli's interface, or the OpenAI-compatible endpoint"}
+        session_of: {type: [integer, "null"], description: "api runs: the agent session, as its first run's id"}
+        round: {type: [integer, "null"], description: "chat runs: the tool round of the turn; api runs: the request's assistant messages plus one"}
+        reasoning_tokens: {type: [integer, "null"], description: "api runs: output tokens in the reasoning channel"}
         has_aggregates: {type: boolean}
     Run:
       type: object
       required: [id, chat_id, kind, replay_of, prompt_version_id, engine_run_id, engine_build, seed, sampler, plan_id,
                  context_mode, reasoning_effort, stop_reason, prompt_tokens, output_tokens, reused_tokens, timings,
-                 error, trace_path, frame_count, created_at, model_id, source, message_id, replays, aggregates]
+                 error, trace_path, frame_count, created_at, model_id, source, session_of, round, session_runs,
+                 message_id, replays, aggregates]
       properties:
         id: {type: integer}
         chat_id: {type: [integer, "null"]}
@@ -1620,6 +1713,9 @@ components:
         created_at: {$ref: "#/components/schemas/Timestamp"}
         model_id: {type: [string, "null"]}
         source: {type: string, enum: [web, api]}
+        session_of: {type: [integer, "null"], description: "api runs: the agent session, as its first run's id"}
+        round: {type: [integer, "null"]}
+        session_runs: {type: integer, description: "how many runs the agent session has (0 outside one)"}
         message_id: {type: [integer, "null"]}
         replays: {type: array, items: {type: integer}}
         aggregates:
@@ -1709,9 +1805,39 @@ components:
         resid_norm: {type: array, items: {type: number}}
         loop_delta: {type: object, additionalProperties: true}
         routing_overlap: {type: object, additionalProperties: true}
-        tiers: {type: object, additionalProperties: true, description: "version 2: cold_per_visit, vram_share, cold_per_token, classes"}
-        qsa: {type: object, additionalProperties: true, description: "version 2: layers, heads, bins, select, attn_entropy, host_rows, kv_rows_vram, kv_rows_host"}
+        tiers: {$ref: "#/components/schemas/LoopTiers"}
+        qsa: {$ref: "#/components/schemas/LoopQsa"}
         filter: {$ref: "#/components/schemas/AnalyticsFilter"}
+    LoopTiers:
+      description: "Version 2 (Qwen4): where routed experts ran. Cold experts ran from host RAM (the CPU)."
+      type: object
+      additionalProperties: true
+      properties:
+        cold_per_visit: {type: array, items: {type: number}, description: cold experts per token, per layer visit}
+        vram_share: {type: number, description: share of routed-expert evaluations served from VRAM}
+        cold_per_token: {type: number}
+        classes:
+          type: object
+          description: per token class (all, prompt, generated, ...)
+          additionalProperties:
+            type: object
+            additionalProperties: true
+            properties:
+              frames: {type: integer}
+              cold_per_visit: {type: array, items: {type: number}}
+    LoopQsa:
+      description: "Version 2 (Qwen4): QSA selection and attention, averaged over Tier B tokens (host_rows over all)."
+      type: object
+      additionalProperties: true
+      properties:
+        layers: {type: integer, description: QSA layers (10)}
+        heads: {type: integer, description: heads per QSA layer (16)}
+        bins: {type: array, items: {type: string}, description: "distance bins: 4k, 32k, 256k, beyond"}
+        select: {type: array, items: {type: number}, description: "share of selected blocks per layer and bin, layers x bins, row-major"}
+        attn_entropy: {type: array, items: {type: number}, description: "layers x heads, row-major"}
+        host_rows: {type: array, items: {type: number}, description: "selected rows read from host RAM per layer, per token (1m)"}
+        kv_rows_vram: {type: number}
+        kv_rows_host: {type: number}
     AnalyticsThroughput:
       type: object
       required: [runs, filter]

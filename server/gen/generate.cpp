@@ -74,16 +74,22 @@ std::int64_t insert_run(db::PgConnection& db, std::optional<std::int64_t> chat, 
   const auto res = db.exec(
       "INSERT INTO runs (chat_id, prompt_version_id, engine_run_id, engine_build, seed, sampler, plan_id, "
       "context_mode, stop_reason, prompt_tokens, output_tokens, timings, trace_path, kind, reused_tokens, "
-      "reasoning_effort, error, turn_of, round, prompt_versions, model_id, source) VALUES ($1, $2, $3, $4, $5, $6::jsonb, "
-      "$7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22) RETURNING id",
+      "reasoning_effort, error, turn_of, round, prompt_versions, model_id, source, session_of) VALUES ($1, $2, $3, $4, "
+      "$5, $6::jsonb, $7, $8, $9, $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19, $20::jsonb, $21, $22, $23) "
+      "RETURNING id",
       Params{chat ? std::optional<std::string>(std::to_string(*chat)) : std::nullopt,
              r.prompt_version_id ? std::optional<std::string>(std::to_string(*r.prompt_version_id)) : std::nullopt,
              r.engine_run_id, r.engine_build, std::to_string(r.seed), json::dump(r.sampler), r.plan_id, r.mode,
              r.stop_reason, std::to_string(r.prompt_tokens), std::to_string(r.output_tokens), json::dump(r.timings),
              r.trace_path, r.kind, std::to_string(r.reused), r.effort, r.error, opt_id(r.turn_of),
              r.round > 0 ? std::optional<std::string>(std::to_string(r.round)) : std::nullopt,
-             json::dump(r.prompt_versions), opt(r.model_id), r.source});
-  return std::stoll(res.at(0, 0));
+             json::dump(r.prompt_versions), opt(r.model_id), r.source,
+             r.session_of ? std::optional<std::string>(std::to_string(*r.session_of)) : std::nullopt});
+  const auto id = std::stoll(res.at(0, 0));
+  // The first run of an agent session is its own session.
+  if (r.source == "api" && !r.session_of)
+    db.exec("UPDATE runs SET session_of = id WHERE id = $1", Params{std::to_string(id)});
+  return id;
 }
 
 

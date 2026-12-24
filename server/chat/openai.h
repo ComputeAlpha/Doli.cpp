@@ -134,4 +134,20 @@ class ReasoningMemo {
   std::deque<std::pair<std::string, std::string>> entries_;
 };
 
+// Agent sessions: which earlier run an answer belongs to, so a request that
+// carries it continues that run's session (runs.session_of). Keyed like the
+// reasoning memo (memo_key); in memory only, the last `capacity` answers.
+class SessionIndex {
+ public:
+  explicit SessionIndex(std::size_t capacity = 1024) : capacity_(capacity) {}
+  void remember(const std::string& key, std::int64_t session);
+  // The session of the newest assistant message in `messages` that is known.
+  std::optional<std::int64_t> find(const json::Value& messages) const;
+
+ private:
+  mutable std::mutex mu_;
+  std::size_t capacity_;
+  std::deque<std::pair<std::string, std::int64_t>> entries_;
+};
+
 }  // namespace doli::server::openai

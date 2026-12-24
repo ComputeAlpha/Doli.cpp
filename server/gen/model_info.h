@@ -29,6 +29,7 @@ struct ModelInfo {
   std::string default_mode;
   std::vector<std::string> kv;  // kv_precision setting values
   std::vector<std::string> efforts;
+  std::vector<std::string> edit_tools;  // the profile's VS Code editTools
   bool numeric_effort = false;
   std::string default_effort;
   json::Value capabilities;  // hello.capabilities, or what the profile implies
@@ -63,12 +64,14 @@ struct ModelInfo {
 
   // GET /api/system's `model` block.
   json::Value to_json() const;
-  // The VS Code chatLanguageModels.json entry for this model in `mode`
-  // (qwen4_spec 9.3); `port` is the server's.
-  // The chatLanguageModels.json entry for VS Code (vendor customendpoint):
-  // `mode` is the API context mode (settings api.context_mode), `max_output`
+  // The VS Code chatLanguageModels.json model entry for this model, for the
+  // "models" list of a customendpoint provider group (qwen4_spec 9.3):
+  // `port` is the server's, `mode` is the API context mode (settings api.context_mode), `max_output`
   // the API output cap (settings api.max_tokens).
-  json::Value vscode_entry(const std::string& mode, int port, std::int64_t max_output) const;
+  // `first_effort` (settings api.reasoning_effort) is listed first: VS Code
+  // sends the first value until the user picks one (V0 session).
+  json::Value vscode_entry(const std::string& mode, int port, std::int64_t max_output,
+                           const std::string& first_effort = {}) const;
 };
 
 }  // namespace doli::server

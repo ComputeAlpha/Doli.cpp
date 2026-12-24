@@ -5,10 +5,11 @@ http://127.0.0.1:8420. You build from source and install under `/opt/doli`.
 `doli-server` runs as your own user under systemd and starts both engines
 itself.
 
-**Checked (M3.5, 2026-12-11).** Every command block below was run in order by
+**Checked (U0, 2026-12-24).** Every command block below was run in order by
 `deploy/check-install.sh`, in a fresh `ubuntu:24.04` container with both GPUs
-passed through and `~/models` mounted. The run built and installed everything
-and answered a chat turn on the GPUs. A few blocks don't apply in a container;
+passed through and `~/models` mounted. The run built and installed everything.
+It then answered a chat turn, a streamed `/v1` request and a two-round agent
+session on the GPUs, first under Inkling 2 Mini and then under Qwen4 35B-A3B. A few blocks don't apply in a container;
 each is marked with a `verify:` comment that says so.
 
 **Assumed below:**
@@ -22,9 +23,10 @@ each is marked with a `verify:` comment that says so.
 |---|---|
 | OS | Ubuntu 24.04 LTS, x86-64 |
 | CPU | AVX-512 (the build targets Zen 4/5: `-march=znver4`) |
-| GPUs | An RTX 3080 Ti (sm_86) and a Titan V (sm_70), as in spec 3 |
+| GPUs | An RTX 3080 Ti (sm_86) and a Titan V (sm_70), as in spec 3. Either card alone also works, more slowly |
+| RAM | 32 GB for Inkling 2 Mini; 64 GB for Qwen4 35B-A3B, whose experts that do not fit in VRAM, and its `1m` cache, live in RAM |
 | Driver | NVIDIA 580 branch. It is the last one that supports Volta, so hold it there |
-| Disk | About 25 GB for models, 10 GB for CUDA, 5 GB for the build |
+| Disk | Models: about 20 GB for Inkling 2 Mini, 38 GB for Qwen4 (70 GB free while its download is merged). Then 10 GB for CUDA, 5 GB for the build |
 | Network | Only for the install: apt, NVIDIA's and NodeSource's repositories, GitHub, Hugging Face |
 
 `deploy/toolchain.md` has the exact versions this was built and tested with.
@@ -157,33 +159,37 @@ sudo -u postgres psql -d doli -c 'CREATE EXTENSION IF NOT EXISTS vector'
 
 ## 10. Models
 
-About 19 GB from Hugging Face, into `~/models`. Phases and alternatives are in
-`deploy/models.md`.
+Doli serves one model at a time. Pick one, or fetch both and choose in step 11:
+
+| | Inkling 2 Mini (`inkling`) | Qwen4 35B-A3B (`qwen4`) |
+|---|---|---|
+| Download | about 18 GB | about 36 GB, in 3 parts merged into one file |
+| Context modes | 32k, 64k, 128k | 64k, 256k, 1m |
+| Fits | in VRAM on both cards | in VRAM plus RAM (64 GB) |
+| Good for | quick chats | long documents and coding agents (VS Code) |
+
+`deploy/fetch-models.sh` fetches only what you name, into `~/models`, and
+keeps files that are already there. The retrieval models (embedder and
+reranker, 1.3 GB) come with either. `deploy/models.md` explains each file.
 
 <!-- verify: skip (the check mounts the host's ~/models) -->
 ```bash
 sudo apt-get install -y pipx && pipx install huggingface_hub[cli] && pipx ensurepath
 export PATH="$HOME/.local/bin:$PATH"
-mkdir -p ~/models/inkling-2-mini ~/models/qwen3
-cd ~/models/inkling-2-mini
-hf download unsloth/Inkling-2-Mini-GGUF \
-  Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file \
-  Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file mmproj-F16.gguf --local-dir .
-mv Mainline_Support/Inkling-2-Mini-UD-Q4_K_M.gguf_file Inkling-2-Mini-UD-Q4_K_M.gguf
-mv Mainline_Support/dspark-Inkling-2-Mini-Q8_0.gguf_file dspark-Inkling-2-Mini-Q8_0.gguf
-cd ~/models/qwen3
-hf download Qwen/Qwen3-Embedding-0.6B-GGUF Qwen3-Embedding-0.6B-Q8_0.gguf --local-dir .
-hf download ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF qwen3-reranker-0.6b-q8_0.gguf --local-dir .
+cd ~/Doli.cpp
+deploy/fetch-models.sh inkling        # or: qwen4, or: all
 ```
 
 Check the machine and the files:
 
 ```bash
 /opt/doli/bin/doli-info
+~/Doli.cpp/deploy/fetch-models.sh --check inkling   # the same names as above
 /opt/doli/bin/doli-inventory ~/models/inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf | sed -n 1,5p
 ```
 
 `doli-info` exits 0 when the CPU baseline is met and both GPUs run their own code.
+`fetch-models.sh --check` exits 1 and lists what is missing.
 
 ## 11. Configuration
 
@@ -202,6 +208,18 @@ The defaults work as they are:
 The keys are described in `docs/contracts/frontend.md` and
 `server/config/config.h`. Model and context settings are made in the app,
 under **Settings**.
+
+**Choosing the model.** `"model"` in `/etc/doli/server.json` names the one
+the server runs: `inkling-2-mini` (the example's) or `qwen4-35b-a3b`.
+Changing it takes a restart. Chats, runs and settings are kept per model, so
+you can switch back and forth. To serve Qwen4:
+
+<!-- verify: skip (the check serves Qwen4 with --model after the guide) -->
+```bash
+sudo sed -i 's/"model": *"[^"]*"/"model": "qwen4-35b-a3b"/' /etc/doli/server.json
+```
+
+`doli-server --model qwen4-35b-a3b` does the same for one run.
 
 ## 12. Start
 
@@ -261,9 +279,12 @@ model.
 The server also speaks OpenAI's Chat Completions format at
 `http://127.0.0.1:8420/v1` (`docs/contracts/openai.md`), so VS Code's agent
 and other coding agents can use the served model. On the System page, open
-**VS Code entry** under Model and copy it. In VS Code, add a custom
-endpoint model in the chat's language model settings and paste the entry
-into `chatLanguageModels.json`. No API key is checked; any value works.
+**VS Code entry** under Model and copy it. In VS Code, run **Chat: Manage
+Language Models**, choose **Add Models** → **Custom Endpoint**, give the
+group a name (say `Doli`), any API key (none is checked) and the API type
+**Chat Completions**. VS Code then opens `chatLanguageModels.json`: put the
+copied entry in that group's `"models"` list, save, and pick the model in
+the chat's model picker (restart VS Code if it does not show).
 
 Agent requests run in the model's agent context mode (Settings → Agents:
 Qwen4 `1m`, Inkling `128k`). The first agent request switches the engine
@@ -283,6 +304,10 @@ sudo systemctl restart "doli-server@$USER"
 
 Migrations run at start-up. The web app is read at start-up, so a new build
 needs the restart.
+
+A release that adds or changes model files says so; `deploy/fetch-models.sh
+--check MODEL` tells you whether yours are complete, and running it without
+`--check` fetches only what is missing.
 
 ## Uninstalling
 

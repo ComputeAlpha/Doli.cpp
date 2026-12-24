@@ -142,8 +142,18 @@ object, then `[DONE]`.
   reuse holds (V0 report).
 - A client that disconnects cancels its generation.
 - Every request is recorded as a run: `source = 'api'`, `kind = 'chat'`,
-  `chat_id` null, with its telemetry, timings, model and mode. The runs list
-  and analytics include it (filter by `source`).
+  `chat_id` null, with its telemetry, timings (plus `reasoning_tokens`),
+  model and mode. The runs list and analytics include it (filter by
+  `source`).
+- **Agent sessions** (openapi 1.2.0, migration 0008). A request that carries
+  an earlier answer (matched like the reasoning memory: the first tool
+  call's id, or the answer text; the newest such message wins) continues
+  that answer's session: its run's `session_of` is the session's first run,
+  and `round` counts the request's assistant messages plus one. Otherwise
+  the request starts a session of its own (`session_of` = its own id). The
+  link is kept in memory for the last 1,024 answers, so after a restart a
+  continuing conversation starts a new session. `GET /api/runs?session_of=N`
+  lists a session's requests; the Runs page groups them.
 
 ## Settings (`/api/settings`, group `api`)
 
@@ -157,17 +167,36 @@ Per model profile, like the other model settings.
 
 ## VS Code
 
-`GET /api/system` → `model.vscode_entry` is a ready-made entry for
-`chatLanguageModels.json`, shown on the System page with a copy button:
+`GET /api/system` → `model.vscode_entry` is a ready-made model entry for
+`chatLanguageModels.json`, shown on the System page with a copy button. It
+goes in the `models` list of a provider group whose `vendor` is
+`customendpoint` (VS Code keeps `vendor`, `name` and `apiKey` on the group):
 
 ```json
-{"id": "qwen4-35b-a3b", "name": "Doli Qwen4 35B-A3B", "vendor": "customendpoint",
- "url": "http://127.0.0.1:8420", "apiType": "chat-completions", "streaming": true,
+{"id": "qwen4-35b-a3b", "name": "Doli Qwen4 35B-A3B",
+ "url": "http://127.0.0.1:8420/v1/chat/completions", "apiType": "chat-completions", "streaming": true,
  "toolCalling": true, "vision": true, "contextWindow": 1048576,
  "maxInputTokens": 1015808, "maxOutputTokens": 32768, "thinking": true,
- "supportsReasoningEffort": ["off", "low", "high", "xhigh"],
- "reasoningEffortFormat": "chat-completions"}
+ "supportsReasoningEffort": ["high", "off", "low", "xhigh"],
+ "reasoningEffortFormat": "chat-completions", "editTools": ["find-replace"]}
 ```
 
-`url` is the base URL; VS Code appends `/v1/chat/completions`. The window is
+`url` is the full endpoint, as VS Code's documentation recommends (a base URL
+also works: VS Code appends `/v1/chat/completions`). The window is
 the API mode's length, and the input gets what the output cap leaves.
+`supportsReasoningEffort` lists `api.reasoning_effort` first and the rest in
+the model's order: VS Code sends the first value until the user picks one
+(decided 2026-12-24: Qwen4 agents start at `high`).
+
+`editTools` is set per model where a session showed which edit tool it drives
+reliably (Qwen4: `find-replace`); without it VS Code tries several.
+
+What VS Code does with it (V0 session, VS Code 1.142): it reads
+`delta.reasoning_content` and shows it; within a turn it sends reasoning back
+as both `reasoning_content` and `reasoning`, and the parser accepts either. It
+sends `reasoning_effort` on every request, the first `supportsReasoningEffort`
+value until the user picks one in the Thinking Effort picker. A changed effort
+or tool list changes the head of the prompt, so that request prefills in full.
+
+Development: with `DOLI_OPENAI_TRACE_DIR` set, the server writes each
+`/v1/chat/completions` request body to that directory as `NNNNN.json`.

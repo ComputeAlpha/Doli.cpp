@@ -11,7 +11,7 @@ const PAGE = 50;
 const KINDS = ["", "chat", "replay", "eval", "summary"] as const;
 
 export const runKeys = {
-  list: (kind: string, chat: string) => ["runs", "list", kind, chat] as const,
+  list: (kind: string, chat: string, model = "", source = "", session = "") => ["runs", "list", kind, chat, model, source, session] as const,
   run: (id: number) => ["runs", id] as const,
 };
 
@@ -26,20 +26,29 @@ function RunList() {
   const kind = params.get("kind") ?? "";
   const chat = params.get("chat") ?? "";
   const modelFilter = params.get("model") ?? "";
+  const source = params.get("source") ?? "";
+  const session = params.get("session") ?? "";
   const model = useModel();
   const runs = useInfiniteQuery({
-    queryKey: runKeys.list(kind, chat),
+    queryKey: runKeys.list(kind, chat, modelFilter, source, session),
     initialPageParam: 0,
     queryFn: ({ pageParam, signal }) =>
       api("get", "/api/runs", {
-        query: { limit: PAGE, offset: pageParam, ...(kind ? { kind: kind as Schemas["RunKind"] } : {}), ...(chat ? { chat_id: Number(chat) } : {}) },
+        query: {
+          limit: PAGE, offset: pageParam,
+          ...(kind ? { kind: kind as Schemas["RunKind"] } : {}),
+          ...(chat ? { chat_id: Number(chat) } : {}),
+          ...(modelFilter ? { model_id: modelFilter } : {}),
+          ...(source ? { source: source as "web" | "api" } : {}),
+          ...(session ? { session_of: Number(session) } : {}),
+        },
         signal,
       }),
     getNextPageParam: (last, all) => (last.runs.length < PAGE ? undefined : all.length * PAGE),
     refetchInterval: 10_000,
   });
-  // GET /api/runs has no model filter: filter the loaded pages here.
-  const rows = (runs.data?.pages.flatMap((p) => p.runs) ?? []).filter((r) => !modelFilter || r.model_id === modelFilter);
+  const rows = runs.data?.pages.flatMap((p) => p.runs) ?? [];
+  const filtered = Boolean(kind || chat || modelFilter || source || session);
   const profiles = model?.profiles ?? [];
   const set = (k: string, v: string) => {
     const p = new URLSearchParams(params);
@@ -73,13 +82,27 @@ function RunList() {
             {profiles.map((p) => <option key={p.id} value={p.id}>{p.label}{p.id === model?.id ? " (served)" : ""}</option>)}
           </select>
         </label>
-        {kind || chat || modelFilter ? <button className="linkish small" onClick={() => setParams({}, { replace: true })}>Clear</button> : null}
+        <label className="small muted">
+          Source{" "}
+          <select className="input" aria-label="Source" value={source} onChange={(e) => set("source", e.target.value)}>
+            <option value="">all</option>
+            <option value="web">Doli</option>
+            <option value="api">Agents (API)</option>
+          </select>
+        </label>
+        {session ? (
+          <span className="small">
+            Agent session <span className="mono">#{session}</span>{" "}
+            <button className="linkish small" aria-label="Show all sessions" onClick={() => set("session", "")}>×</button>
+          </span>
+        ) : null}
+        {filtered ? <button className="linkish small" onClick={() => setParams({}, { replace: true })}>Clear</button> : null}
       </div>
       {runs.isError ? <p className="danger">{runs.error.message}</p> : null}
       <table className="data-table runs-table">
         <thead>
           <tr>
-            <th className="num">Run</th><th>When</th><th>Kind</th><th>Model</th><th>Chat</th><th>Mode</th><th>Effort</th><th>Stop</th>
+            <th className="num">Run</th><th>When</th><th>Kind</th><th>Model</th><th>Chat / session</th><th>Mode</th><th>Effort</th><th>Stop</th>
             <th className="num">Prompt</th><th className="num">Output</th><th className="num">Reused</th><th className="num">TTFT</th><th className="num">tok/s</th><th className="num">Frames</th>
           </tr>
         </thead>
@@ -93,12 +116,21 @@ function RunList() {
                 <span className={model && r.model_id && r.model_id !== model.id ? "muted" : ""}>{shortLabel(model, r.model_id)}</span>
                 {r.source === "api" ? <span className="status-badge" title="OpenAI-compatible API"> api</span> : null}
               </td>
-              <td className="mono small">{r.chat_id !== null ? <Link to={`/chat/${r.chat_id}`}>{r.chat_id}</Link> : "—"}</td>
+              <td className="mono small">
+                {r.chat_id !== null ? <Link to={`/chat/${r.chat_id}`}>{r.chat_id}</Link>
+                  : r.session_of !== null ? (
+                    <Link to={`/runs?source=api&session=${r.session_of}`} title="Show this agent session's requests">
+                      #{r.session_of}{r.round ? <span className="muted"> · r{r.round}</span> : null}
+                    </Link>
+                  ) : "—"}
+              </td>
               <td className="mono small">{r.context_mode ?? "—"}</td>
               <td className="mono small">{r.reasoning_effort ?? "—"}</td>
               <td className="small"><StopReason r={r.stop_reason} error={r.error} /></td>
               <td className="num mono small">{fmtInt(r.prompt_tokens)}</td>
-              <td className="num mono small">{fmtInt(r.output_tokens)}</td>
+              <td className="num mono small" title={r.reasoning_tokens ? `${fmtInt(r.reasoning_tokens)} of them reasoning` : undefined}>
+                {fmtInt(r.output_tokens)}{r.reasoning_tokens ? <span className="muted"> ({fmtInt(r.reasoning_tokens)} r)</span> : null}
+              </td>
               <td className="num mono small">{r.reused_tokens ? fmtInt(r.reused_tokens) : "—"}</td>
               <td className="num mono small">{fmtMs(r.ttft_ms)}</td>
               <td className="num mono small">{r.decode_tps === null ? "—" : r.decode_tps.toFixed(1)}</td>
@@ -108,7 +140,7 @@ function RunList() {
         </tbody>
       </table>
       {runs.isPending ? <div className="skeleton" style={{ height: 120 }} /> : null}
-      {!runs.isPending && !rows.length ? <p className="muted">No runs{kind || chat || modelFilter ? " match these filters" : " yet"}{modelFilter && runs.hasNextPage ? " among those loaded" : ""}.</p> : null}
+      {!runs.isPending && !rows.length ? <p className="muted">No runs{filtered ? " match these filters" : " yet"}.</p> : null}
       {runs.hasNextPage ? (
         <button className="btn" disabled={runs.isFetchingNextPage} onClick={() => void runs.fetchNextPage()}>
           {runs.isFetchingNextPage ? "Loading…" : "Load more"}

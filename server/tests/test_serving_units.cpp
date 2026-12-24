@@ -136,9 +136,14 @@ TEST(ModelInfo, ModesFromHello) {
   EXPECT_EQ(e.at("contextWindow").as_int(), 262144);
   EXPECT_EQ(e.at("maxOutputTokens").as_int(), 32768);
   EXPECT_EQ(e.at("maxInputTokens").as_int(), 262144 - 32768);
-  EXPECT_EQ(e.at("url").as_string(), "http://127.0.0.1:8420");
+  EXPECT_EQ(e.at("url").as_string(), "http://127.0.0.1:8420/v1/chat/completions");
+  EXPECT_EQ(e.find("vendor"), nullptr);  // the provider group carries it
   EXPECT_EQ(e.at("reasoningEffortFormat").as_string(), "chat-completions");
   EXPECT_GE(e.at("supportsReasoningEffort").size(), 2u);
+  EXPECT_EQ(m.vscode_entry("256k", 8420, 32768, "high").at("supportsReasoningEffort").at(0).as_string(), "high");
+  EXPECT_EQ(m.vscode_entry("256k", 8420, 32768, "high").at("supportsReasoningEffort").size(), e.at("supportsReasoningEffort").size());
+  ASSERT_NE(e.find("editTools"), nullptr);
+  EXPECT_EQ(e.at("editTools").at(0).as_string(), "find-replace");
 }
 
 // --- Images ------------------------------------------------------------------------

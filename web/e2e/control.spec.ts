@@ -41,10 +41,16 @@ test("settings: range check, save, reload, restore", async ({ page }) => {
   await page.getByLabel("Temperature").fill(before);
   await page.getByRole("button", { name: "Save" }).click();
   await expect(page.getByText("No changes")).toBeVisible();
-  // Engine settings warn before they restart anything.
-  await page.getByLabel("KV precision").selectOption("q8_0");
-  await expect(page.getByText("saving restarts the LLM engine")).toBeVisible();
-  await page.getByRole("button", { name: "Discard" }).click();
+  // Engine settings warn before they restart anything. The KV choices are the served
+  // model's: Inkling has auto, f16, q8_0; Qwen4 only auto (each mode fixes its cache).
+  const kv = page.getByLabel("KV precision");
+  const current = await kv.inputValue();
+  const other = (await kv.locator("option").allTextContents()).find((o) => o !== current);
+  if (other) {
+    await kv.selectOption(other);
+    await expect(page.getByText("saving restarts the LLM engine")).toBeVisible();
+    await page.getByRole("button", { name: "Discard" }).click();
+  }
 });
 
 test("web search key is write-only", async ({ page }) => {

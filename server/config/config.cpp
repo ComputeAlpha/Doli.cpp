@@ -162,6 +162,7 @@ const std::vector<ModelProfile>& builtin_profiles() {
     q4.default_mode = "256k";
     q4.kv = {"auto"};  // each mode fixes its KV storage (qwen4_spec 6.7)
     q4.efforts = {"off", "low", "high", "xhigh"};
+    q4.edit_tools = {"find-replace"};  // V0's VS Code session: replace_string_in_file, 6 of 6 edits applied
     q4.image_pixels_per_token = 32;
     q4.image_max_tokens = 2116;  // Q6 decision 1
     q4.image_nearest = true;

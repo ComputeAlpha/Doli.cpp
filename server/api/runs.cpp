@@ -122,9 +122,10 @@ void register_run_routes(AppContext& ctx) {
   app.registerHandler(
       "/api/runs",
       [&ctx](const HttpRequestPtr& req, Callback&& cb) {
-        std::optional<std::int64_t> chat, limit, offset;
+        std::optional<std::int64_t> chat, limit, offset, session;
         try {
           chat = int_param(req, "chat_id");
+          session = int_param(req, "session_of");
           limit = int_param(req, "limit");
           offset = int_param(req, "offset");
         } catch (const std::invalid_argument& e) {
@@ -137,12 +138,15 @@ void register_run_routes(AppContext& ctx) {
                  "r.context_mode, r.stop_reason, r.prompt_tokens, r.output_tokens, r.reused_tokens, "
                  "r.reasoning_effort, (r.timings->>'decode_tps')::float8 AS decode_tps, "
                  "(r.timings->>'ttft_ms')::float8 AS ttft_ms, r.frame_count, r.error, r.created_at, r.model_id, r.source, "
+                 "r.session_of, r.round, (r.timings->>'reasoning_tokens')::bigint AS reasoning_tokens, "
                  "EXISTS (SELECT 1 FROM run_aggregates a WHERE a.run_id = r.id) AS has_aggregates "
                  "FROM runs r WHERE ($1::bigint IS NULL OR r.chat_id = $1::bigint) AND "
-                 "(coalesce($2, '') = '' OR r.kind = $2) AND (coalesce($5, '') = '' OR r.model_id = $5) "
+                 "(coalesce($2, '') = '' OR r.kind = $2) AND (coalesce($5, '') = '' OR r.model_id = $5) AND "
+                 "(coalesce($6, '') = '' OR r.source = $6) AND ($7::bigint IS NULL OR r.session_of = $7::bigint) "
                  "ORDER BY r.id DESC LIMIT $3::int OFFSET $4::int) x",
                  {opt(chat), req->getParameter("kind"), std::to_string(std::clamp<std::int64_t>(limit.value_or(50), 1, 1000)),
-                  std::to_string(std::max<std::int64_t>(offset.value_or(0), 0)), req->getParameter("model_id")});
+                  std::to_string(std::max<std::int64_t>(offset.value_or(0), 0)), req->getParameter("model_id"),
+                  req->getParameter("source"), opt(session)});
       },
       {Get});
 
@@ -159,6 +163,8 @@ void register_run_routes(AppContext& ctx) {
                  "'prompt_tokens', r.prompt_tokens, 'output_tokens', r.output_tokens, 'reused_tokens', "
                  "r.reused_tokens, 'timings', r.timings, 'error', r.error, 'trace_path', r.trace_path, "
                  "'frame_count', r.frame_count, 'created_at', r.created_at, 'model_id', r.model_id, 'source', r.source, "
+                 "'session_of', r.session_of, 'round', r.round, "
+                 "'session_runs', (SELECT count(*) FROM runs x WHERE r.session_of IS NOT NULL AND x.session_of = r.session_of), "
                  "'message_id', (SELECT m.id FROM messages m WHERE m.run_id = r.id LIMIT 1), "
                  "'replays', (SELECT coalesce(json_agg(x.id ORDER BY x.id), '[]'::json) FROM runs x WHERE "
                  "x.replay_of = r.id), "
@@ -205,8 +211,14 @@ void register_run_routes(AppContext& ctx) {
             resp->addHeader("X-Frame-Start", std::to_string(s));
             resp->addHeader("X-Frame-Count", std::to_string(n));
             resp->addHeader("X-Frame-Total", std::to_string(idx.frame_count));
-            resp->addHeader("X-Frame-Version", "1");
-            resp->setBody(an::read_frame_bytes(idx, s, n));
+            std::string body = an::read_frame_bytes(idx, s, n);
+            // The frames' own version (bytes 4-5 of each frame; one model per
+            // run): 1 for Inkling, 2 for Qwen4. The trace header stays 1.
+            int version = 1;
+            if (body.size() >= 6)
+              version = static_cast<unsigned char>(body[4]) | (static_cast<unsigned char>(body[5]) << 8);
+            resp->addHeader("X-Frame-Version", std::to_string(version));
+            resp->setBody(std::move(body));
             cb(resp);
           } catch (const std::exception& e) {
             cb(exception_response(e));

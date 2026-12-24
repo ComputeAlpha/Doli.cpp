@@ -2,6 +2,8 @@
 
 Every model file Doli reads lives under `~/models` (override with `DOLI_MODEL_DIR`). This page lists which files each milestone needs and how to fetch them. All files are public on Hugging Face. Install the CLI once with `pip install -U huggingface_hub`.
 
+**For an install, use `deploy/fetch-models.sh inkling|qwen4|all`**: it fetches only the named model's files (and the retrieval models), checks their sizes, merges Qwen4's shards, and skips what is already there; `--check` lists what is missing. The commands below are what it runs, with the reasons.
+
 Repo heads checked on 2026-12-02.
 
 ## Summary
@@ -101,8 +103,8 @@ hf download ggml-org/Qwen4-35B-A3B-GGUF \
     mtp-Qwen4-35B-A3B-Q8_0.gguf mtp-Qwen4-35B-A3B-Q4_0.gguf --local-dir .
 hf download unsloth/Qwen4-35B-A3B-GGUF mmproj-F16.gguf --local-dir .
 
-# one file; then the shards can go
-~/llama.cpp-qwen4-bin/llama-gguf-split --merge Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf Qwen4-35B-A3B-Q4_K_M.gguf
+# one file; then the shards can go (byte-identical to llama.cpp's llama-gguf-split --merge)
+python3 ~/Doli.cpp/deploy/gguf-merge.py Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf Qwen4-35B-A3B-Q4_K_M.gguf
 rm Qwen4-35B-A3B-Q4_K_M-0000?-of-00003.gguf
 ```
 

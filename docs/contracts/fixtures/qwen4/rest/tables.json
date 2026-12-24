@@ -1,0 +1,110 @@
+{
+  "tables": [
+    {
+      "id": 3,
+      "project_id": 1,
+      "name": "opening_hours_workshop_hours",
+      "source": "markdown",
+      "source_name": "handbook/opening-hours.md:7-15",
+      "row_count": 7,
+      "columns": [
+        {
+          "name": "day",
+          "type": "text",
+          "source_name": "Day"
+        },
+        {
+          "name": "hours",
+          "type": "text",
+          "source_name": "Hours"
+        }
+      ]
+    },
+    {
+      "id": 1,
+      "project_id": 1,
+      "name": "parts_2026_q3_stock",
+      "source": "markdown",
+      "source_name": "inventory/parts-2026-q3.md:8-25",
+      "row_count": 16,
+      "columns": [
+        {
+          "name": "part",
+          "type": "text",
+          "source_name": "Part"
+        },
+        {
+          "name": "category",
+          "type": "text",
+          "source_name": "Category"
+        },
+        {
+          "name": "in_stock",
+          "type": "bigint",
+          "source_name": "In stock"
+        },
+        {
+          "name": "unit_cost_eur",
+          "type": "double precision",
+          "source_name": "Unit cost (EUR)"
+        },
+        {
+          "name": "supplier",
+          "type": "text",
+          "source_name": "Supplier"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "project_id": 1,
+      "name": "service_menu_services",
+      "source": "markdown",
+      "source_name": "handbook/service-menu.md:13-26",
+      "row_count": 12,
+      "columns": [
+        {
+          "name": "service",
+          "type": "text",
+          "source_name": "Service"
+        },
+        {
+          "name": "price_eur",
+          "type": "bigint",
+          "source_name": "Price (EUR)"
+        },
+        {
+          "name": "time_min",
+          "type": "bigint",
+          "source_name": "Time (min)"
+        },
+        {
+          "name": "notes",
+          "type": "text",
+          "source_name": "Notes"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "project_id": 1,
+      "name": "wheel_truing_tolerances",
+      "source": "markdown",
+      "source_name": "guides/wheel-truing.md:13-17",
+      "row_count": 3,
+      "columns": [
+        {
+          "name": "check_",
+          "type": "text",
+          "source_name": "Check"
+        },
+        {
+          "name": "limit_",
+          "type": "text",
+          "source_name": "Limit"
+        }
+      ]
+    }
+  ],
+  "sandbox": true
+}

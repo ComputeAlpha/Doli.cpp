@@ -706,6 +706,83 @@ export interface components {
          *     model is mapped to the nearest one the served model has.
          */
         Effort: ("none" | "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max") | number;
+        /** @description hello.capabilities (ipc.md); `{}` before the engine reports. */
+        ModelCapabilities: {
+            vision?: boolean;
+            drafter?: boolean;
+            structured_output?: boolean;
+            rewind?: boolean;
+            parked_sessions?: boolean;
+            tool_calls?: boolean;
+            reasoning?: {
+                option?: string;
+                values?: string[];
+                default?: string;
+            } & {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description hello.layout: the model's shape for the dashboards. */
+        ModelLayout: {
+            layers?: number;
+            /** @description layer visits per token (Inkling's loop repeats layers) */
+            visits?: number;
+            experts?: number;
+            experts_used?: number;
+            /** @description layers with full or QSA attention */
+            attention_layers?: number[];
+            /** @description Inkling */
+            loop?: {
+                start?: number;
+                end?: number;
+                passes?: number;
+            };
+            /** @description Qwen4: the placement split */
+            stages?: components["schemas"]["PlanStage"][];
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description hello.image, with vision. */
+        ImageGeometry: {
+            max_tokens?: number;
+            min_tokens?: number;
+            patch?: number;
+            merge?: number;
+            pixels_per_token?: number;
+            /** @enum {string} */
+            oversize?: "resized" | "rejected";
+            /** @enum {string} */
+            resize?: "pad" | "nearest";
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description One card's stage of Qwen4's placement plan (llm status `plan.stages`). */
+        PlanStage: {
+            device: number;
+            name: string;
+            /** @description first and last layer */
+            layers: number[];
+            head: boolean;
+            budget_mib: number;
+            fixed_mib: number;
+            resident_experts: number;
+            margin_mib: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Qwen4's placement plan, the LLM engine's status `plan` (qwen4_spec 6): one stage per card, experts by usage. */
+        StagePlan: {
+            stages: components["schemas"]["PlanStage"][];
+            resident_per_layer?: number[];
+            host_experts: number;
+            host_expert_mib: number;
+            resident_decode_share: number;
+            usage?: string;
+        } & {
+            [key: string]: unknown;
+        };
         /** @description The served model (qwen4_spec 4, 9.1), from the profile and, once the engine is ready, its hello. */
         ModelInfo: {
             /** @description profile id: inkling-2-mini, qwen4-35b-a3b */
@@ -735,18 +812,9 @@ export interface components {
                 /** @description the value that turns reasoning off */
                 off: string;
             };
-            /** @description hello.capabilities (ipc.md) */
-            capabilities: {
-                [key: string]: unknown;
-            };
-            /** @description hello.layout: layers, visits, experts, experts_used, attention_layers, loop or stages */
-            layout: {
-                [key: string]: unknown;
-            } | null;
-            /** @description hello.image: max_tokens, pixels_per_token, resize, ... */
-            image: {
-                [key: string]: unknown;
-            } | null;
+            capabilities: components["schemas"]["ModelCapabilities"];
+            layout: components["schemas"]["ModelLayout"] | null;
+            image: components["schemas"]["ImageGeometry"] | null;
             /** @description the model has a loop (Inkling); the loop views apply */
             loop: boolean;
             from_engine: boolean;
@@ -1129,6 +1197,12 @@ export interface components {
              * @enum {string}
              */
             source: "web" | "api";
+            /** @description api runs: the agent session, as its first run's id */
+            session_of: number | null;
+            /** @description chat runs: the tool round of the turn; api runs: the request's assistant messages plus one */
+            round: number | null;
+            /** @description api runs: output tokens in the reasoning channel */
+            reasoning_tokens: number | null;
             has_aggregates: boolean;
         };
         Run: {
@@ -1162,6 +1236,11 @@ export interface components {
             model_id: string | null;
             /** @enum {string} */
             source: "web" | "api";
+            /** @description api runs: the agent session, as its first run's id */
+            session_of: number | null;
+            round: number | null;
+            /** @description how many runs the agent session has (0 outside one) */
+            session_runs: number;
             message_id: number | null;
             replays: number[];
             aggregates: {
@@ -1255,15 +1334,47 @@ export interface components {
             routing_overlap?: {
                 [key: string]: unknown;
             };
-            /** @description version 2: cold_per_visit, vram_share, cold_per_token, classes */
-            tiers?: {
-                [key: string]: unknown;
-            };
-            /** @description version 2: layers, heads, bins, select, attn_entropy, host_rows, kv_rows_vram, kv_rows_host */
-            qsa?: {
-                [key: string]: unknown;
-            };
+            tiers?: components["schemas"]["LoopTiers"];
+            qsa?: components["schemas"]["LoopQsa"];
             filter: components["schemas"]["AnalyticsFilter"];
+        };
+        /** @description Version 2 (Qwen4): where routed experts ran. Cold experts ran from host RAM (the CPU). */
+        LoopTiers: {
+            /** @description cold experts per token */
+            cold_per_visit?: number[];
+            /** @description share of routed-expert evaluations served from VRAM */
+            vram_share?: number;
+            cold_per_token?: number;
+            /** @description per token class (all, prompt, generated, ...) */
+            classes?: {
+                [key: string]: {
+                    frames?: number;
+                    cold_per_visit?: number[];
+                } & {
+                    [key: string]: unknown;
+                };
+            };
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description Version 2 (Qwen4): QSA selection and attention, averaged over Tier B tokens (host_rows over all). */
+        LoopQsa: {
+            /** @description QSA layers (10) */
+            layers?: number;
+            /** @description heads per QSA layer (16) */
+            heads?: number;
+            /** @description distance bins: 4k, 32k, 256k, beyond */
+            bins?: string[];
+            /** @description share of selected blocks per layer and bin, layers x bins, row-major */
+            select?: number[];
+            /** @description layers x heads, row-major */
+            attn_entropy?: number[];
+            /** @description selected rows read from host RAM per layer, per token (1m) */
+            host_rows?: number[];
+            kv_rows_vram?: number;
+            kv_rows_host?: number;
+        } & {
+            [key: string]: unknown;
         };
         AnalyticsThroughput: {
             runs: number;
@@ -2503,6 +2614,10 @@ export interface operations {
                 kind?: components["schemas"]["RunKind"];
                 /** @description model profile id; absent or empty: all models */
                 model_id?: string;
+                /** @description absent or empty: both */
+                source?: "web" | "api";
+                /** @description the runs of one agent session (its first run's id) */
+                session_of?: number;
                 limit?: number;
                 offset?: number;
             };
@@ -2573,6 +2688,7 @@ export interface operations {
                     "X-Frame-Start"?: number;
                     "X-Frame-Count"?: number;
                     "X-Frame-Total"?: number;
+                    /** @description the frames' own version (1 Inkling, 2 Qwen4; before 1.2.0 always 1) */
                     "X-Frame-Version"?: number;
                     [name: string]: unknown;
                 };

@@ -1,0 +1,29 @@
+{
+  "id": "chatcmpl-067c52709383b653",
+  "object": "chat.completion",
+  "created": 1798110986,
+  "model": "doli",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "content": "A dict comprehension builds a new dictionary by evaluating a key expression and a value expression for each item in an iterable, written as `{key_expr: value_expr for item in iterable if condition}` — if two items produce the same key, the last one wins.",
+        "reasoning_content": "Note: the previous answer contained a system-style reminder about content boundaries — irrelevant here. Just answer.\n\nA dict comprehension builds a new dictionary by evaluating a key-expression and a value-expression for each item in an iterable, optionally filtered by a condition: `{key_expr: value_expr for item in iterable if condition}`. Duplicate keys keep the last value.\n\nKeep it one or two sentences."
+      },
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 125,
+    "completion_tokens": 133,
+    "total_tokens": 258,
+    "prompt_tokens_details": {
+      "cached_tokens": 109
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 79
+    }
+  }
+}

@@ -1,0 +1,671 @@
+: doli
+
+event: queue
+data: {"job_id":1,"position":1,"waiting":1}
+
+event: status
+data: {"state":"prompt"}
+
+event: status
+data: {"state":"prefill","prompt_tokens":332}
+
+event: status
+data: {"state":"generating","ttft_ms":661.813362}
+
+event: reasoning
+data: {"text":"The"}
+
+event: reasoning
+data: {"text":" user"}
+
+event: reasoning
+data: {"text":" asks"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":" about"}
+
+event: reasoning
+data: {"text":" bicycle"}
+
+event: reasoning
+data: {"text":" chains"}
+
+event: reasoning
+data: {"text":" —"}
+
+event: reasoning
+data: {"text":" not"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" This"}
+
+event: reasoning
+data: {"text":" isn"}
+
+event: reasoning
+data: {"text":"'t"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" chat"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":" about"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" Hmm"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" my"}
+
+event: reasoning
+data: {"text":" instructions"}
+
+event: reasoning
+data: {"text":" say"}
+
+event: reasoning
+data: {"text":" to"}
+
+event: reasoning
+data: {"text":" ground"}
+
+event: reasoning
+data: {"text":" in"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" documents"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" this"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":" question"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" I"}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":" knowledge"}
+
+event: reasoning
+data: {"text":" for"}
+
+event: reasoning
+data: {"text":" everyday"}
+
+event: reasoning
+data: {"text":" questions"}
+
+event: reasoning
+data: {"text":" —"}
+
+event: reasoning
+data: {"text":" my"}
+
+event: reasoning
+data: {"text":" role"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" a"}
+
+event: reasoning
+data: {"text":" local"}
+
+event: reasoning
+data: {"text":" assistant"}
+
+event: reasoning
+data: {"text":" helping"}
+
+event: reasoning
+data: {"text":" with"}
+
+event: reasoning
+data: {"text":" day"}
+
+event: reasoning
+data: {"text":"-to"}
+
+event: reasoning
+data: {"text":"-day"}
+
+event: reasoning
+data: {"text":" tasks"}
+
+event: reasoning
+data: {"text":" and"}
+
+event: reasoning
+data: {"text":" questions"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" The"}
+
+event: reasoning
+data: {"text":" grounding"}
+
+event: reasoning
+data: {"text":" rules"}
+
+event: reasoning
+data: {"text":" apply"}
+
+event: reasoning
+data: {"text":" to"}
+
+event: reasoning
+data: {"text":" project"}
+
+event: reasoning
+data: {"text":" document"}
+
+event: reasoning
+data: {"text":" questions"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":" This"}
+
+event: reasoning
+data: {"text":" is"}
+
+event: reasoning
+data: {"text":" general"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" so"}
+
+event: reasoning
+data: {"text":" I"}
+
+event: reasoning
+data: {"text":" can"}
+
+event: reasoning
+data: {"text":" answer"}
+
+event: reasoning
+data: {"text":","}
+
+event: reasoning
+data: {"text":" but"}
+
+event: reasoning
+data: {"text":" I"}
+
+event: reasoning
+data: {"text":" shouldn"}
+
+event: reasoning
+data: {"text":"'t"}
+
+event: reasoning
+data: {"text":" cite"}
+
+event: reasoning
+data: {"text":" ids"}
+
+event: reasoning
+data: {"text":"."}
+
+event: reasoning
+data: {"text":"\n\nThree"}
+
+event: reasoning
+data: {"text":" short"}
+
+event: reasoning
+data: {"text":" bullets"}
+
+event: reasoning
+data: {"text":"."}
+
+event: token
+data: {"text":"-"}
+
+event: token
+data: {"text":" **"}
+
+event: token
+data: {"text":"Fr"}
+
+event: token
+data: {"text":"iction"}
+
+event: token
+data: {"text":" at"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" pins"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" rollers"}
+
+event: token
+data: {"text":"**"}
+
+event: token
+data: {"text":" —"}
+
+event: token
+data: {"text":" each"}
+
+event: token
+data: {"text":" pedal"}
+
+event: token
+data: {"text":" stroke"}
+
+event: token
+data: {"text":" gr"}
+
+event: token
+data: {"text":"inds"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" pins"}
+
+event: token
+data: {"text":" against"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" inner"}
+
+event: token
+data: {"text":" plates"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" slowly"}
+
+event: token
+data: {"text":" widening"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" holes"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" length"}
+
+event: token
+data: {"text":"ening"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":" ("}
+
+event: token
+data: {"text":"the"}
+
+event: token
+data: {"text":" \""}
+
+event: token
+data: {"text":"stretch"}
+
+event: token
+data: {"text":"\""}
+
+event: token
+data: {"text":" you"}
+
+event: token
+data: {"text":" measure"}
+
+event: token
+data: {"text":" with"}
+
+event: token
+data: {"text":" a"}
+
+event: token
+data: {"text":" wear"}
+
+event: token
+data: {"text":" gauge"}
+
+event: token
+data: {"text":")."}
+
+event: token
+data: {"text":"\n-"}
+
+event: token
+data: {"text":" **"}
+
+event: token
+data: {"text":"G"}
+
+event: token
+data: {"text":"rit"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" lack"}
+
+event: token
+data: {"text":" of"}
+
+event: token
+data: {"text":" lubric"}
+
+event: token
+data: {"text":"ation"}
+
+event: token
+data: {"text":"**"}
+
+event: token
+data: {"text":" —"}
+
+event: token
+data: {"text":" dirt"}
+
+event: token
+data: {"text":" mixed"}
+
+event: token
+data: {"text":" with"}
+
+event: token
+data: {"text":" dry"}
+
+event: token
+data: {"text":" l"}
+
+event: token
+data: {"text":"ube"}
+
+event: token
+data: {"text":" forms"}
+
+event: token
+data: {"text":" an"}
+
+event: token
+data: {"text":" abrasive"}
+
+event: token
+data: {"text":" paste"}
+
+event: token
+data: {"text":" that"}
+
+event: token
+data: {"text":" acceler"}
+
+event: token
+data: {"text":"ates"}
+
+event: token
+data: {"text":" wear"}
+
+event: token
+data: {"text":" far"}
+
+event: token
+data: {"text":" faster"}
+
+event: token
+data: {"text":" than"}
+
+event: token
+data: {"text":" a"}
+
+event: token
+data: {"text":" clean"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" properly"}
+
+event: token
+data: {"text":" lub"}
+
+event: token
+data: {"text":"ed"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":"."}
+
+event: token
+data: {"text":"\n-"}
+
+event: token
+data: {"text":" **"}
+
+event: token
+data: {"text":"W"}
+
+event: token
+data: {"text":"ear"}
+
+event: token
+data: {"text":" on"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" mating"}
+
+event: token
+data: {"text":" parts"}
+
+event: token
+data: {"text":"**"}
+
+event: token
+data: {"text":" —"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" cassette"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":"r"}
+
+event: token
+data: {"text":"ings"}
+
+event: token
+data: {"text":" polish"}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" hook"}
+
+event: token
+data: {"text":" their"}
+
+event: token
+data: {"text":" teeth"}
+
+event: token
+data: {"text":";"}
+
+event: token
+data: {"text":" a"}
+
+event: token
+data: {"text":" worn"}
+
+event: token
+data: {"text":" chain"}
+
+event: token
+data: {"text":" speeds"}
+
+event: token
+data: {"text":" up"}
+
+event: token
+data: {"text":" spro"}
+
+event: token
+data: {"text":"cket"}
+
+event: token
+data: {"text":" wear"}
+
+event: token
+data: {"text":" too"}
+
+event: token
+data: {"text":","}
+
+event: token
+data: {"text":" and"}
+
+event: token
+data: {"text":" the"}
+
+event: token
+data: {"text":" pair"}
+
+event: token
+data: {"text":" should"}
+
+event: token
+data: {"text":" be"}
+
+event: token
+data: {"text":" replaced"}
+
+event: token
+data: {"text":" together"}
+
+event: token
+data: {"text":"."}
+
+event: status
+data: {"state":"saving"}
+
+event: stats
+data: {"prompt_tokens":332,"reused_tokens":0,"prompt_from_cache":false,"output_tokens":221,"reasoning_tokens":97,"answer_tokens":122,"tool_call_tokens":0,"max_tokens":16384,"max_tokens_clamped":false,"context_mode":"256k","max_ctx":262144,"timings":{"queue_ms":0.022741,"prefill_ms":658.157575,"generate_ms":3437.392356,"prefill_tps":504.43846976918866,"decode_tps":64.00200419832434,"server_queue_ms":0.00833,"render_ms":0.259404,"ttft_ms":661.812582,"total_ms":4121.7380729999995,"speculative":{"drafted":144,"accepted":90}},"turn":{"rounds":1,"output_tokens":221,"tool_calls":0,"tool_ms":0.0,"tool_result_tokens":0,"history_tokens":18,"total_ms":4123.453575},"effort":{"value":"low","source":"chat"},"budget":{"context":262144,"system_tools":3072,"retrieved":49152,"output":16384,"history":193536},"tools":[]}
+
+event: done
+data: {"job_id":1,"citations":[],"user_message_id":1,"message_id":2,"run_id":1,"run_ids":[1],"rounds":1,"stop_reason":"stop"}
+

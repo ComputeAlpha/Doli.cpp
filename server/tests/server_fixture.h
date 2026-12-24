@@ -46,10 +46,14 @@ struct Server {
   }
 
   // The real engines (label gpu): models from deploy/models.md, both roles.
-  struct Real {};
-  explicit Server(Real) {
+  // `model` names the profile to serve (empty: the default, Inkling).
+  struct Real {
+    std::string model;
+  };
+  explicit Server(Real real) {
     const auto cfg = dir.path() / "server.json";
-    std::ofstream(cfg) << R"({"engines": {"llm": {"startup_timeout_ms": 300000}, "aux": {"startup_timeout_ms": 120000}}})";
+    std::ofstream(cfg) << "{" << (real.model.empty() ? "" : R"("model": ")" + real.model + R"(", )")
+                       << R"("engines": {"llm": {"startup_timeout_ms": 300000}, "aux": {"startup_timeout_ms": 120000}}})";
     start(cfg, test::engine_bin(), true, 300s);
   }
 

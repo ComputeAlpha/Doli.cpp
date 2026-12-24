@@ -109,7 +109,7 @@ Tests:
 
 API gaps the web work found:
 - **Fixed in Q7:** a `model_id` filter on `GET /api/runs`, and the co-activation ranges for Qwen4 in the contract.
-- **Open:** loop-stat `tiers`/`qsa` and `ModelInfo.capabilities`/`layout`/`image` are open objects in openapi, so the interface keeps local types for them. There is no Qwen4 placement-plan schema, so the System page shows "no plan" under Qwen4. There are no recorded Qwen4 fixtures, so the mock synthesises them.
+- **Open:** loop-stat `tiers`/`qsa` and `ModelInfo.capabilities`/`layout`/`image` are open objects in openapi, so the interface keeps local types for them. There is no Qwen4 placement-plan schema, so the System page shows "no plan" under Qwen4. There are no recorded Qwen4 fixtures, so the mock synthesises them. *Closed in U0 (2026-12-24): typed in openapi 1.2.0, the stage plan is shown, and the Qwen4 fixtures are recorded.*
 
 ### GPU vision encoder (Q6 decision 2)
 

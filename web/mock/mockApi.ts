@@ -4,7 +4,7 @@
 // pass the contract checks; this replays them and keeps a little state
 // (created chats, the active turn per chat) so flows behave sensibly.
 
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import type { Plugin } from "vite";
@@ -274,6 +274,12 @@ function createProfileHandler(opts: MockOptions, id: ProfileId) {
     }],
     ["GET", /^\/api\/analytics\/(experts|loop|throughput)$/, (q, res, m, u) => {
       if (!q4) return fixture(`analytics-${m[1]}.json`)(q, res, m, u);
+      // The recorded Qwen4 analytics (fixtures/qwen4) when present, else synthetic ones.
+      const rec = path.join(dir, "qwen4", "rest", `analytics-${m[1]}.json`);
+      if (existsSync(rec)) {
+        const j = JSON.parse(readFileSync(rec, "utf8")) as Json;
+        return send(res, 200, j);
+      }
       if (m[1] === "experts") return send(res, 200, qwen4Experts());
       if (m[1] === "loop") return send(res, 200, qwen4Loop());
       send(res, 200, qwen4Throughput(rest("analytics-throughput.json")));
@@ -347,7 +353,7 @@ function createProfileHandler(opts: MockOptions, id: ProfileId) {
 
   return async (req: IncomingMessage, res: ServerResponse, next: () => void) => {
     const url = new URL(req.url ?? "/", "http://mock");
-    if (!url.pathname.startsWith("/api/")) return next();
+    if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/v1/")) return next();
     for (const [method, re, h] of routes) {
       const m = url.pathname.match(re);
       if (m && req.method === method) {

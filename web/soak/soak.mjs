@@ -15,9 +15,13 @@
 //   replays          of recent runs
 //   document churn   re-upload of a changed document (ingest, aux engine)
 //   reads            search, analytics, run frames (the dashboard's queries)
-// plus a context-mode switch (32k <-> 64k) every 25 minutes, one 128k turn
-// every 2 hours, and a two-case evaluation run every 2 hours. A second tab
-// keeps the dashboard open on the live feed the whole time.
+// plus a context-mode switch between the served model's two smallest modes
+// (Inkling 32k <-> 64k, Qwen4 64k <-> 256k) every 25 minutes, one turn in its
+// largest mode every 2 hours, an agent session over /v1 (four tool rounds,
+// which switches the engine up to the agents' mode, settings api.context_mode)
+// every 40 minutes, and a two-case evaluation run every 2 hours. A second tab
+// keeps the dashboard open on the live feed the whole time. The model is the
+// one the server serves (doli-server --model, run.sh's DOLI_SOAK_MODEL).
 //
 // Samples (samples.jsonl): RSS, threads and descriptors of doli-server and
 // both engines, GPU memory per engine, the database size, and each tab's JS
@@ -221,6 +225,42 @@ async function heap(cdp) {
 const counts = {};
 const count = (k) => (counts[k] = (counts[k] ?? 0) + 1);
 
+// An agent conversation over /v1 (docs/contracts/openai.md): a tool the model
+// may call, the client answering each call, up to `rounds` requests. Records
+// the reuse of each round, which the session index should keep high.
+const AGENT_TOOLS = [{ type: "function", function: { name: "read_file", description: "Read a file of the repository.",
+  parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] } } }];
+async function agentSession(rounds) {
+  const docs = projectDocs();
+  const messages = [
+    { role: "system", content: "You are a coding agent. Use read_file to look at files before answering." },
+    { role: "user", content: `Read ${pick(docs).path} and summarise what it specifies in three sentences.` },
+  ];
+  const out = { rounds: 0, reused: [], status: [] };
+  for (let i = 0; i < rounds; i++) {
+    const r = await api("POST", "/v1/chat/completions", { model: "soak", messages, tools: AGENT_TOOLS, max_completion_tokens: 2048 });
+    out.status.push(r.status);
+    if (r.status !== 200) break;
+    out.rounds++;
+    out.reused.push(r.json.usage?.prompt_tokens_details?.cached_tokens ?? 0);
+    const msg = r.json.choices[0].message;
+    messages.push(msg);
+    const calls = msg.tool_calls ?? [];
+    if (!calls.length) {
+      if (i + 1 < rounds) messages.push({ role: "user", content: pick(FOLLOW_UPS) });
+      continue;
+    }
+    for (const c of calls) {
+      let p = "";
+      try { p = JSON.parse(c.function.arguments).path ?? ""; } catch { /* the reply says so */ }
+      const d = docs.find((x) => x.path === p || x.path.endsWith(p));
+      messages.push({ role: "tool", tool_call_id: c.id, content: d ? d.content.slice(0, 6000) : `No such file: ${p}` });
+    }
+  }
+  out.last = out.status.every((x) => x === 200) ? "done" : `http ${out.status.at(-1)}`;
+  return out;
+}
+
 async function main() {
   const health = await api("GET", "/api/health");
   if (health.json?.status !== "ok") throw new Error(`server not healthy: ${health.text}`);
@@ -262,9 +302,15 @@ async function main() {
     dispatchEvent(new PopStateEvent("popstate"));
   }, to);
 
-  let mode = sys0.llm?.mode ?? "64k";
+  // The served model's modes and layout (openapi ModelInfo).
+  const modes = (sys0.model?.modes ?? []).map((m) => m.name);
+  const small = modes.length >= 2 ? [modes[0], modes[1]] : ["32k", "64k"];
+  const largest = modes.at(-1) ?? "128k";
+  const coactivation = sys0.model?.layout?.loop ? "layer=9&pass=2" : `layer=${Math.floor((sys0.model?.layout?.layers ?? 40) / 2) - 1}&pass=0`;
+  let mode = sys0.llm?.mode ?? small[1];
   let uiChat = null, uiTurns = 0, adhocChat = null, adhocTurns = 0;
-  let nextModeSwitch = Date.now() + 25 * 60_000, next128k = Date.now() + 2 * 3600_000, nextEval = Date.now() + 3600_000;
+  let nextModeSwitch = Date.now() + 25 * 60_000, nextLargest = Date.now() + 2 * 3600_000, nextEval = Date.now() + 3600_000;
+  let nextAgent = Date.now() + 10 * 60_000;
   let samples = 0;
 
   const sample = async () => {
@@ -307,7 +353,8 @@ async function main() {
     }
     let action = choose();
     if (Date.now() >= nextModeSwitch) action = "mode_switch";
-    else if (Date.now() >= next128k) action = "turn_128k";
+    else if (Date.now() >= nextLargest) action = "turn_largest";
+    else if (Date.now() >= nextAgent) action = "agent_session";
     else if (Date.now() >= nextEval && evalCases.length) action = "eval";
     const t = Date.now();
     let result = {};
@@ -370,7 +417,7 @@ async function main() {
         case "reads": {
           const q = pick(PROJECT_QUESTIONS);
           const s = await api("POST", `/api/projects/${proj.id}/search`, { query: q });
-          const a = await Promise.all(["/api/analytics/experts", "/api/analytics/loop", "/api/analytics/throughput", "/api/analytics/coactivation?layer=9&pass=2&top=200"].map((p) => api("GET", p)));
+          const a = await Promise.all(["/api/analytics/experts", "/api/analytics/loop", "/api/analytics/throughput", `/api/analytics/coactivation?${coactivation}&top=200`].map((p) => api("GET", p)));
           const runs = (await api("GET", "/api/runs?limit=5")).json?.runs ?? [];
           const fr = runs[0] ? await fetch(`${BASE}/api/runs/${runs[0].id}/frames`).then((r) => r.arrayBuffer().then((b) => [r.status, b.byteLength])) : [0, 0];
           result = { search: s.status, analytics: a.map((x) => x.status), frames: fr };
@@ -391,18 +438,27 @@ async function main() {
           break;
         }
         case "mode_switch": {
-          mode = mode === "64k" ? "32k" : "64k";
+          mode = mode === small[1] ? small[0] : small[1];
           const r = await api("POST", "/api/system/context-mode", { mode });
           result = { mode, status: r.status, body: r.text.slice(0, 200) };
           nextModeSwitch = Date.now() + 25 * 60_000;
           break;
         }
-        case "turn_128k": {
-          const c = (await api("POST", "/api/chats", { context_mode: "128k" })).json.id;
+        case "turn_largest": {
+          const c = (await api("POST", "/api/chats", { context_mode: largest })).json.id;
           result = await turn(c, pick(QUESTIONS), { maxTokens: 256 });
+          result.mode = largest;
           const back = await api("POST", "/api/system/context-mode", { mode });
           result.back = back.status;
-          next128k = Date.now() + 2 * 3600_000;
+          nextLargest = Date.now() + 2 * 3600_000;
+          break;
+        }
+        case "agent_session": {
+          result = await agentSession(4);
+          // Back to the chats' mode, as a user returning from VS Code would find it.
+          const back = await api("POST", "/api/system/context-mode", { mode });
+          result.back = back.status;
+          nextAgent = Date.now() + 40 * 60_000;
           break;
         }
         case "eval": {

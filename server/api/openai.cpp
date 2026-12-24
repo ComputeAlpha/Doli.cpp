@@ -2,7 +2,11 @@
 
 #include <drogon/HttpAppFramework.h>
 
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <fstream>
 #include <deque>
 #include <mutex>
 
@@ -151,6 +155,14 @@ void register_openai_routes(AppContext& ctx) {
           std::string keys;
           for (const auto& [k, v] : body.as_object()) keys += (keys.empty() ? "" : ",") + k;
           log::debug("api: request fields {}", keys);
+        }
+        // DOLI_OPENAI_TRACE_DIR (development only): each request body is
+        // written there whole, to study a client's prompts and tools.
+        if (const char* dir = std::getenv("DOLI_OPENAI_TRACE_DIR"); dir && *dir) {
+          static std::atomic<int> seq{0};
+          char name[32];
+          std::snprintf(name, sizeof name, "/%05d.json", ++seq);
+          std::ofstream(std::string(dir) + name, std::ios::binary) << req->body();
         }
         // Parsing, image decoding and resizing run off the event loop.
         run_blocking(ctx, [&ctx, body = std::move(body), cb = std::move(cb)] {

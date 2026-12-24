@@ -38,6 +38,7 @@ struct RunRecord {
   std::string source = "web";  // web (Doli's own interface) or api (/v1/chat/completions)
   std::int64_t turn_of = 0;
   int round = 0;
+  std::optional<std::int64_t> session_of;  // api runs: the session's first run (0008)
   std::optional<std::int64_t> prompt_version_id;
   json::Value prompt_versions = json::Object{};
   std::optional<std::string> engine_run_id, trace_path;

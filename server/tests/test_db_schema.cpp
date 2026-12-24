@@ -157,7 +157,7 @@ TEST_F(DbSchema, SettingsAreKeptPerModelProfile) {
 TEST_F(DbSchema, MigrationMovesModelSettingsToInkling) {
   // Settings stored before 0007 were Inkling's.
   auto upto = db::builtin_migrations();
-  upto.pop_back();
+  while (!upto.empty() && upto.back().version >= 7) upto.pop_back();
   db::migrate(*c_, upto);
   c_->exec(R"(INSERT INTO settings (key, value) VALUES ('context_mode', '"128k"'), ('agent', '{"max_tool_rounds": 2}'))");
   c_->exec("INSERT INTO chats (context_mode) VALUES ('128k')");

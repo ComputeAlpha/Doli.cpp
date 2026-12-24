@@ -1,0 +1,38 @@
+{
+  "chats": [
+    {
+      "id": 3,
+      "project_id": null,
+      "title": "Cancelled",
+      "context_mode": "256k",
+      "reasoning_effort": null,
+      "web_search_enabled": false,
+      "created_at": "2026-12-24T16:46:17.876699+05:30",
+      "updated_at": "2026-12-24T16:46:18.977972+05:30",
+      "message_count": 2
+    },
+    {
+      "id": 2,
+      "project_id": 1,
+      "title": "Prices",
+      "context_mode": "256k",
+      "reasoning_effort": null,
+      "web_search_enabled": false,
+      "created_at": "2026-12-24T16:45:54.758559+05:30",
+      "updated_at": "2026-12-24T16:46:17.87448+05:30",
+      "message_count": 18
+    },
+    {
+      "id": 1,
+      "project_id": null,
+      "title": "Chain wear",
+      "context_mode": "256k",
+      "reasoning_effort": "low",
+      "web_search_enabled": false,
+      "created_at": "2026-12-24T16:45:50.631938+05:30",
+      "updated_at": "2026-12-24T16:45:54.756423+05:30",
+      "message_count": 2
+    }
+  ],
+  "total": 3
+}

@@ -1,0 +1,510 @@
+{
+  "server": {
+    "version": "0.1.0",
+    "git_revision": "44ad6a0270-dirty",
+    "pid": 1020499,
+    "uptime_s": 5.667835243,
+    "host": "127.0.0.1",
+    "port": 51919
+  },
+  "engines": {
+    "llm": {
+      "role": "llm",
+      "enabled": true,
+      "state": "ready",
+      "pid": 1020522,
+      "socket": "/tmp/doli-test-34u3E5/doli-llm.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 5.657907724,
+      "ready_for_s": 0.009438773,
+      "last_ping_ms": null,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Qwen4-35B-A3B-Q4_K_M.gguf"
+        ],
+        "mode": "256k",
+        "configuration": "dual",
+        "devices": [0, 1],
+        "max_ctx": 262144,
+        "drafter": true,
+        "eos": 248046,
+        "vision": true,
+        "tier_b_every": 16,
+        "load_s": 5.654954155,
+        "model": {
+          "id": "qwen4-35b-a3b",
+          "architecture": "qwen4exp",
+          "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+          "quant": "Q4_K_M"
+        },
+        "modes": [
+          {
+            "name": "64k",
+            "max_ctx": 65536,
+            "kv": "f16"
+          },
+          {
+            "name": "256k",
+            "max_ctx": 262144,
+            "kv": "q8"
+          },
+          {
+            "name": "1m",
+            "max_ctx": 1048576,
+            "kv": "nvfp4"
+          }
+        ],
+        "chat_format": "qwen4",
+        "turn_close": [248046],
+        "capabilities": {
+          "vision": true,
+          "drafter": true,
+          "structured_output": true,
+          "rewind": true,
+          "parked_sessions": true,
+          "reasoning": {
+            "option": "reasoning_effort",
+            "values": [
+              "off",
+              "low",
+              "high",
+              "xhigh"
+            ],
+            "default": "high"
+          },
+          "tool_calls": true
+        },
+        "layout": {
+          "layers": 40,
+          "visits": 40,
+          "experts": 256,
+          "experts_used": 8,
+          "attention_layers": [3, 7, 11, 15, 19, 23, 27, 31, 35, 39],
+          "stages": [
+            {
+              "device": 1,
+              "name": "NVIDIA TITAN V",
+              "layers": [0, 15],
+              "head": false,
+              "budget_mib": 9832,
+              "fixed_mib": 2554,
+              "resident_experts": 4096,
+              "margin_mib": 365
+            },
+            {
+              "device": 0,
+              "name": "NVIDIA GeForce RTX 3080 Ti",
+              "layers": [16, 39],
+              "head": true,
+              "budget_mib": 10366,
+              "fixed_mib": 5197,
+              "resident_experts": 3062,
+              "margin_mib": 1
+            }
+          ]
+        },
+        "image": {
+          "max_tokens": 2116,
+          "patch": 16,
+          "merge": 2,
+          "pixels_per_token": 32,
+          "min_tokens": 8,
+          "oversize": "resized",
+          "resize": "nearest"
+        },
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "llm",
+        "engine_build": "44ad6a0270-dirty"
+      },
+      "last_pong": null
+    },
+    "aux": {
+      "role": "aux",
+      "enabled": true,
+      "state": "ready",
+      "pid": 1020516,
+      "socket": "/tmp/doli-test-34u3E5/doli-aux.sock",
+      "starts": 1,
+      "consecutive_failures": 0,
+      "last_exit": null,
+      "last_error": null,
+      "load_s": 0.348601574,
+      "ready_for_s": 5.318761993,
+      "last_ping_ms": 0.058391,
+      "missed_pings": 0,
+      "hello": {
+        "models": [
+          "Qwen3-Embedding-0.6B-Q8_0.gguf",
+          "qwen3-reranker-0.6b-q8_0.gguf"
+        ],
+        "embedding_dim": 1024,
+        "load_s": 0.345896728,
+        "type": "hello",
+        "id": 1,
+        "protocol": 1,
+        "role": "aux",
+        "engine_build": "44ad6a0270-dirty"
+      },
+      "last_pong": {
+        "type": "pong",
+        "id": 2,
+        "state": "idle",
+        "queued": 0,
+        "active": null,
+        "uptime_s": 5.350491837
+      }
+    }
+  },
+  "llm": {
+    "models": [
+      "Qwen4-35B-A3B-Q4_K_M.gguf"
+    ],
+    "mode": "256k",
+    "configuration": "dual",
+    "devices": [0, 1],
+    "max_ctx": 262144,
+    "drafter": true,
+    "eos": 248046,
+    "vision": true,
+    "tier_b_every": 16,
+    "load_s": 5.654954155,
+    "model": {
+      "id": "qwen4-35b-a3b",
+      "architecture": "qwen4exp",
+      "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+      "quant": "Q4_K_M"
+    },
+    "modes": [
+      {
+        "name": "64k",
+        "max_ctx": 65536,
+        "kv": "f16"
+      },
+      {
+        "name": "256k",
+        "max_ctx": 262144,
+        "kv": "q8"
+      },
+      {
+        "name": "1m",
+        "max_ctx": 1048576,
+        "kv": "nvfp4"
+      }
+    ],
+    "chat_format": "qwen4",
+    "turn_close": [248046],
+    "capabilities": {
+      "vision": true,
+      "drafter": true,
+      "structured_output": true,
+      "rewind": true,
+      "parked_sessions": true,
+      "reasoning": {
+        "option": "reasoning_effort",
+        "values": [
+          "off",
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "default": "high"
+      },
+      "tool_calls": true
+    },
+    "layout": {
+      "layers": 40,
+      "visits": 40,
+      "experts": 256,
+      "experts_used": 8,
+      "attention_layers": [3, 7, 11, 15, 19, 23, 27, 31, 35, 39],
+      "stages": [
+        {
+          "device": 1,
+          "name": "NVIDIA TITAN V",
+          "layers": [0, 15],
+          "head": false,
+          "budget_mib": 9832,
+          "fixed_mib": 2554,
+          "resident_experts": 4096,
+          "margin_mib": 365
+        },
+        {
+          "device": 0,
+          "name": "NVIDIA GeForce RTX 3080 Ti",
+          "layers": [16, 39],
+          "head": true,
+          "budget_mib": 10366,
+          "fixed_mib": 5197,
+          "resident_experts": 3062,
+          "margin_mib": 1
+        }
+      ]
+    },
+    "image": {
+      "max_tokens": 2116,
+      "patch": 16,
+      "merge": 2,
+      "pixels_per_token": 32,
+      "min_tokens": 8,
+      "oversize": "resized",
+      "resize": "nearest"
+    },
+    "global_kv": "q8",
+    "ubatch": 512,
+    "resident_tokens": 0,
+    "plan": {
+      "stages": [
+        {
+          "device": 1,
+          "name": "NVIDIA TITAN V",
+          "layers": [0, 15],
+          "head": false,
+          "budget_mib": 9832,
+          "fixed_mib": 2554,
+          "resident_experts": 4096,
+          "margin_mib": 365
+        },
+        {
+          "device": 0,
+          "name": "NVIDIA GeForce RTX 3080 Ti",
+          "layers": [16, 39],
+          "head": true,
+          "budget_mib": 10366,
+          "fixed_mib": 5197,
+          "resident_experts": 3062,
+          "margin_mib": 1
+        }
+      ],
+      "resident_per_layer": [256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 256, 120, 133, 171, 96, 112, 137, 149, 148, 109, 129, 146, 110, 121, 130, 131, 113, 105, 108, 123, 122, 122, 127, 151, 149],
+      "host_experts": 3082,
+      "host_expert_mib": 5200,
+      "resident_decode_share": 0.9279472841370691,
+      "usage": "~/Doli.cpp/bench/calibration/qwen4-usage-doli.json"
+    },
+    "last_load_s": 0.0,
+    "session_cache": {
+      "snapshots": 0,
+      "snapshot_bytes": 0,
+      "parked": 0,
+      "parked_bytes": 0
+    },
+    "drafter_stats": {
+      "rounds": 0,
+      "acceptance": 0.0,
+      "best_length": 0,
+      "pays": true
+    }
+  },
+  "devices": [
+    {
+      "index": 0,
+      "name": "NVIDIA GeForce RTX 3080 Ti",
+      "pci_bus_id": "00000000:01:00.0",
+      "memory_used_mib": 11652.0,
+      "memory_total_mib": 12288.0,
+      "temperature_c": 39,
+      "utilization_gpu": 58,
+      "power_w": 127.008
+    },
+    {
+      "index": 1,
+      "name": "NVIDIA TITAN V",
+      "pci_bus_id": "00000000:03:00.0",
+      "memory_used_mib": 11284.0,
+      "memory_total_mib": 12288.0,
+      "temperature_c": 40,
+      "utilization_gpu": 2,
+      "power_w": 41.367
+    }
+  ],
+  "storage": {
+    "runs_dir": "/tmp/doli-test-34u3E5/runs",
+    "runs_bytes": 0,
+    "run_dirs": 0,
+    "retention_days": 7,
+    "database_bytes": 9092119,
+    "measured_at": "2026-12-24T11:15:42Z",
+    "last_sweep": {
+      "at": "2026-12-24T11:15:42Z",
+      "expired": 0,
+      "orphans": 0,
+      "bytes": 0
+    }
+  },
+  "queue": {
+    "active": null,
+    "waiting": [],
+    "preparing": []
+  },
+  "live": {
+    "tps": 0,
+    "frames": 0,
+    "lost": 0,
+    "ring": false,
+    "devices": [
+      {
+        "index": 0,
+        "name": "NVIDIA GeForce RTX 3080 Ti",
+        "pci_bus_id": "00000000:01:00.0",
+        "memory_used_mib": 9324.0,
+        "memory_total_mib": 12288.0,
+        "temperature_c": 39,
+        "utilization_gpu": 58,
+        "power_w": 115.769
+      },
+      {
+        "index": 1,
+        "name": "NVIDIA TITAN V",
+        "pci_bus_id": "00000000:03:00.0",
+        "memory_used_mib": 9816.0,
+        "memory_total_mib": 12288.0,
+        "temperature_c": 40,
+        "utilization_gpu": 0,
+        "power_w": 41.363
+      }
+    ],
+    "engines": {
+      "llm": "starting",
+      "aux": "ready"
+    }
+  },
+  "context_mode": "256k",
+  "model": {
+    "id": "qwen4-35b-a3b",
+    "label": "Qwen4 35B-A3B",
+    "architecture": "qwen4exp",
+    "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+    "quant": "Q4_K_M",
+    "chat_format": "qwen4",
+    "configuration": "dual",
+    "modes": [
+      {
+        "name": "64k",
+        "max_ctx": 65536,
+        "kv": "f16"
+      },
+      {
+        "name": "256k",
+        "max_ctx": 262144,
+        "kv": "q8"
+      },
+      {
+        "name": "1m",
+        "max_ctx": 1048576,
+        "kv": "nvfp4"
+      }
+    ],
+    "default_mode": "256k",
+    "kv_precisions": [
+      "auto"
+    ],
+    "reasoning": {
+      "values": [
+        "off",
+        "low",
+        "high",
+        "xhigh"
+      ],
+      "numeric": false,
+      "default": "high",
+      "off": "off"
+    },
+    "capabilities": {
+      "vision": true,
+      "drafter": true,
+      "structured_output": true,
+      "rewind": true,
+      "parked_sessions": true,
+      "reasoning": {
+        "option": "reasoning_effort",
+        "values": [
+          "off",
+          "low",
+          "high",
+          "xhigh"
+        ],
+        "default": "high"
+      },
+      "tool_calls": true
+    },
+    "layout": {
+      "layers": 40,
+      "visits": 40,
+      "experts": 256,
+      "experts_used": 8,
+      "attention_layers": [3, 7, 11, 15, 19, 23, 27, 31, 35, 39],
+      "stages": [
+        {
+          "device": 1,
+          "name": "NVIDIA TITAN V",
+          "layers": [0, 15],
+          "head": false,
+          "budget_mib": 9832,
+          "fixed_mib": 2554,
+          "resident_experts": 4096,
+          "margin_mib": 365
+        },
+        {
+          "device": 0,
+          "name": "NVIDIA GeForce RTX 3080 Ti",
+          "layers": [16, 39],
+          "head": true,
+          "budget_mib": 10366,
+          "fixed_mib": 5197,
+          "resident_experts": 3062,
+          "margin_mib": 1
+        }
+      ]
+    },
+    "image": {
+      "max_tokens": 2116,
+      "patch": 16,
+      "merge": 2,
+      "pixels_per_token": 32,
+      "min_tokens": 8,
+      "oversize": "resized",
+      "resize": "nearest"
+    },
+    "loop": false,
+    "from_engine": true,
+    "vscode_entry": {
+      "id": "qwen4-35b-a3b",
+      "name": "Doli Qwen4 35B-A3B",
+      "url": "http://127.0.0.1:51919/v1/chat/completions",
+      "apiType": "chat-completions",
+      "streaming": true,
+      "toolCalling": true,
+      "vision": true,
+      "contextWindow": 1048576,
+      "maxInputTokens": 1015808,
+      "maxOutputTokens": 32768,
+      "thinking": true,
+      "supportsReasoningEffort": [
+        "high",
+        "off",
+        "low",
+        "xhigh"
+      ],
+      "reasoningEffortFormat": "chat-completions",
+      "editTools": [
+        "find-replace"
+      ]
+    },
+    "profiles": [
+      {
+        "id": "inkling-2-mini",
+        "label": "Inkling 2 Mini"
+      },
+      {
+        "id": "qwen4-35b-a3b",
+        "label": "Qwen4 35B-A3B"
+      }
+    ]
+  }
+}

@@ -26,6 +26,24 @@
 #include "server_fixture.h"
 #include "test_support.h"
 
+// Built twice: for Inkling 2 Mini, and with DOLI_FIXTURES_QWEN4 for Qwen4
+// 35B-A3B (profile qwen4-35b-a3b), whose set goes under fixtures/qwen4/ and
+// feeds the mock's Qwen4 mode. Both also record an agent session over
+// /v1/chat/completions (two requests, outside the openapi recording: that
+// endpoint's contract is docs/contracts/openai.md).
+#ifdef DOLI_FIXTURES_QWEN4
+#define Fixtures Qwen4Fixtures
+constexpr const char* kModel = "qwen4-35b-a3b";
+constexpr const char* kSub = "fixtures/qwen4";
+constexpr const char* kNoEffort = "off";
+constexpr const char* kCoactivation = "/api/analytics/coactivation?layer=19&pass=0&top=50";
+#else
+constexpr const char* kModel = "";
+constexpr const char* kSub = "fixtures";
+constexpr const char* kNoEffort = "none";
+constexpr const char* kCoactivation = "/api/analytics/coactivation?layer=8&pass=2&top=50";
+#endif
+
 namespace doli::server {
 namespace {
 
@@ -46,9 +64,9 @@ std::string sanitize(std::string s) {
   return s;
 }
 
-class Fixtures {
+class FixtureSet {
  public:
-  explicit Fixtures(fs::path root) : root_(std::move(root)) {
+  explicit FixtureSet(fs::path root) : root_(std::move(root)) {
     for (const char* d : {"sse", "rest", "frames"}) fs::create_directories(root_ / d);
   }
   void text(const std::string& rel, const std::string& body) {
@@ -93,11 +111,11 @@ TEST(Fixtures, RecordedFromTheRealEngines) {
   DOLI_REQUIRE_DB();
   ASSERT_TRUE(test::contract_checker_available()) << "python3 with jsonschema and yaml";
   const char* out_env = std::getenv("DOLI_FIXTURES_DIR");
-  Fixtures fx(out_env ? fs::path(out_env) : fs::path(DOLI_CONTRACT_OUT) / "fixtures");
-  const auto rec_file = fs::path(DOLI_CONTRACT_OUT) / "exchanges-engine.jsonl";
+  FixtureSet fx(out_env ? fs::path(out_env) / (std::string(kModel).empty() ? "" : "qwen4") : fs::path(DOLI_CONTRACT_OUT) / kSub);
+  const auto rec_file = fs::path(DOLI_CONTRACT_OUT) / (std::string("exchanges-engine") + (*kModel ? "-qwen4" : "") + ".jsonl");
   fs::create_directories(rec_file.parent_path());
 
-  Server s{Server::Real{}};
+  Server s{Server::Real{kModel}};
   const int p = s.port;
   {
     test::Recording rec(rec_file);
@@ -198,7 +216,7 @@ TEST(Fixtures, RecordedFromTheRealEngines) {
     bool cancel_sent = false;
     std::thread canceller;
     const auto c1 = request(p, "POST", "/api/chats/" + std::to_string(cc) + "/messages",
-                            R"({"content": "Write a long, detailed history of the bicycle.", "reasoning_effort": "none"})",
+                            std::string(R"({"content": "Write a long, detailed history of the bicycle.", "reasoning_effort": ")") + kNoEffort + R"("})",
                             [&](const SseEvent& e) {
                               if (e.event == "token" && ++tokens == 30 && !cancel_sent) {
                                 cancel_sent = true;
@@ -227,7 +245,9 @@ TEST(Fixtures, RecordedFromTheRealEngines) {
     fx.json("analytics-experts", get("/api/analytics/experts"));
     fx.json("analytics-loop", get("/api/analytics/loop"));
     fx.json("analytics-throughput", get("/api/analytics/throughput"));
-    fx.json("analytics-coactivation", get("/api/analytics/coactivation?layer=8&pass=2&top=50"));
+    fx.json("analytics-coactivation", get(kCoactivation));
+    // The engine's status after the turns: drafter and session-cache statistics.
+    fx.json("system-after", get("/api/system"));
 
     // A range of the ad hoc run's frames.
     const auto fr = get("/api/runs/" + std::to_string(adhoc_run) + "/frames?start=0&count=128");
@@ -244,6 +264,42 @@ TEST(Fixtures, RecordedFromTheRealEngines) {
     std::printf("[ contract ] %d exchanges recorded\n", rec.count());
   }
   EXPECT_EQ(test::check_contract(rec_file, true), 0);
+
+  // An agent session over the OpenAI-compatible endpoint (V0): a streamed
+  // request, then the next round carrying its answer, as a client sends it.
+  {
+    const std::string q1 = R"({"model": "doli", "stream": true, "stream_options": {"include_usage": true},
+      "max_completion_tokens": 256, "reasoning_effort": "low",
+      "messages": [{"role": "system", "content": "You are a coding assistant. Answer briefly."},
+                   {"role": "user", "content": "In one sentence: what does a Python list comprehension do?"}]})";
+    auto r1 = request(s.port, "POST", "/v1/chat/completions", q1);
+    ASSERT_EQ(r1.status, 200) << r1.body.substr(0, 500);
+    fx.text("sse/v1-chat-completions.sse", r1.body);
+    std::string answer;
+    for (const auto& e : r1.events)
+      if (e.event.empty() && e.data.is_object())
+        if (const auto* ch = e.data.find("choices"); ch && ch->size() > 0)
+          if (const auto* c = ch->at(0).at("delta").find("content"); c && c->is_string()) answer += c->as_string();
+    ASSERT_FALSE(answer.empty()) << r1.body.substr(0, 1000);
+    json::Value q2 = json::parse(q1);
+    q2.set("stream", false);
+    json::Value msgs = q2.at("messages");
+    json::Value reply = json::parse(R"({"role": "assistant"})");
+    reply.set("content", answer);
+    msgs.push_back(reply);
+    msgs.push_back(json::parse(R"({"role": "user", "content": "And a dict comprehension?"})"));
+    q2.set("messages", msgs);
+    const auto r2 = request(s.port, "POST", "/v1/chat/completions", json::dump(q2));
+    ASSERT_EQ(r2.status, 200) << r2.body.substr(0, 500);
+    fx.text("rest/v1-chat-completion.json", r2.body);
+    const auto api_runs = request(s.port, "GET", "/api/runs?source=api");
+    fx.json("runs-api", api_runs);
+    const auto listed = J(api_runs).at("runs");
+    ASSERT_EQ(listed.size(), 2u);
+    EXPECT_EQ(listed.at(0).at("session_of").as_int(), listed.at(1).at("id").as_int());  // one session
+    EXPECT_EQ(listed.at(0).at("round").as_int(), 2);
+    EXPECT_GT(listed.at(0).at("reused_tokens").as_int(), 0);
+  }
   // Indented, for reading and diffs.
   const std::string fmt = "python3 '" DOLI_SOURCE_DIR "/server/tests/format_fixtures.py' " + fx.root().string() +
                           "/rest/*.json " + fx.root().string() + "/frames/index.json";

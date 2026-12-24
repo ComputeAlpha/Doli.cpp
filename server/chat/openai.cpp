@@ -504,4 +504,26 @@ int ReasoningMemo::restore(json::Value& messages) const {
   return filled;
 }
 
+void SessionIndex::remember(const std::string& key, std::int64_t session) {
+  if (key.empty() || key == "text:") return;
+  std::lock_guard lock(mu_);
+  entries_.emplace_back(key, session);
+  while (entries_.size() > capacity_) entries_.pop_front();
+}
+
+std::optional<std::int64_t> SessionIndex::find(const json::Value& messages) const {
+  if (!messages.is_array()) return std::nullopt;
+  std::lock_guard lock(mu_);
+  for (std::size_t i = messages.size(); i-- > 0;) {
+    const json::Value& m = messages.at(i);
+    const auto* role = m.find("role");
+    if (!role || !role->is_string() || role->as_string() != "assistant") continue;
+    const std::string k = memo_key(m);
+    if (k.empty() || k == "text:") continue;
+    for (auto it = entries_.rbegin(); it != entries_.rend(); ++it)
+      if (it->first == k) return it->second;
+  }
+  return std::nullopt;
+}
+
 }  // namespace doli::server::openai
