@@ -414,7 +414,7 @@ describe("mock API serving Qwen4 (doli_mock_model cookie) matches openapi.yaml",
     const s = (await q4("GET", "/api/system")).body as Record<string, any>;
     expect(s.model).toMatchObject({ id: "qwen4-35b-a3b", loop: false, kv_precisions: ["auto"], default_mode: "256k" });
     expect(s.model.modes.map((m: { name: string }) => m.name)).toEqual(["64k", "256k", "1m"]);
-    expect(s.model.vscode_entry).toMatchObject({ id: "qwen4-35b-a3b", contextWindow: 262144 });
+    expect(s.model.vscode_entry).toMatchObject({ id: "qwen4-35b-a3b", contextWindow: 1048576 });
     expect(s.llm.drafter_stats).toMatchObject({ pays: true });
     expect(s.llm.session_cache).toBeDefined();
     const ink = (await call("GET", "/api/system")).body as Record<string, any>;

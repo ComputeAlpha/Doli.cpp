@@ -65,7 +65,10 @@ struct ModelInfo {
   json::Value to_json() const;
   // The VS Code chatLanguageModels.json entry for this model in `mode`
   // (qwen4_spec 9.3); `port` is the server's.
-  json::Value vscode_entry(const std::string& mode, int port) const;
+  // The chatLanguageModels.json entry for VS Code (vendor customendpoint):
+  // `mode` is the API context mode (settings api.context_mode), `max_output`
+  // the API output cap (settings api.max_tokens).
+  json::Value vscode_entry(const std::string& mode, int port, std::int64_t max_output) const;
 };
 
 }  // namespace doli::server

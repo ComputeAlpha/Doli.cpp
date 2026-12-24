@@ -51,7 +51,7 @@ export const PROFILES: Record<ProfileId, Profile> = {
 export const profileList = () => Object.values(PROFILES).map((p) => ({ id: p.id, label: p.label }));
 
 /** GET /api/system `model` (ModelInfo) for a profile in a mode. */
-export function modelInfo(p: Profile, mode: string): Json {
+export function modelInfo(p: Profile, _mode: string): Json {
   const q = p.id === QWEN4;
   return {
     id: p.id, label: p.label,
@@ -74,13 +74,24 @@ export function modelInfo(p: Profile, mode: string): Json {
       : { max_tokens: 4096, patch: 20, merge: 2, pixels_per_token: 40, oversize: "resized", resize: "pad" },
     loop: p.loop,
     from_engine: true,
-    vscode_entry: {
-      id: p.id, name: `Doli ${p.label}`, vendor: "customendpoint", url: "http://127.0.0.1:8420/v1", apiType: "chat-completions",
-      toolCalling: true, vision: true, contextWindow: p.modes.find((m) => m.name === mode)?.max_ctx ?? 0, thinking: true,
-    },
+    vscode_entry: vscodeEntry(p),
     profiles: profileList(),
   };
 }
+
+/** server/gen/model_info.cpp vscode_entry: the API mode (the largest) and output cap. */
+function vscodeEntry(p: Profile): Json {
+  const q = p.id !== INKLING;
+  const window = p.modes.at(-1)?.max_ctx ?? 0;
+  const out = Math.min(q ? 32768 : 8192, window / 2);
+  return {
+    id: p.id, name: `Doli ${p.label}`, vendor: "customendpoint", url: "http://127.0.0.1:8420", apiType: "chat-completions",
+    streaming: true, toolCalling: true, vision: true, contextWindow: window, maxInputTokens: window - out, maxOutputTokens: out,
+    thinking: true, supportsReasoningEffort: q ? ["off", "low", "high", "xhigh"] : EFFORT_NAMES, reasoningEffortFormat: "chat-completions",
+  };
+}
+
+const EFFORT_NAMES = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** The served profile's settings: Qwen4 defaults (server/store/settings.cpp defaults()). */
 export function profileSettings(p: Profile, inkling: Json): Json {
@@ -93,6 +104,7 @@ export function profileSettings(p: Profile, inkling: Json): Json {
   s.kv_precision = "auto";
   s.reasoning_effort = { adhoc: "low", project: "high", think_harder: "xhigh" };
   s.vision = { max_image_tokens: 2116 };
+  s.api = { context_mode: p.modes.at(-1)?.name ?? "256k", reasoning_effort: "high", max_tokens: 32768 };
   return s;
 }
 

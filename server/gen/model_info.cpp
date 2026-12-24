@@ -201,20 +201,33 @@ json::Value ModelInfo::to_json() const {
   return m;
 }
 
-json::Value ModelInfo::vscode_entry(const std::string& mode, int port) const {
-  // qwen4_spec 9.3: one entry per model profile; the context window is the
-  // running mode's length. editTools is chosen per model in V0.
+json::Value ModelInfo::vscode_entry(const std::string& mode, int port, std::int64_t max_output) const {
+  // qwen4_spec 9.3 (V0): one entry per model profile. The url is the base:
+  // VS Code appends /v1/chat/completions. The window is the API mode's
+  // length (agent requests switch the engine up to it); the input may use
+  // what the output cap leaves.
   json::Value e = json::Object{};
   e.set("id", id);
   e.set("name", "Doli " + label);
   e.set("vendor", "customendpoint");
-  e.set("url", "http://127.0.0.1:" + std::to_string(port) + "/v1");
+  e.set("url", "http://127.0.0.1:" + std::to_string(port));
   e.set("apiType", "chat-completions");
+  e.set("streaming", true);
   e.set("toolCalling", true);
   const json::Value* vis = capabilities.is_object() ? capabilities.find("vision") : nullptr;
   e.set("vision", vis && vis->is_bool() ? vis->as_bool() : !image.is_null());
-  e.set("contextWindow", ctx_of(mode));
+  const std::int64_t window = ctx_of(mode);
+  max_output = std::min(max_output, window / 2);
+  e.set("contextWindow", window);
+  e.set("maxInputTokens", window - max_output);
+  e.set("maxOutputTokens", max_output);
   e.set("thinking", true);
+  json::Value efforts_j = json::Array{};
+  for (const auto& x : efforts) efforts_j.push_back(x);
+  if (!efforts.empty()) {
+    e.set("supportsReasoningEffort", efforts_j);
+    e.set("reasoningEffortFormat", "chat-completions");
+  }
   return e;
 }
 

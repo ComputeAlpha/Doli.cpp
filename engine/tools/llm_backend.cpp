@@ -222,17 +222,9 @@ class Qwen4Backend final : public LlmBackend {
   // Q5 decision 1: the drafter is on by default on both cards and on a card
   // of compute capability 8.0 or later alone (the 3080 Ti); off on the
   // Titan V alone until measured, and on the CPU (no CPU drafter, decision 4).
-  bool drafter_default() const {
-    if (config() == "dual") return true;
-#ifdef DOLI_WITH_CUDA
-    if (config().starts_with("gpu")) {
-      const int dev = std::stoi(config().substr(3));
-      for (const auto& d : cuda::enumerate_devices())
-        if (d.index == dev) return d.sm() >= 80;
-    }
-#endif
-    return false;
-  }
+  // On in every GPU configuration (Q5 decision 1; Q7 decision 5: measured
+  // 1.21-1.48x net on the Titan V alone); the CPU configuration has none.
+  bool drafter_default() const { return config() != "cpu"; }
 
   void build(const std::string& mode, std::optional<bool> use_drafter) override {
     drafter_.reset();

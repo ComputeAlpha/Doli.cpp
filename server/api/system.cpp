@@ -81,16 +81,26 @@ void register_system_routes(AppContext& ctx) {
           if (ctx.devices && !ctx.devices->available()) out.set("devices_error", ctx.devices->error());
           if (ctx.serving) out.set("queue", ctx.serving->queue->snapshot());
           if (ctx.live) out.set("live", ctx.live->last_stats());
+          // The mode the engine runs in: agent requests (api.context_mode)
+          // switch it up without changing the chats' default (settings).
           if (ctx.settings) out.set("context_mode", ctx.settings->get().at("context_mode"));
+          if (llm.is_object())
+            if (const auto* lm = llm.find("mode"); lm && lm->is_string() && !lm->as_string().empty())
+              out.set("context_mode", *lm);
           // The served model (qwen4_spec 4, 11): what the interface shows or
           // hides, and a ready-made VS Code entry (qwen4_spec 9.3).
           if (ctx.serving) {
             const ModelInfo m = current_model(*ctx.serving);
             json::Value mj = m.to_json();
-            std::string mode = ctx.settings ? ctx.settings->get().at("context_mode").as_string() : m.default_mode;
-            if (llm.is_object())
-              if (const auto* lm = llm.find("mode"); lm && lm->is_string()) mode = lm->as_string();
-            mj.set("vscode_entry", m.vscode_entry(mode, ctx.config.port));
+            // Agent requests run in the API mode (this engine's largest when it lacks it).
+            std::string mode = m.modes.empty() ? m.default_mode : m.modes.back().name;
+            std::int64_t max_output = 8192;
+            if (ctx.settings) {
+              const json::Value st = ctx.settings->get();
+              if (m.has_mode(st.at("api").at("context_mode").as_string())) mode = st.at("api").at("context_mode").as_string();
+              max_output = st.at("api").at("max_tokens").as_int();
+            }
+            mj.set("vscode_entry", m.vscode_entry(mode, ctx.config.port, max_output));
             json::Value others = json::Array{};
             for (const auto& p : ctx.config.profiles) {
               json::Value o = json::Object{};

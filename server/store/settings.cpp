@@ -48,14 +48,15 @@ void check_leaf(const std::string& path, const json::Value& v, const ModelProfil
   else if (path == "sampler.presence_penalty" || path == "sampler.frequency_penalty") range(-2, 2);
   else if (path == "sampler.penalty_last_n") { integer(); range(0, 8192); }
   else if (path == "max_tokens") { integer(); range(16, 131072); }
-  else if (path == "context_mode") {
+  else if (path == "api.max_tokens") { integer(); range(16, 131072); }
+  else if (path == "context_mode" || path == "api.context_mode") {
     if (!m.has_mode(v.as_string())) throw SettingsError(path + ": must be " + joined(m.modes, "or"));
   } else if (path == "kv_precision") {
     const auto& s = v.as_string();
     if (std::find(m.kv.begin(), m.kv.end(), s) == m.kv.end())
       throw SettingsError(path + ": must be " + joined(m.kv, "or") + " for " + m.id);
   } else if (path == "reasoning_effort.adhoc" || path == "reasoning_effort.project" ||
-             path == "reasoning_effort.think_harder") {
+             path == "reasoning_effort.think_harder" || path == "api.reasoning_effort") {
     if (!valid_effort(v, m)) {
       throw SettingsError(path + ": must be " + joined(m.efforts, "or") +
                           (m.numeric_effort ? " or a number in [0, 0.99]" : ""));
@@ -117,7 +118,7 @@ json::Value merge_into(const json::Value& shape, const json::Value& cur, const j
       continue;
     }
     // Effort leaves take a name or a number.
-    if (prefix == "reasoning_effort") {
+    if (prefix == "reasoning_effort" || path == "api.reasoning_effort") {
       check_leaf(path, val, m);
       out.set(key, val);
       continue;
@@ -141,7 +142,7 @@ json::Value merge_into(const json::Value& shape, const json::Value& cur, const j
 
 bool model_key(const std::string& key) {
   static const char* kKeys[] = {"sampler", "max_tokens", "context_mode", "drafter",
-                                "kv_precision", "reasoning_effort", "vision"};
+                                "kv_precision", "reasoning_effort", "vision", "api"};
   for (const char* k : kKeys)
     if (key == k) return true;
   return false;
@@ -207,6 +208,12 @@ json::Value defaults(const ModelProfile& m) {
                          {"query_instruction",
                           "Given a question about the user's documents, retrieve passages that answer it"}})},
       {"telemetry", obj({{"tier_b_every", 16}, {"live_fps", 20}})},
+      // /v1/chat/completions (qwen4_spec 9.3): agent clients run the largest
+      // mode (Q4 decision 1: Qwen4 1m), an effort when the request has none,
+      // and an output cap when it sends no max_tokens.
+      {"api", obj({{"context_mode", m.modes.empty() ? m.default_mode : m.modes.back()},
+                   {"reasoning_effort", qwen4 ? "high" : "medium"},
+                   {"max_tokens", qwen4 ? 32768 : 8192}})},
       // Qwen4: llama.cpp's default cap (Q6 decision 1), a 1080p screenshot whole.
       {"vision", obj({{"max_image_tokens", qwen4 ? m.image_max_tokens : 1024}})},
   });

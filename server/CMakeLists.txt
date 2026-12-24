@@ -49,6 +49,7 @@ add_library(doli_server_base STATIC
   supervisor/restart_policy.cpp
   supervisor/supervisor.cpp
   chat/structured.cpp
+  chat/openai.cpp
   chat/images.cpp
   store/settings.cpp
   store/retention.cpp
@@ -56,6 +57,8 @@ add_library(doli_server_base STATIC
   gen/caches.cpp
   gen/serving.cpp
   gen/model_info.cpp
+  gen/generate.cpp
+  gen/api_turn.cpp
   gen/chat_turn.cpp
   gen/control_jobs.cpp
   telemetry/analytics.cpp
@@ -101,6 +104,7 @@ add_library(doli_server_core STATIC
   api/chats.cpp
   api/system.cpp
   api/runs.cpp
+  api/openai.cpp
   api/projects.cpp
   api/evals.cpp
   api/web.cpp

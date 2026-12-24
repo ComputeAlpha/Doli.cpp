@@ -110,6 +110,8 @@ class SseStream : public EventStream {
   bool send(const std::string& event, const json::Value& data) override;
   // A comment line (": text"), e.g. a keep-alive.
   bool comment(const std::string& text);
+  // A bare `data:` line, as OpenAI's streams send them (no event name).
+  bool data(const std::string& payload);
   void close() override;
   bool open() const;
 

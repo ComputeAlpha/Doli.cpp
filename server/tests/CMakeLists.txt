@@ -47,6 +47,7 @@ doli_server_test(test_contract_qwen4 SOURCES test_engine_contract.cpp LABELS gpu
                  DEFINES DOLI_CONTRACT_ROLE_LLM=1 DOLI_CONTRACT_MODEL_QWEN4=1
                  PROPERTIES RESOURCE_LOCK doli_gpus)
 doli_server_test(test_serving_units  SOURCES test_serving_units.cpp  LABELS unit)
+doli_server_test(test_openai_units   SOURCES test_openai_units.cpp   LABELS unit)
 doli_server_test(test_chat_turn      SOURCES test_chat_turn.cpp      LABELS db)
 doli_server_test(test_agent_loop     SOURCES test_agent_loop.cpp     LABELS db)
 doli_server_test(test_agent_units    SOURCES test_agent_units.cpp    LABELS unit)
@@ -55,6 +56,7 @@ doli_server_test(test_eval           SOURCES test_eval.cpp           LABELS db)
 doli_server_test(test_eval_units     SOURCES test_eval_units.cpp     LABELS unit)
 doli_server_test(test_rag            SOURCES test_rag.cpp            LABELS db)
 doli_server_test(test_server_api     SOURCES test_server_api.cpp     LABELS db NEEDS_HTTP)
+doli_server_test(test_openai_api     SOURCES test_openai_api.cpp     LABELS db NEEDS_HTTP)
 doli_server_test(test_api_contract   SOURCES test_api_contract.cpp   LABELS db NEEDS_HTTP
                  DEFINES DOLI_CONTRACT_OUT="${PROJECT_BINARY_DIR}/contract")
 doli_server_test(test_failures       SOURCES test_failures.cpp       LABELS db NEEDS_HTTP)

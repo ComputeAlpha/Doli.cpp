@@ -132,9 +132,13 @@ TEST(ModelInfo, ModesFromHello) {
   EXPECT_FALSE(m.has_loop());
   EXPECT_TRUE(m.geometry.nearest);
   EXPECT_EQ(m.geometry.max_tokens, 2116);
-  const auto e = m.vscode_entry("256k", 8420);
+  const auto e = m.vscode_entry("256k", 8420, 32768);
   EXPECT_EQ(e.at("contextWindow").as_int(), 262144);
-  EXPECT_EQ(e.at("url").as_string(), "http://127.0.0.1:8420/v1");
+  EXPECT_EQ(e.at("maxOutputTokens").as_int(), 32768);
+  EXPECT_EQ(e.at("maxInputTokens").as_int(), 262144 - 32768);
+  EXPECT_EQ(e.at("url").as_string(), "http://127.0.0.1:8420");
+  EXPECT_EQ(e.at("reasoningEffortFormat").as_string(), "chat-completions");
+  EXPECT_GE(e.at("supportsReasoningEffort").size(), 2u);
 }
 
 // --- Images ------------------------------------------------------------------------

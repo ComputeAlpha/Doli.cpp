@@ -25,7 +25,9 @@ test.describe("serving Qwen4 35B-A3B", () => {
     await expect(card.getByRole("table", { name: "Context modes" })).toContainText("1,048,576");
     await expect(card).toContainText("Also configured: Inkling 2 Mini");
     await card.getByText("VS Code entry").click();
-    await expect(card.getByLabel("VS Code entry")).toContainText('"contextWindow": 262144');
+    // Agents run in the API mode (settings api.context_mode: 1m), not the chat mode.
+    await expect(card.getByLabel("VS Code entry")).toContainText('"contextWindow": 1048576');
+    await expect(card.getByLabel("VS Code entry")).toContainText('"reasoningEffortFormat": "chat-completions"');
     const modes = page.getByRole("group", { name: "Context mode" });
     await expect(modes.getByRole("button")).toHaveText(["64k", "256k", "1m"]);
     await expect(page.getByRole("region", { name: "Drafter" })).toContainText("71.0 %");
@@ -36,10 +38,12 @@ test.describe("serving Qwen4 35B-A3B", () => {
 
   test("settings offer Qwen4's modes, KV precision, efforts and image cap", async ({ page }) => {
     await page.goto("/settings");
-    await expect(page.getByLabel("Context mode")).toHaveValue("256k");
-    await expect(page.getByLabel("Context mode").locator("option")).toHaveText(["64k", "256k", "1m"]);
+    await expect(page.getByLabel(/^Context mode/)).toHaveValue("256k");
+    await expect(page.getByLabel(/^Context mode/).locator("option")).toHaveText(["64k", "256k", "1m"]);
     await expect(page.getByLabel("KV precision").locator("option")).toHaveText(["auto"]);
     await expect(page.getByLabel("Think harder").locator("option")).toHaveText(["off", "low", "high", "xhigh"]);
+    await expect(page.getByLabel("Agent context mode")).toHaveValue("1m");
+    await expect(page.getByLabel("Agent reasoning effort")).toHaveValue("high");
     await expect(page.getByLabel("Top k")).toHaveValue("20");
     const img = page.getByLabel("Max tokens per image");
     await expect(img).toHaveValue("2116");

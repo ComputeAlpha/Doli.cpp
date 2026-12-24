@@ -1584,6 +1584,13 @@ export interface components {
             vision: {
                 max_image_tokens: number;
             };
+            /** @description Requests to /v1/chat/completions (docs/contracts/openai.md): the context mode agents run in (the engine switches up to it, never down), the effort and output cap when a request names none. */
+            api: {
+                context_mode: components["schemas"]["ContextMode"];
+                /** @description an effort name of the served model */
+                reasoning_effort: string;
+                max_tokens: number;
+            };
         };
         /** @description Any subset of Settings (nested objects merge); `web_search.api_key` sets the key, `web_search.api_key_set` is read-only. */
         SettingsPatch: {
@@ -1610,6 +1617,7 @@ export interface components {
             retrieval?: Record<string, never>;
             telemetry?: Record<string, never>;
             vision?: Record<string, never>;
+            api?: Record<string, never>;
         };
         PromptVersion: {
             id: number;

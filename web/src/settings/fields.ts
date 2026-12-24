@@ -26,7 +26,7 @@ export function generalGroups(m: ModelInfo | undefined): Group[] {
     fields: g.fields
       .filter((f) => (f.path !== "drafter" || hasCap(m, "drafter")) && (f.path !== "vision.max_image_tokens" || hasCap(m, "vision")))
       .map((f): Field => {
-        if (f.path === "context_mode" && f.kind === "select") return { ...f, options: modeNames(m) };
+        if ((f.path === "context_mode" || f.path === "api.context_mode") && f.kind === "select") return { ...f, options: modeNames(m) };
         if (f.path === "kv_precision" && f.kind === "select") return { ...f, options: kvChoices(m) };
         if (f.path === "vision.max_image_tokens" && f.kind === "int") return { ...f, max: imageMaxTokens(m) };
         if (f.kind === "effort") return { ...f, options: effortChoices(m), numeric: m ? m.reasoning.numeric : true };
@@ -78,6 +78,15 @@ export const GENERAL: Group[] = [
   {
     title: "Images",
     fields: [{ path: "vision.max_image_tokens", label: "Max tokens per image", kind: "int", min: 1, max: 4096 }],
+  },
+  {
+    title: "Agents (OpenAI API)",
+    note: "Requests to /v1/chat/completions, e.g. from VS Code. They switch the engine up to this mode, never down.",
+    fields: [
+      { path: "api.context_mode", label: "Agent context mode", kind: "select", options: ["32k", "64k", "128k"] },
+      { path: "api.reasoning_effort", label: "Agent reasoning effort", help: "when a request names none", kind: "effort" },
+      { path: "api.max_tokens", label: "Agent max output tokens", help: "when a request names none", kind: "int", min: 16, max: 131072 },
+    ],
   },
 ];
 

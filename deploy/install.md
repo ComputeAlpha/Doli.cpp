@@ -256,6 +256,20 @@ File paths and extra engine arguments can be set per model:
 systemd unit's instance name is the Unix user the server runs as, not the
 model.
 
+### Using Doli from VS Code
+
+The server also speaks OpenAI's Chat Completions format at
+`http://127.0.0.1:8420/v1` (`docs/contracts/openai.md`), so VS Code's agent
+and other coding agents can use the served model. On the System page, open
+**VS Code entry** under Model and copy it. In VS Code, add a custom
+endpoint model in the chat's language model settings and paste the entry
+into `chatLanguageModels.json`. No API key is checked; any value works.
+
+Agent requests run in the model's agent context mode (Settings → Agents:
+Qwen4 `1m`, Inkling `128k`). The first agent request switches the engine
+up to it, which takes 5–15 s once. Requests from VS Code and Doli's chats
+share the one engine and wait for each other.
+
 ## Upgrading
 
 <!-- verify: skip (needs the service) -->

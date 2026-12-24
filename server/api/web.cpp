@@ -95,7 +95,7 @@ std::size_t WebFiles::bytes() const {
 
 const WebFiles::File* WebFiles::resolve(const std::string& path) const {
   if (path.empty() || path.front() != '/') return nullptr;
-  if (path == "/api" || path.starts_with("/api/")) return nullptr;
+  if (path == "/api" || path.starts_with("/api/") || path == "/v1" || path.starts_with("/v1/")) return nullptr;
   // Exact names only: "..", "//" and the like never match a stored key.
   if (const auto it = files_.find(std::string_view(path).substr(1)); it != files_.end()) return &it->second;
   if (looks_like_file(path)) return nullptr;
@@ -125,7 +125,7 @@ void register_web_routes(AppContext& ctx) {
   app.setImplicitPageEnable(false);
   app.setDefaultHandler([files](const drogon::HttpRequestPtr& req, Callback&& cb) {
     const std::string& path = req->path();
-    const bool api = path == "/api" || path.starts_with("/api/");
+    const bool api = path == "/api" || path.starts_with("/api/") || path == "/v1" || path.starts_with("/v1/");
     if (api) {
       cb(json_error(drogon::k404NotFound, "not_found", "no route " + path));
       return;

@@ -60,5 +60,10 @@
   },
   "vision": {
     "max_image_tokens": 1024
+  },
+  "api": {
+    "context_mode": "128k",
+    "reasoning_effort": "medium",
+    "max_tokens": 8192
   }
 }

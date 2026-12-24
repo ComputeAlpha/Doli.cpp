@@ -171,7 +171,7 @@ The protocol stays at version 1: every change below is a new optional request fi
 
 ### Engine arguments
 
-`doli-engine --role llm` accepts any supported model file. New: `--profile NAME` (the model profile name `hello.model.id` reports; default the architecture's: `inkling-2-mini`, `qwen4-35b-a3b`) and `--usage FILE` (expert-usage table, Qwen4; default `bench/calibration/qwen4-usage-doli.json`). `--drafter` defaults per model: Inkling's DSpark file on two cards; Qwen4's MTP sidecar `mtp-<model>-Q8_0.gguf` next to the model, on by default on both cards and on a card of sm_80 or newer alone, off on the Titan V alone and on the CPU (Q5 decision 1).
+`doli-engine --role llm` accepts any supported model file. New: `--profile NAME` (the model profile name `hello.model.id` reports; default the architecture's: `inkling-2-mini`, `qwen4-35b-a3b`) and `--usage FILE` (expert-usage table, Qwen4; default `bench/calibration/qwen4-usage-doli.json`). `--drafter` defaults per model: Inkling's DSpark file on two cards; Qwen4's MTP sidecar `mtp-<model>-Q8_0.gguf` next to the model, on by default in every GPU configuration and off on the CPU (Q5 decision 1; on the Titan V alone since Q7 decision 5).
 
 ### `hello` (LLM role) adds
 

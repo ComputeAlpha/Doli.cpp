@@ -47,13 +47,14 @@ const LEAVES: Record<string, Leaf> = {
   "retrieval.rerank_max_tokens": [32, 4096, true], "retrieval.min_score": [0, 1, false], "retrieval.context_tokens": [256, 65536, true],
   "retrieval.ef_search": [10, 1000, true], "retrieval.follow_up_words": [0, 100, true], "retrieval.ts_config": ["english", "simple"],
   "retrieval.query_instruction": "text",
+  "api.reasoning_effort": "effort", "api.max_tokens": [16, 131072, true],
 };
 
 class BadRequest extends Error {}
 
 /** The model-dependent rules (server/store/settings.cpp check_leaf with the served profile). */
 function ruleFor(path: string, p: Profile): Leaf | undefined {
-  if (path === "context_mode") return p.modes.map((m) => m.name);
+  if (path === "context_mode" || path === "api.context_mode") return p.modes.map((m) => m.name);
   if (path === "kv_precision") return p.kv;
   if (path === "vision.max_image_tokens") return [1, p.imageMax, true];
   return LEAVES[path];

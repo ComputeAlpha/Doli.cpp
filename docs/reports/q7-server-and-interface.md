@@ -188,6 +188,8 @@ The switches don't stack: each mode stays within a 36 MiB band over 24 switches,
 
 ## Decisions for you
 
+**Decided 2026-12-24:** all six as recommended. The VS Code agent session moves to V0; one sampler per model; Qwen4 `max_tokens` 16,384; analytics filtered by the served model; the drafter is on by default on the Titan V alone too (`drafter_default()` now returns true for every GPU configuration, checked: `--devices 1` starts with the drafter); vision weights keep streaming.
+
 1. **Agent end-to-end scope.** The spec's Q7 criterion names the VS Code session against `/v1/chat/completions`, which V0 builds. *Recommended:* gate Q7 on Doli's own agent loop and the web interface under both models, and run the VS Code session under both models in V0. V0 then targets the structured events directly, as the spec already says.
 2. **Qwen4 sampling per effort.** Qwen4's model card recommends temperature 0.6 / top_p 0.95 / top_k 20 with thinking, and 0.7 / 0.8 / presence penalty 1.5 without. Settings hold one sampler per model, so `off` runs with the thinking sampler. *Recommended:* keep one sampler for now. Revisit if non-thinking answers repeat in V0's agent sessions. The sampler already has `presence_penalty`, so a second sampler for `off` would be a settings change only.
 3. **Qwen4 `max_tokens` default 16,384** (Inkling: 4,096), so `xhigh` reasoning is not cut off. *Recommended:* keep.

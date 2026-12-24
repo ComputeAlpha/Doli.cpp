@@ -177,6 +177,8 @@ bool SseStream::send(const std::string& event, const json::Value& data) {
 
 bool SseStream::comment(const std::string& text) { return write(": " + text + "\n\n"); }
 
+bool SseStream::data(const std::string& payload) { return write("data: " + payload + "\n\n"); }
+
 void SseStream::close() {
   std::lock_guard lock(mu_);
   if (stream_) {

@@ -1962,7 +1962,7 @@ components:
     Settings:
       type: object
       required: [sampler, max_tokens, context_mode, drafter, kv_precision, reasoning_effort, agent, budget, web_search,
-                 table_query, retrieval, telemetry, vision]
+                 table_query, retrieval, telemetry, vision, api]
       properties:
         sampler:
           allOf: [{$ref: "#/components/schemas/Sampler"}]
@@ -2036,6 +2036,15 @@ components:
           required: [max_image_tokens]
           properties:
             max_image_tokens: {type: integer}
+        api:
+          description: "Requests to /v1/chat/completions (docs/contracts/openai.md): the context mode agents run in
+            (the engine switches up to it, never down), the effort and output cap when a request names none."
+          type: object
+          required: [context_mode, reasoning_effort, max_tokens]
+          properties:
+            context_mode: {$ref: "#/components/schemas/ContextMode"}
+            reasoning_effort: {type: string, description: "an effort name of the served model"}
+            max_tokens: {type: integer, minimum: 16, maximum: 131072}
     SettingsPatch:
       description: Any subset of Settings (nested objects merge); `web_search.api_key` sets the key, `web_search.api_key_set` is read-only.
       type: object
@@ -2061,6 +2070,7 @@ components:
         retrieval: {type: object}
         telemetry: {type: object}
         vision: {type: object}
+        api: {type: object}
 
     # --- Prompts ----------------------------------------------------------------
     PromptVersion:

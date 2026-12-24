@@ -37,6 +37,7 @@
 #include "api/health.h"
 #include "api/http.h"
 #include "api/projects.h"
+#include "api/openai.h"
 #include "api/runs.h"
 #include "api/system.h"
 #include "rag/ingest.h"
@@ -328,6 +329,7 @@ int main(int argc, char** argv) {
   srv::register_chat_routes(ctx);
   srv::register_system_routes(ctx);
   srv::register_run_routes(ctx);
+  srv::register_openai_routes(ctx);
   srv::register_project_routes(ctx);
   srv::register_document_routes(ctx);
   srv::register_eval_routes(ctx);

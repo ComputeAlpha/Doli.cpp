@@ -136,7 +136,9 @@ class Conn {
           while (std::getline(bs, l)) {
             if (l.rfind("event: ", 0) == 0) ev.event = l.substr(7);
             if (l.rfind("data: ", 0) == 0) {
-              ev.data = json::parse(l.substr(6));
+              // OpenAI streams end with a bare "data: [DONE]" (/v1/chat/completions).
+              if (l.substr(6) == "[DONE]") ev.event = "done";
+              else ev.data = json::parse(l.substr(6));
               has = true;
             }
           }
